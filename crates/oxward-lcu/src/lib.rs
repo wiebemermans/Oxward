@@ -1,0 +1,19 @@
+//! Talks to the League Client (the "LCU") running on this PC.
+//!
+//! The client exposes a local HTTPS REST API and a WebSocket event stream on
+//! `127.0.0.1`. The port and password change every time the client starts and
+//! are written to a `lockfile` in the League install folder.
+//!
+//! This crate only uses those local endpoints. It never touches game memory
+//! or injects into the game process.
+
+pub mod champ_select;
+mod client;
+mod error;
+pub mod events;
+pub mod lockfile;
+
+pub use client::LcuClient;
+pub use error::{Error, Result};
+pub use events::{EventStream, LcuEvent};
+pub use lockfile::Credentials;

@@ -1,0 +1,6 @@
+/target
+
+# Secrets: your Riot API key goes in .env, which must never be committed.
+.env
+.env.*
+!.env.example

@@ -1,0 +1,132 @@
+//! The LCU's WebSocket event stream.
+//!
+//! The client speaks a small subset of WAMP 1.0. We send
+//! `[5, "<event name>"]` to subscribe and receive
+//! `[8, "<event name>", { "uri": ..., "eventType": ..., "data": ... }]`.
+
+use base64::Engine as _;
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::Value;
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
+
+use crate::client::LCU_USER;
+use crate::{Credentials, Result};
+
+const WAMP_SUBSCRIBE: u8 = 5;
+const WAMP_EVENT: u8 = 8;
+
+/// Every JSON API event (the firehose). Prefer the narrower names below.
+pub const ALL_JSON_API_EVENTS: &str = "OnJsonApiEvent";
+/// Game phase changes: Lobby, ChampSelect, InProgress, ...
+pub const GAMEFLOW_PHASE: &str = "OnJsonApiEvent_lol-gameflow_v1_gameflow-phase";
+/// Champ select session updates.
+pub const CHAMP_SELECT_SESSION: &str = "OnJsonApiEvent_lol-champ-select_v1_session";
+
+/// One update from the client.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct LcuEvent {
+    /// The REST path that changed, e.g. `/lol-champ-select/v1/session`.
+    pub uri: String,
+    /// `Create`, `Update` or `Delete`.
+    #[serde(rename = "eventType")]
+    pub event_type: String,
+    #[serde(default)]
+    pub data: Value,
+}
+
+impl LcuEvent {
+    pub fn is_delete(&self) -> bool {
+        self.event_type == "Delete"
+    }
+
+    /// Parses one WebSocket text frame. Returns `None` for frames that are
+    /// not events (the client sends an empty frame after each subscribe).
+    pub fn from_frame(text: &str) -> Option<Self> {
+        let value: Value = serde_json::from_str(text).ok()?;
+        let frame = value.as_array()?;
+        if frame.first()?.as_u64()? != u64::from(WAMP_EVENT) {
+            return None;
+        }
+        serde_json::from_value(frame.get(2)?.clone()).ok()
+    }
+}
+
+/// An open, subscribed connection to the event stream.
+pub struct EventStream {
+    socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
+}
+
+impl EventStream {
+    /// Connects and subscribes to the given event names.
+    pub async fn connect(credentials: &Credentials, subscriptions: &[&str]) -> Result<Self> {
+        let mut request = format!("wss://127.0.0.1:{}/", credentials.port).into_client_request()?;
+        let token = base64::engine::general_purpose::STANDARD
+            .encode(format!("{LCU_USER}:{}", credentials.password));
+        request.headers_mut().insert(
+            "Authorization",
+            HeaderValue::from_str(&format!("Basic {token}")).expect("base64 is a valid header"),
+        );
+
+        // Same reasoning as the REST client: Riot-signed cert on 127.0.0.1.
+        let tls = native_tls::TlsConnector::builder()
+            .danger_accept_invalid_certs(true)
+            .build()?;
+        let (mut socket, _response) = tokio_tungstenite::connect_async_tls_with_config(
+            request,
+            None,
+            false,
+            Some(Connector::NativeTls(tls)),
+        )
+        .await?;
+
+        for name in subscriptions {
+            let frame = serde_json::json!([WAMP_SUBSCRIBE, name]).to_string();
+            socket.send(Message::text(frame)).await?;
+        }
+        Ok(Self { socket })
+    }
+
+    /// Waits for the next event. `None` means the client closed the
+    /// connection (usually because League was closed).
+    pub async fn next(&mut self) -> Option<Result<LcuEvent>> {
+        loop {
+            match self.socket.next().await? {
+                Ok(Message::Text(text)) => {
+                    if let Some(event) = LcuEvent::from_frame(&text) {
+                        return Some(Ok(event));
+                    }
+                }
+                Ok(Message::Close(_)) => return None,
+                Ok(_) => {}
+                Err(e) => return Some(Err(e.into())),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_event_frame() {
+        let frame = r#"[8,"OnJsonApiEvent_lol-gameflow_v1_gameflow-phase",{"data":"ChampSelect","eventType":"Update","uri":"/lol-gameflow/v1/gameflow-phase"}]"#;
+        let event = LcuEvent::from_frame(frame).unwrap();
+        assert_eq!(event.uri, "/lol-gameflow/v1/gameflow-phase");
+        assert_eq!(event.event_type, "Update");
+        assert_eq!(event.data, Value::String("ChampSelect".into()));
+        assert!(!event.is_delete());
+    }
+
+    #[test]
+    fn ignores_non_event_frames() {
+        assert_eq!(LcuEvent::from_frame(""), None);
+        assert_eq!(LcuEvent::from_frame("not json"), None);
+        assert_eq!(LcuEvent::from_frame(r#"[0,"session","1",""]"#), None);
+    }
+}
