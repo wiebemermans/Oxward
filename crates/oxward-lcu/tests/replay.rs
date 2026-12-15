@@ -193,3 +193,57 @@ fn the_privacy_guard_catches_real_looking_values() {
     assert_eq!(check(r#"{"x":{"puuid":"3f2a-91bc"}}"#), ["x.puuid"]);
     assert_eq!(check(r#"{"obfuscatedPuuid":"abc"}"#), ["obfuscatedPuuid"]);
 }
+
+/// An ARAM Mayhem game recorded from queue to post-game: the whole gameflow,
+/// one champ select from `Create` to `Delete`, five against five, no
+/// positions (ARAM has none).
+#[test]
+fn aram_mayhem_covers_a_whole_game() {
+    let path = fixtures_dir().join("aram_mayhem.jsonl");
+    let events: Vec<LcuEvent> = events(&path).into_iter().map(|(_, e)| e).collect();
+
+    let phases: Vec<&str> = events
+        .iter()
+        .filter(|e| e.uri == GAMEFLOW_PHASE_PATH)
+        .filter_map(|e| e.data.as_str())
+        .collect();
+    assert_eq!(
+        phases,
+        [
+            "Lobby",
+            "Matchmaking",
+            "ReadyCheck",
+            "ChampSelect",
+            "GameStart",
+            "InProgress",
+            "WaitingForStats",
+            "PreEndOfGame",
+            "EndOfGame",
+            "Lobby",
+        ]
+    );
+
+    let champ_select: Vec<&LcuEvent> = events.iter().filter(|e| e.uri == SESSION_PATH).collect();
+    assert_eq!(champ_select.first().unwrap().event_type, "Create");
+    assert!(champ_select.last().unwrap().is_delete());
+
+    let champions = Champions::default();
+    for event in champ_select.iter().filter(|e| !e.is_delete()) {
+        let session: Session = serde_json::from_value(event.data.clone()).unwrap();
+        assert_eq!((session.my_team.len(), session.their_team.len()), (5, 5));
+        assert!(
+            session
+                .my_team
+                .iter()
+                .all(|p| p.assigned_position.is_empty())
+        );
+        // The local player is always one of the team, and shown by name.
+        let me = session
+            .my_team
+            .iter()
+            .find(|p| p.cell_id == session.local_player_cell_id)
+            .expect("local player is on my team");
+        assert!(me.riot_id().is_some_and(|id| id.starts_with("Player")));
+        assert!(session.render(&champions).contains("(you)"));
+    }
+}

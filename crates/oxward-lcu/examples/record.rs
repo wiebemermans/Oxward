@@ -337,9 +337,11 @@ mod redact {
     const MIN_TEXT_LEN: usize = 3;
     /// Same for numbers: a 4-digit number could be a duration or a count.
     const MIN_DIGITS: usize = 5;
-    /// A key containing one of these (in any case) holds a secret. The last
-    /// two are keys the gameflow session uses for spectating a game.
-    const SECRET_WORDS: [&str; 8] = [
+    /// A key containing one of these (in any case) holds a secret. The
+    /// spectator and encryption keys belong to the gameflow session; the game
+    /// server addresses (`serverIp`, `observerServerIp`) would, with the time
+    /// of play, narrow down which game it was.
+    const SECRET_WORDS: [&str; 9] = [
         "password",
         "token",
         "jwt",
@@ -348,6 +350,7 @@ mod redact {
         "auth",
         "spectatorkey",
         "encryptionkey",
+        "serverip",
     ];
     const TIME_SUFFIXES: [&str; 4] = ["EpochMs", "Timestamp", "timestamp", "TimeMs"];
     const GAME_ID_KEYS: [&str; 3] = ["gameId", "reconnectGameId", "platformGameId"];
@@ -363,8 +366,9 @@ mod redact {
         Id,
     }
 
-    /// Keys that hold a player's identity, wherever they are in the tree.
-    const IDENTITY_KEYS: [(&str, Kind); 13] = [
+    /// Keys that hold a player's identity, wherever they are in the tree. A
+    /// profile icon is not a lookup key, but people recognise each other's.
+    const IDENTITY_KEYS: [(&str, Kind); 14] = [
         ("gameName", Kind::Name),
         ("summonerName", Kind::Name),
         ("displayName", Kind::Name),
@@ -378,6 +382,7 @@ mod redact {
         ("summonerId", Kind::Id),
         ("obfuscatedSummonerId", Kind::Id),
         ("accountId", Kind::Id),
+        ("profileIconId", Kind::Id),
     ];
 
     /// The kind of identity a key holds. `name` counts only in an object that
@@ -876,6 +881,19 @@ mod redact {
         }
 
         #[test]
+        fn profile_icons_are_replaced_consistently() {
+            let mut r = Redactor::default();
+            let out = redact(
+                &mut r,
+                json!([{"profileIconId": 4568}, {"profileIconId": 29}, {"profileIconId": 4568}, {"profileIconId": 0}]),
+            );
+            assert_eq!(out[0]["profileIconId"], out[2]["profileIconId"]);
+            assert_ne!(out[0]["profileIconId"], 4568);
+            assert_ne!(out[1]["profileIconId"], 29);
+            assert_eq!(out[3]["profileIconId"], 0);
+        }
+
+        #[test]
         fn champion_names_are_kept() {
             let mut r = Redactor::default();
             let out = redact(
@@ -905,6 +923,7 @@ mod redact {
                     "accessToken": "t0k3n",
                     "jwt": "a.b.c",
                     "gameData": {"spectatorKey": "k3y"},
+                    "gameClient": {"serverIp": "203.0.113.7", "observerServerIp": "203.0.113.8", "serverPort": 7397},
                     "clientSecret": 123,
                     "nested": {"authInfo": {"x": "y", "n": [1, "z"]}},
                     "emptyPassword": "",
@@ -916,6 +935,9 @@ mod redact {
             assert_eq!(out["accessToken"], "redacted");
             assert_eq!(out["jwt"], "redacted");
             assert_eq!(out["gameData"]["spectatorKey"], "redacted");
+            assert_eq!(out["gameClient"]["serverIp"], "redacted");
+            assert_eq!(out["gameClient"]["observerServerIp"], "redacted");
+            assert_eq!(out["gameClient"]["serverPort"], 7397);
             assert_eq!(out["clientSecret"], 0);
             assert_eq!(
                 out["nested"]["authInfo"],
