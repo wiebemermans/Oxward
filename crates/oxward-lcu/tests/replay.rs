@@ -286,3 +286,35 @@ fn practice_tool_ends_in_terminated_in_error() {
         assert_eq!(session.my_team.len(), 1, "practice tool is played alone");
     }
 }
+
+/// A champ select left by the local player (a Practice Tool dodge): the
+/// gameflow session reports `PartyDodged` with the dodger's (redacted) id,
+/// the phase goes straight back to `Lobby` and the session is deleted.
+#[test]
+fn dodge_returns_to_the_lobby() {
+    let path = fixtures_dir().join("dodge.jsonl");
+    let events: Vec<LcuEvent> = events(&path).into_iter().map(|(_, e)| e).collect();
+
+    let phases: Vec<&str> = events
+        .iter()
+        .filter(|e| e.uri == GAMEFLOW_PHASE_PATH)
+        .filter_map(|e| e.data.as_str())
+        .collect();
+    assert_eq!(phases, ["Lobby", "Matchmaking", "ChampSelect", "Lobby"]);
+
+    let dodges: Vec<&Value> = events
+        .iter()
+        .filter(|e| e.uri == "/lol-gameflow/v1/session")
+        .map(|e| &e.data["gameDodge"])
+        .filter(|dodge| dodge["state"] == "PartyDodged")
+        .collect();
+    assert_eq!(dodges.len(), 1);
+    let ids = dodges[0]["dodgeIds"].as_array().unwrap();
+    assert_eq!(ids.len(), 1);
+    // A stand-in from the recorder, never a real account id.
+    assert!(ids[0].as_u64().is_some_and(|id| id < 1_000_000), "{ids:?}");
+
+    let champ_select: Vec<&LcuEvent> = events.iter().filter(|e| e.uri == SESSION_PATH).collect();
+    assert_eq!(champ_select.first().unwrap().event_type, "Create");
+    assert!(champ_select.last().unwrap().is_delete());
+}
