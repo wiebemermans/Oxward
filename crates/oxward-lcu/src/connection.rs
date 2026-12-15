@@ -84,6 +84,7 @@ pub fn watch(options: Options) -> mpsc::Receiver<ConnectionEvent> {
         options,
         tx,
         announced: false,
+        told_waiting: false,
     };
     tokio::spawn(watcher.run());
     rx
@@ -107,6 +108,9 @@ struct Watcher {
     tx: mpsc::Sender<ConnectionEvent>,
     /// True between a sent `Connected` and the `Disconnected` that follows.
     announced: bool,
+    /// The "waiting" line is shown once, at startup. After a disconnect the
+    /// app says it is waiting, so repeating it would only add noise.
+    told_waiting: bool,
 }
 
 // The state functions return `None` when the receiver is gone, which ends
@@ -129,17 +133,16 @@ impl Watcher {
 
     /// Polls for the lockfile.
     async fn wait(&mut self) -> Option<State> {
-        let mut told_user = false;
         loop {
             match Credentials::read_from(&self.options.install_dir) {
                 Ok(credentials) => return Some(State::Connecting(credentials)),
                 Err(Error::NotRunning(path)) => {
-                    if !told_user {
+                    if !self.told_waiting {
                         info!(
                             "Waiting for the League client (looking for {}).",
                             path.display()
                         );
-                        told_user = true;
+                        self.told_waiting = true;
                     }
                 }
                 Err(e) => debug!("Lockfile not usable yet: {e}"),
