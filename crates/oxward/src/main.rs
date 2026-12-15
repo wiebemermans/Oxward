@@ -5,13 +5,14 @@
 
 mod view;
 
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use oxward_lcu::champ_select::{self, Champions, Session};
 use oxward_lcu::connection::{self, ConnectionEvent, Options};
 use oxward_lcu::events::{CHAMP_SELECT_SESSION, GAMEFLOW_PHASE};
-use oxward_lcu::{Credentials, LcuClient};
+use oxward_lcu::{Credentials, Error, LcuClient};
 use tracing::{debug, info, warn};
 
 use view::{GAMEFLOW_PHASE_PATH, View};
@@ -43,7 +44,9 @@ async fn main() -> Result<()> {
 
 /// Reacts to the connection manager until it stops.
 async fn run() {
-    let mut events = connection::watch(Options::new([GAMEFLOW_PHASE, CHAMP_SELECT_SESSION]));
+    let options = Options::new([GAMEFLOW_PHASE, CHAMP_SELECT_SESSION]);
+    let install_dir = options.install_dir.clone();
+    let mut events = connection::watch(options);
     let mut view = View::new(Champions::default());
     // Which client the champion names were loaded from. Names only change
     // with a patch, so a reconnect to the same client keeps them.
@@ -53,11 +56,16 @@ async fn run() {
         match event {
             ConnectionEvent::Connected(client) => {
                 if loaded_for.as_ref() != Some(client.credentials()) {
-                    match load_champions(&client).await {
-                        Ok(champions) => {
+                    match load_champions(&install_dir, &client).await {
+                        Ok(Some(champions)) => {
                             debug!("Loaded {} champions.", champions.len());
                             view.set_champions(champions);
                             loaded_for = Some(client.credentials().clone());
+                        }
+                        // The connection manager reports the disconnect next.
+                        Ok(None) => {
+                            debug!("The client closed before champion names loaded.");
+                            loaded_for = None;
                         }
                         Err(e) => {
                             // Show `#id` instead of names, and try again at
@@ -79,10 +87,12 @@ async fn run() {
     }
 }
 
-async fn load_champions(client: &LcuClient) -> Result<Champions> {
-    wait_until_ready(|| Champions::fetch(client))
-        .await
-        .context("could not load champion names from the client")
+async fn load_champions(install_dir: &Path, client: &LcuClient) -> Result<Option<Champions>> {
+    wait_until_ready(install_dir, client.credentials(), || {
+        Champions::fetch(client)
+    })
+    .await
+    .context("could not load champion names from the client")
 }
 
 /// Shows the current phase and champ select, which the event stream only
@@ -105,7 +115,13 @@ async fn snapshot(client: &LcuClient, view: &mut View) {
 }
 
 /// Retries `request` while the freshly started client is still booting.
-async fn wait_until_ready<T, F, Fut>(mut request: F) -> Result<T>
+/// Gives up early with `Ok(None)` once that client's lockfile is gone or
+/// replaced, instead of trying a closed client until the timeout.
+async fn wait_until_ready<T, F, Fut>(
+    install_dir: &Path,
+    credentials: &Credentials,
+    mut request: F,
+) -> Result<Option<T>>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = oxward_lcu::Result<T>>,
@@ -113,12 +129,68 @@ where
     let deadline = tokio::time::Instant::now() + STARTUP_TIMEOUT;
     loop {
         match request().await {
-            Ok(value) => return Ok(value),
+            Ok(value) => return Ok(Some(value)),
+            Err(_) if !still_running(install_dir, credentials) => return Ok(None),
             Err(e) if tokio::time::Instant::now() < deadline => {
                 debug!("client not ready yet: {e}");
                 tokio::time::sleep(POLL_INTERVAL).await;
             }
             Err(e) => return Err(e.into()),
         }
+    }
+}
+
+/// Is the client with these credentials still the one in the lockfile? A
+/// lockfile that can't be read right now (half written) counts as yes.
+fn still_running(install_dir: &Path, credentials: &Credentials) -> bool {
+    match Credentials::read_from(install_dir) {
+        Ok(current) => current == *credentials,
+        Err(Error::NotRunning(_)) => false,
+        Err(_) => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LOCKFILE: &str = "LeagueClient:1:2:pw:https";
+
+    fn failing() -> std::future::Ready<oxward_lcu::Result<()>> {
+        std::future::ready(Err(Error::LockfileFormat("not ready".into())))
+    }
+
+    #[tokio::test]
+    async fn stops_waiting_when_the_lockfile_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let credentials = Credentials::parse(LOCKFILE).unwrap();
+        let result = wait_until_ready(dir.path(), &credentials, failing).await;
+        assert!(matches!(result, Ok(None)));
+    }
+
+    #[tokio::test]
+    async fn stops_waiting_when_another_client_started() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lockfile"), "LeagueClient:9:3:other:https").unwrap();
+        let credentials = Credentials::parse(LOCKFILE).unwrap();
+        let result = wait_until_ready(dir.path(), &credentials, failing).await;
+        assert!(matches!(result, Ok(None)));
+    }
+
+    #[tokio::test]
+    async fn returns_the_value_once_the_client_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lockfile"), LOCKFILE).unwrap();
+        let credentials = Credentials::parse(LOCKFILE).unwrap();
+        let result = wait_until_ready(dir.path(), &credentials, || async { Ok(7) }).await;
+        assert_eq!(result.unwrap(), Some(7));
+    }
+
+    #[test]
+    fn a_half_written_lockfile_counts_as_running() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lockfile"), "LeagueCli").unwrap();
+        let credentials = Credentials::parse(LOCKFILE).unwrap();
+        assert!(still_running(dir.path(), &credentials));
     }
 }

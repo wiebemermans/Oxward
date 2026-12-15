@@ -774,6 +774,7 @@ dependencies = [
  "anyhow",
  "oxward-lcu",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
