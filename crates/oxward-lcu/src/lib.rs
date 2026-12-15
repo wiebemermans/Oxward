@@ -9,12 +9,14 @@
 
 pub mod champ_select;
 mod client;
+pub mod connection;
 mod error;
 pub mod events;
 pub mod lockfile;
 mod tls;
 
 pub use client::LcuClient;
+pub use connection::ConnectionEvent;
 pub use error::{Error, Result};
 pub use events::{EventStream, LcuEvent};
 pub use lockfile::Credentials;
