@@ -26,6 +26,8 @@ pub const ALL_JSON_API_EVENTS: &str = "OnJsonApiEvent";
 pub const GAMEFLOW_PHASE: &str = "OnJsonApiEvent_lol-gameflow_v1_gameflow-phase";
 /// Champ select session updates.
 pub const CHAMP_SELECT_SESSION: &str = "OnJsonApiEvent_lol-champ-select_v1_session";
+/// Gameflow session: queue, map and game data for the current game.
+pub const GAMEFLOW_SESSION: &str = "OnJsonApiEvent_lol-gameflow_v1_session";
 
 /// One update from the client.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
