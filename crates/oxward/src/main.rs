@@ -3,18 +3,23 @@
 //! Waits for the League Client, then prints the game phase and a live view of
 //! champ select. Reconnects on its own when the client restarts.
 
+mod view;
+
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use oxward_lcu::champ_select::{self, Champions, Session};
+use oxward_lcu::connection::{self, ConnectionEvent, Options};
 use oxward_lcu::events::{CHAMP_SELECT_SESSION, GAMEFLOW_PHASE};
-use oxward_lcu::{Credentials, Error, EventStream, LcuClient, LcuEvent};
+use oxward_lcu::{Credentials, Error, LcuClient};
 use tracing::{debug, info, warn};
+
+use view::{GAMEFLOW_PHASE_PATH, View};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// The client writes its lockfile before its API is ready to answer.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
-const GAMEFLOW_PHASE_PATH: &str = "/lol-gameflow/v1/gameflow-phase";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
@@ -31,74 +36,92 @@ async fn main() -> Result<()> {
         env!("CARGO_PKG_VERSION")
     );
     tokio::select! {
-        () = run_forever() => {}
+        () = run() => {}
         _ = tokio::signal::ctrl_c() => info!("Bye."),
     }
     Ok(())
 }
 
-async fn run_forever() {
-    loop {
-        let credentials = wait_for_client().await;
-        info!("Found the League client (port {}).", credentials.port);
-        match watch(credentials).await {
-            Ok(()) => info!("League client closed. Waiting for it to start again..."),
-            Err(e) => warn!("Lost the League client: {e:#}. Retrying..."),
-        }
-        tokio::time::sleep(POLL_INTERVAL).await;
-    }
-}
+/// Reacts to the connection manager until it stops.
+async fn run() {
+    let options = Options::new([GAMEFLOW_PHASE, CHAMP_SELECT_SESSION]);
+    let install_dir = options.install_dir.clone();
+    let mut events = connection::watch(options);
+    let mut view = View::new(Champions::default());
+    // Which client the champion names were loaded from. Names only change
+    // with a patch, so a reconnect to the same client keeps them.
+    let mut loaded_for: Option<Credentials> = None;
 
-async fn wait_for_client() -> Credentials {
-    let mut told_user = false;
-    loop {
-        match Credentials::discover() {
-            Ok(credentials) => return credentials,
-            Err(Error::NotRunning(path)) => {
-                if !told_user {
-                    info!(
-                        "Waiting for the League client (looking for {}).",
-                        path.display()
-                    );
-                    told_user = true;
+    while let Some(event) = events.recv().await {
+        match event {
+            ConnectionEvent::Connected(client) => {
+                if loaded_for.as_ref() != Some(client.credentials()) {
+                    match load_champions(&install_dir, &client).await {
+                        Ok(Some(champions)) => {
+                            debug!("Loaded {} champions.", champions.len());
+                            view.set_champions(champions);
+                            loaded_for = Some(client.credentials().clone());
+                        }
+                        // The connection manager reports the disconnect next.
+                        Ok(None) => {
+                            debug!("The client closed before champion names loaded.");
+                            loaded_for = None;
+                        }
+                        Err(e) => {
+                            // Show `#id` instead of names, and try again at
+                            // the next connect.
+                            warn!("{e:#}. Champions will show as ids.");
+                            view.set_champions(Champions::default());
+                            loaded_for = None;
+                        }
+                    }
                 }
+                snapshot(&client, &mut view).await;
             }
-            Err(e) => debug!("lockfile not usable yet: {e}"),
+            ConnectionEvent::Event(event) => view.handle(&event),
+            ConnectionEvent::Disconnected => {
+                info!("League client closed. Waiting for it to start again...");
+                view.reset();
+            }
         }
-        tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
 
-/// Follows one run of the client until it closes.
-async fn watch(credentials: Credentials) -> Result<()> {
-    let client = LcuClient::new(credentials.clone())?;
+async fn load_champions(install_dir: &Path, client: &LcuClient) -> Result<Option<Champions>> {
+    wait_until_ready(install_dir, client.credentials(), || {
+        Champions::fetch(client)
+    })
+    .await
+    .context("could not load champion names from the client")
+}
 
-    let champions = wait_until_ready(|| Champions::fetch(&client))
-        .await
-        .context("loading champion names from the client")?;
-    debug!("Loaded {} champions.", champions.len());
-
-    let mut events = EventStream::connect(&credentials, &[GAMEFLOW_PHASE, CHAMP_SELECT_SESSION])
-        .await
-        .context("connecting to the client's event stream")?;
-
-    let mut view = View::new(champions);
-    let phase: String = client.get(GAMEFLOW_PHASE_PATH).await?;
+/// Shows the current phase and champ select, which the event stream only
+/// reports when they change.
+async fn snapshot(client: &LcuClient, view: &mut View) {
+    let phase: String = match client.get(GAMEFLOW_PHASE_PATH).await {
+        Ok(phase) => phase,
+        Err(e) => {
+            debug!("could not read the game phase: {e}");
+            return;
+        }
+    };
     view.phase(&phase);
     if phase == "ChampSelect" {
-        if let Ok(session) = client.get::<Session>(champ_select::SESSION_PATH).await {
-            view.champ_select(&session);
+        match client.get::<Session>(champ_select::SESSION_PATH).await {
+            Ok(session) => view.champ_select(&session),
+            Err(e) => debug!("could not read champ select: {e}"),
         }
     }
-
-    while let Some(event) = events.next().await {
-        view.handle(&event?);
-    }
-    Ok(())
 }
 
 /// Retries `request` while the freshly started client is still booting.
-async fn wait_until_ready<T, F, Fut>(mut request: F) -> Result<T>
+/// Gives up early with `Ok(None)` once that client's lockfile is gone or
+/// replaced, instead of trying a closed client until the timeout.
+async fn wait_until_ready<T, F, Fut>(
+    install_dir: &Path,
+    credentials: &Credentials,
+    mut request: F,
+) -> Result<Option<T>>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = oxward_lcu::Result<T>>,
@@ -106,7 +129,8 @@ where
     let deadline = tokio::time::Instant::now() + STARTUP_TIMEOUT;
     loop {
         match request().await {
-            Ok(value) => return Ok(value),
+            Ok(value) => return Ok(Some(value)),
+            Err(_) if !still_running(install_dir, credentials) => return Ok(None),
             Err(e) if tokio::time::Instant::now() < deadline => {
                 debug!("client not ready yet: {e}");
                 tokio::time::sleep(POLL_INTERVAL).await;
@@ -116,66 +140,57 @@ where
     }
 }
 
-/// What the terminal shows. Only prints when something actually changed.
-struct View {
-    champions: Champions,
-    last_phase: String,
-    last_champ_select: String,
-}
-
-impl View {
-    fn new(champions: Champions) -> Self {
-        Self {
-            champions,
-            last_phase: String::new(),
-            last_champ_select: String::new(),
-        }
-    }
-
-    fn handle(&mut self, event: &LcuEvent) {
-        match event.uri.as_str() {
-            GAMEFLOW_PHASE_PATH => {
-                if let Some(phase) = event.data.as_str() {
-                    self.phase(phase);
-                }
-            }
-            champ_select::SESSION_PATH if event.is_delete() => {
-                self.last_champ_select.clear();
-            }
-            champ_select::SESSION_PATH => match serde_json::from_value(event.data.clone()) {
-                Ok(session) => self.champ_select(&session),
-                Err(e) => debug!("could not read champ select update: {e}"),
-            },
-            _ => {}
-        }
-    }
-
-    fn phase(&mut self, phase: &str) {
-        if phase != self.last_phase {
-            info!("Phase: {}", describe_phase(phase));
-            self.last_phase = phase.to_owned();
-        }
-    }
-
-    fn champ_select(&mut self, session: &Session) {
-        let text = session.render(&self.champions);
-        if text != self.last_champ_select {
-            println!("\n{text}");
-            self.last_champ_select = text;
-        }
+/// Is the client with these credentials still the one in the lockfile? A
+/// lockfile that can't be read right now (half written) counts as yes.
+fn still_running(install_dir: &Path, credentials: &Credentials) -> bool {
+    match Credentials::read_from(install_dir) {
+        Ok(current) => current == *credentials,
+        Err(Error::NotRunning(_)) => false,
+        Err(_) => true,
     }
 }
 
-fn describe_phase(phase: &str) -> &str {
-    match phase {
-        "None" => "in the client",
-        "Lobby" => "in a lobby",
-        "Matchmaking" => "in queue",
-        "ReadyCheck" => "match found",
-        "ChampSelect" => "champ select",
-        "GameStart" | "InProgress" => "in game",
-        "Reconnect" => "waiting to reconnect",
-        "WaitingForStats" | "PreEndOfGame" | "EndOfGame" => "post game",
-        other => other,
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LOCKFILE: &str = "LeagueClient:1:2:pw:https";
+
+    fn failing() -> std::future::Ready<oxward_lcu::Result<()>> {
+        std::future::ready(Err(Error::LockfileFormat("not ready".into())))
+    }
+
+    #[tokio::test]
+    async fn stops_waiting_when_the_lockfile_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let credentials = Credentials::parse(LOCKFILE).unwrap();
+        let result = wait_until_ready(dir.path(), &credentials, failing).await;
+        assert!(matches!(result, Ok(None)));
+    }
+
+    #[tokio::test]
+    async fn stops_waiting_when_another_client_started() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lockfile"), "LeagueClient:9:3:other:https").unwrap();
+        let credentials = Credentials::parse(LOCKFILE).unwrap();
+        let result = wait_until_ready(dir.path(), &credentials, failing).await;
+        assert!(matches!(result, Ok(None)));
+    }
+
+    #[tokio::test]
+    async fn returns_the_value_once_the_client_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lockfile"), LOCKFILE).unwrap();
+        let credentials = Credentials::parse(LOCKFILE).unwrap();
+        let result = wait_until_ready(dir.path(), &credentials, || async { Ok(7) }).await;
+        assert_eq!(result.unwrap(), Some(7));
+    }
+
+    #[test]
+    fn a_half_written_lockfile_counts_as_running() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("lockfile"), "LeagueCli").unwrap();
+        let credentials = Credentials::parse(LOCKFILE).unwrap();
+        assert!(still_running(dir.path(), &credentials));
     }
 }

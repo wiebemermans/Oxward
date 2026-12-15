@@ -69,9 +69,29 @@ impl Credentials {
         Self::read_from(&install_dir())
     }
 
-    /// Base URL of the REST API, e.g. `https://127.0.0.1:54321`.
+    /// Base URL of the REST API, e.g. `https://127.0.0.1:54321`. The scheme
+    /// comes from the lockfile's protocol, which is always `https` for the
+    /// real client; plain `http` exists so tests can use fake servers. Any
+    /// other protocol is treated as `https`.
     pub fn base_url(&self) -> String {
-        format!("https://127.0.0.1:{}", self.port)
+        let scheme = if self.is_plain_http() {
+            "http"
+        } else {
+            "https"
+        };
+        format!("{scheme}://127.0.0.1:{}", self.port)
+    }
+
+    /// URL of the WebSocket event stream: `wss://127.0.0.1:<port>/` for
+    /// `https` and `ws://127.0.0.1:<port>/` for `http`. Any other protocol
+    /// is treated as `https`.
+    pub fn websocket_url(&self) -> String {
+        let scheme = if self.is_plain_http() { "ws" } else { "wss" };
+        format!("{scheme}://127.0.0.1:{}/", self.port)
+    }
+
+    fn is_plain_http(&self) -> bool {
+        self.protocol == "http"
     }
 }
 
@@ -111,6 +131,21 @@ mod tests {
         assert_eq!(c.password, "s3cr3t-Pass_word");
         assert_eq!(c.protocol, "https");
         assert_eq!(c.base_url(), "https://127.0.0.1:54321");
+        assert_eq!(c.websocket_url(), "wss://127.0.0.1:54321/");
+    }
+
+    #[test]
+    fn plain_http_lockfile_uses_ws() {
+        let c = Credentials::parse("LeagueClient:1:8080:pw:http").unwrap();
+        assert_eq!(c.base_url(), "http://127.0.0.1:8080");
+        assert_eq!(c.websocket_url(), "ws://127.0.0.1:8080/");
+    }
+
+    #[test]
+    fn unknown_protocol_is_treated_as_https() {
+        let c = Credentials::parse("LeagueClient:1:8080:pw:gopher").unwrap();
+        assert_eq!(c.base_url(), "https://127.0.0.1:8080");
+        assert_eq!(c.websocket_url(), "wss://127.0.0.1:8080/");
     }
 
     #[test]

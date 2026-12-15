@@ -1,0 +1,178 @@
+//! Integration tests for the REST client against a fake LCU (a local plain
+//! HTTP server; the lockfile's `http` protocol points the client at it).
+
+use oxward_lcu::{Credentials, Error, LcuClient};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use wiremock::matchers::{body_json, header, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+/// `base64("riot:pw")`
+const BASIC_AUTH: &str = "Basic cmlvdDpwdw==";
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Item {
+    name: String,
+    count: u32,
+}
+
+fn client_for(server: &MockServer) -> LcuClient {
+    let port = server.address().port();
+    let credentials = Credentials::parse(&format!("LeagueClient:1:{port}:pw:http")).unwrap();
+    LcuClient::new(credentials).unwrap()
+}
+
+#[tokio::test]
+async fn get_sends_basic_auth_and_parses_json() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/lol-gameflow/v1/gameflow-phase"))
+        .and(header("authorization", BASIC_AUTH))
+        .respond_with(ResponseTemplate::new(200).set_body_json("ChampSelect"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let phase: String = client_for(&server)
+        .get("/lol-gameflow/v1/gameflow-phase")
+        .await
+        .unwrap();
+    assert_eq!(phase, "ChampSelect");
+}
+
+#[tokio::test]
+async fn post_sends_json_body_and_parses_reply() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/items"))
+        .and(header("authorization", BASIC_AUTH))
+        .and(body_json(json!({ "name": "ward", "count": 2 })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "name": "ward",
+            "count": 3,
+            "unknown": "ignored",
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let sent = Item {
+        name: "ward".to_owned(),
+        count: 2,
+    };
+    let reply: Item = client_for(&server).post("/items", &sent).await.unwrap();
+    assert_eq!(
+        reply,
+        Item {
+            name: "ward".to_owned(),
+            count: 3
+        }
+    );
+}
+
+#[tokio::test]
+async fn put_sends_json_body_and_parses_reply() {
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .and(path("/items/7"))
+        .and(header("authorization", BASIC_AUTH))
+        .and(body_json(json!({ "name": "lens", "count": 1 })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "name": "lens",
+            "count": 1,
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let sent = json!({ "name": "lens", "count": 1 });
+    let reply: Item = client_for(&server).put("/items/7", &sent).await.unwrap();
+    assert_eq!(reply.name, "lens");
+}
+
+#[tokio::test]
+async fn delete_with_204_is_ok() {
+    let server = MockServer::start().await;
+    Mock::given(method("DELETE"))
+        .and(path("/items/7"))
+        .and(header("authorization", BASIC_AUTH))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    client_for(&server).delete("/items/7").await.unwrap();
+}
+
+#[tokio::test]
+async fn empty_204_reply_parses_as_unit_or_none() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/lol-lobby/v2/lobby/matchmaking/search"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let client = client_for(&server);
+
+    let path = "/lol-lobby/v2/lobby/matchmaking/search";
+    client.post::<_, ()>(path, &json!({})).await.unwrap();
+    let none: Option<Item> = client.post(path, &json!({})).await.unwrap();
+    assert_eq!(none, None);
+}
+
+#[tokio::test]
+async fn non_success_status_becomes_status_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/missing"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/busy"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/forbidden"))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&server)
+        .await;
+    let client = client_for(&server);
+
+    match client.get::<String>("/missing").await {
+        Err(Error::Status { path, status }) => {
+            assert_eq!(path, "/missing");
+            assert_eq!(status.as_u16(), 404);
+        }
+        other => panic!("expected Error::Status, got {other:?}"),
+    }
+    match client.post::<_, ()>("/busy", &json!({})).await {
+        Err(Error::Status { path, status }) => {
+            assert_eq!(path, "/busy");
+            assert_eq!(status.as_u16(), 503);
+        }
+        other => panic!("expected Error::Status, got {other:?}"),
+    }
+    match client.delete("/forbidden").await {
+        Err(Error::Status { path, status }) => {
+            assert_eq!(path, "/forbidden");
+            assert_eq!(status.as_u16(), 403);
+        }
+        other => panic!("expected Error::Status, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn malformed_json_reply_becomes_json_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/broken"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+        .mount(&server)
+        .await;
+
+    let result = client_for(&server).get::<Item>("/broken").await;
+    assert!(matches!(result, Err(Error::Json(_))), "{result:?}");
+}
