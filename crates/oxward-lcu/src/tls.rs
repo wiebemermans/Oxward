@@ -29,12 +29,9 @@ pub(crate) fn connector() -> Result<TlsConnector> {
     Ok(TlsConnector::builder()
         .add_root_certificate(riot_root)
         .disable_built_in_roots(true)
-        // We always connect to 127.0.0.1, and the trust comes from the pinned
-        // private Riot root above, not from the host name. The LCU
-        // certificate's name may not match an IP address, so skip only the
-        // host name check. If the real client turns out to present a matching
-        // name, drop this one line.
-        .danger_accept_invalid_hostnames(true)
+        // The host name is checked too: the client's certificate lists
+        // `127.0.0.1` and `localhost` (checked against a live client,
+        // December 2026).
         .build()?)
 }
 
