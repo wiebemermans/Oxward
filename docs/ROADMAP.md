@@ -3,8 +3,9 @@
 Oxward is built in phases. Each phase ends with something usable, and no phase
 is allowed to break the two promises the project exists for:
 
-1. **Small.** Every phase has a RAM budget, measured with League closed and
-   the app idle. If a feature doesn't fit, it gets cut or rethought.
+1. **Small.** Every phase has a RAM budget: Task Manager's Memory column
+   (private working set), measured with `scripts/measure.ps1` while the app
+   is idle. If a feature doesn't fit, it gets cut or rethought.
 2. **Within Riot's rules.** Local client APIs and official Riot APIs only. No
    game memory, no injection, no hidden information, no decision-making
    features. See the README's "Riot's rules" section.
@@ -25,7 +26,7 @@ The terminal prototype.
 - [x] Follow the game phase, render champ select live in the terminal
 - [x] Reconnect when the client restarts
 
-**Budget:** about 7 MB, measured.
+**Budget:** about 3 MB in Task Manager (measured in phase 1).
 
 ## Phase 1: Solid base
 
@@ -34,17 +35,21 @@ Make the LCU layer reliable before building on it.
 - [x] Integration tests with recorded client data (`crates/*/tests/fixtures`)
 - [x] CI: fmt, clippy and tests on Windows
 - [x] Workspace lints (`unsafe_code = "forbid"`)
-- [ ] Pin Riot's root certificate instead of accepting any certificate
-      (the TODO in `client.rs` and `events.rs`)
-- [ ] `post` / `put` / `delete` on `LcuClient` (needed in phase 5)
-- [ ] Recover from a dropped WebSocket without waiting for a client restart
-- [ ] Record more fixtures: gameflow session, ARAM and custom games, a
-      champ select that ends in a dodge
-- [ ] A way to measure RAM and CPU repeatably (a script, plus numbers in the
-      README)
+- [x] Pin Riot's root certificate instead of accepting any certificate
+      (`src/tls.rs`; checked against a live client, host name included)
+- [x] `post` / `put` / `delete` on `LcuClient` (needed in phase 5)
+- [x] Recover from a dropped WebSocket without waiting for a client restart
+      (`src/connection.rs`; a client restart was tested live)
+- [x] Record more fixtures with a redacting recorder
+      (`examples/record.rs`): an ARAM Mayhem game, a Practice Tool game,
+      a dodge. Custom games were not recorded; Practice Tool covers the
+      same flow.
+- [x] A way to measure RAM and CPU repeatably (`scripts/measure.ps1`, numbers
+      in the README)
 
 **Done when:** Oxward survives a full day of normal play (queue, dodge,
-games, client restarts) without a crash or a stale view.
+games, client restarts) without a crash or a stale view. *Still to do: this
+needs a day of real use.*
 
 ## Phase 2: Riot API, player info
 

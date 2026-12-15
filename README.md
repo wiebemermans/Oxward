@@ -6,13 +6,16 @@ Apps like Porofessor and OP.GG run a full Chromium browser, often inside
 Overwolf, and load their websites (ads included) into it. On a test PC,
 Porofessor used about **1.1 GB of RAM** with League not even open. Oxward
 aims to give the useful parts — scouting, live game info, builds — at a
-fraction of that. The current version uses about **7 MB**.
+fraction of that. The current version uses under **3 MB** (see
+[Resource use](#resource-use)).
 
 ## Status
 
 Early prototype. Right now Oxward is a terminal program that:
 
-- finds the League client and reconnects when it restarts
+- finds the League client and reconnects when it restarts, or when only the
+  connection drops
+- trusts only Riot's own certificate for the client's local API
 - shows the game phase (lobby, queue, champ select, in game)
 - shows champ select live: positions, picks, hovers and bans
 
@@ -36,6 +39,26 @@ Start League before or after; Oxward waits for it.
 Oxward only uses the client's local API and, later, Riot's official APIs. It
 **never reads game memory or injects into the game**, which Riot Vanguard
 blocks and Riot's policies forbid.
+
+## Resource use
+
+Measured with `scripts/measure.ps1` (release build, Windows 11, 10–60 s runs):
+
+| Date | Version | Scenario | Memory (Task Manager) | Working set | CPU |
+|---|---|---|---|---|---|
+| 2026-12-15 | 0.1.0 | League closed, waiting | 2.8 MB | 12 MB | 0.00 % |
+| 2026-12-15 | 0.1.0 | League open, connected | 2.7 MB | 13.5 MB | 0.00 % |
+
+"Memory (Task Manager)" is the private working set: what Task Manager shows
+in its Memory column. The full working set also counts Windows DLL pages that
+are shared with other programs.
+
+To measure yourself:
+
+```powershell
+pwsh -File scripts/measure.ps1             # League closed
+pwsh -File scripts/measure.ps1 -NoBuild    # again with League open
+```
 
 ## Riot's rules
 
