@@ -15,7 +15,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 
 use crate::client::LCU_USER;
-use crate::{Credentials, Result};
+use crate::{Credentials, Result, tls};
 
 const WAMP_SUBSCRIBE: u8 = 5;
 const WAMP_EVENT: u8 = 8;
@@ -64,7 +64,7 @@ pub struct EventStream {
 impl EventStream {
     /// Connects and subscribes to the given event names.
     pub async fn connect(credentials: &Credentials, subscriptions: &[&str]) -> Result<Self> {
-        let mut request = format!("wss://127.0.0.1:{}/", credentials.port).into_client_request()?;
+        let mut request = credentials.websocket_url().into_client_request()?;
         let token = base64::engine::general_purpose::STANDARD
             .encode(format!("{LCU_USER}:{}", credentials.password));
         request.headers_mut().insert(
@@ -72,15 +72,12 @@ impl EventStream {
             HeaderValue::from_str(&format!("Basic {token}")).expect("base64 is a valid header"),
         );
 
-        // Same reasoning as the REST client: Riot-signed cert on 127.0.0.1.
-        let tls = native_tls::TlsConnector::builder()
-            .danger_accept_invalid_certs(true)
-            .build()?;
+        // Ignored by tokio-tungstenite for plain `ws://` URLs (used in tests).
         let (mut socket, _response) = tokio_tungstenite::connect_async_tls_with_config(
             request,
             None,
             false,
-            Some(Connector::NativeTls(tls)),
+            Some(Connector::NativeTls(tls::connector()?)),
         )
         .await?;
 

@@ -12,6 +12,7 @@ mod client;
 mod error;
 pub mod events;
 pub mod lockfile;
+mod tls;
 
 pub use client::LcuClient;
 pub use error::{Error, Result};
