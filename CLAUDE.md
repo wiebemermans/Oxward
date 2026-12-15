@@ -13,9 +13,11 @@ cargo run --release                      # run the terminal app; waits for the L
 cargo test                               # all tests in the workspace
 cargo test -p oxward-lcu                 # one crate
 cargo test -p oxward-lcu parses_lockfile # one test, by name filter
-cargo clippy --all-targets
-cargo fmt
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all
 ```
+
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs `fmt --check`, clippy with `-D warnings`, and the tests on `windows-latest`. Run all three locally before committing.
 
 Logging uses `RUST_LOG`, for example `RUST_LOG=oxward=debug,oxward_lcu=debug` (the default is `info` for both). Set `OXWARD_LEAGUE_DIR` to override where League is installed. Configuration lives in `.env` (see `.env.example`). `RIOT_API_KEY` is not used yet.
 
@@ -30,7 +32,15 @@ Cargo workspace with `members = ["crates/*"]`. Shared package metadata sits unde
   - `champ_select`: serde models that keep only the fields Oxward uses, with `#[serde(default)]` everywhere, because Riot adds and renames fields without notice. Unknown fields must be ignored and missing ones must default. `Champions` builds an id → name map from the client's own `champion-summary.json`, so it always matches the installed patch and needs no internet request.
 - **`crates/oxward`**: the terminal binary, on a current-thread tokio runtime. `run_forever` loops: `wait_for_client` (polls the lockfile) → `watch` (retries until the freshly started client's API answers, opens the event stream, takes an initial snapshot of phase and session, then applies events to `View`) → reconnects when the client closes. `View` prints only when the rendered text changes.
 
-The roadmap in README.md covers what comes next: Riot API player stats, an egui window that replaces the terminal, a Live Client Data panel, a separate transparent overlay window, and rune/item set import.
+### Layout conventions
+
+- New features that talk to an outside system get their own crate under `crates/` (planned: `oxward-riot`, `oxward-ui`). Every crate's `Cargo.toml` must contain `[lints] workspace = true`. The workspace forbids `unsafe_code`; a crate that truly needs it (for example Win32 calls for the overlay) allows it in one small module, with a comment explaining why.
+- Unit tests go inline in `#[cfg(test)] mod tests`. Tests that only use a crate's public API go in that crate's `tests/` folder, and their recorded client JSON goes in `tests/fixtures/` (loaded with `include_str!`). Fixtures should keep fields Oxward doesn't model, so the tests prove that unknown fields are ignored. Redact real names, PUUIDs and chat credentials.
+- There is no `data/` folder: champion data comes from the running client at runtime.
+
+### Roadmap
+
+[docs/ROADMAP.md](docs/ROADMAP.md) splits the work into phases, each with a RAM budget. Check which phase a change belongs to and keep the checkboxes up to date. Two open decisions there shape the code: where the Riot API key lives (a key must not ship inside a distributed app, so a release needs a proxy server), and where build data comes from.
 
 ## Hard constraints (Riot policy)
 

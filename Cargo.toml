@@ -14,3 +14,9 @@ lto = "thin"
 codegen-units = 1
 strip = true
 panic = "abort"
+
+[workspace.lints.rust]
+# Oxward never touches game memory or other processes, so it has no need for
+# unsafe code. A crate that truly needs it (e.g. Win32 calls for a click-through
+# overlay window) should allow it locally and explain why.
+unsafe_code = "forbid"

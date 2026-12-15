@@ -1,0 +1,74 @@
+{
+  "actions": [
+    [
+      { "actorCellId": 0, "championId": 0, "completed": false, "id": 1, "isAllyAction": true, "isInProgress": true, "type": "ban" }
+    ]
+  ],
+  "allowBattleBoost": false,
+  "allowRerolling": false,
+  "bans": {
+    "myTeamBans": [238, 0],
+    "numBans": 10,
+    "theirTeamBans": [157]
+  },
+  "benchChampions": [],
+  "chatDetails": { "multiUserChatId": "redacted", "multiUserChatPassword": "redacted" },
+  "gameId": 7000000000,
+  "hasSimultaneousBans": true,
+  "hasSimultaneousPicks": false,
+  "isSpectating": false,
+  "localPlayerCellId": 2,
+  "myTeam": [
+    {
+      "assignedPosition": "top",
+      "cellId": 0,
+      "championId": 266,
+      "championPickIntent": 0,
+      "gameName": "",
+      "nameVisibilityType": "HIDDEN",
+      "puuid": "",
+      "spell1Id": 4,
+      "spell2Id": 12,
+      "tagLine": "",
+      "team": 1
+    },
+    {
+      "assignedPosition": "jungle",
+      "cellId": 1,
+      "championId": 0,
+      "championPickIntent": 64,
+      "gameName": "Example Ally",
+      "nameVisibilityType": "VISIBLE",
+      "puuid": "ally-puuid",
+      "spell1Id": 11,
+      "spell2Id": 4,
+      "tagLine": "EUW",
+      "team": 1
+    },
+    {
+      "assignedPosition": "middle",
+      "cellId": 2,
+      "championId": 0,
+      "championPickIntent": 0,
+      "gameName": "Example Me",
+      "nameVisibilityType": "VISIBLE",
+      "puuid": "my-puuid",
+      "spell1Id": 4,
+      "spell2Id": 14,
+      "tagLine": "0001",
+      "team": 1
+    }
+  ],
+  "theirTeam": [
+    { "assignedPosition": "", "cellId": 5, "championId": 86, "championPickIntent": 0, "gameName": "", "puuid": "", "team": 2 },
+    { "assignedPosition": "", "cellId": 6, "championId": 0, "championPickIntent": 0, "gameName": "", "puuid": "", "team": 2 }
+  ],
+  "timer": {
+    "adjustedTimeLeftInPhase": 27412,
+    "internalNowInEpochMs": 1765800000000,
+    "isInfinite": false,
+    "phase": "BAN_PICK",
+    "totalTimeInPhase": 30000
+  },
+  "trades": []
+}
