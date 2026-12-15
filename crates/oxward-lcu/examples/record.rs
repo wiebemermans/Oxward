@@ -368,7 +368,9 @@ mod redact {
 
     /// Keys that hold a player's identity, wherever they are in the tree. A
     /// profile icon is not a lookup key, but people recognise each other's.
-    const IDENTITY_KEYS: [(&str, Kind); 14] = [
+    /// `dodgeIds` (in the gameflow session's `gameDodge`) lists the account
+    /// ids of whoever left champ select.
+    const IDENTITY_KEYS: [(&str, Kind); 15] = [
         ("gameName", Kind::Name),
         ("summonerName", Kind::Name),
         ("displayName", Kind::Name),
@@ -383,6 +385,7 @@ mod redact {
         ("obfuscatedSummonerId", Kind::Id),
         ("accountId", Kind::Id),
         ("profileIconId", Kind::Id),
+        ("dodgeIds", Kind::Id),
     ];
 
     /// The kind of identity a key holds. `name` counts only in an object that
@@ -593,7 +596,9 @@ mod redact {
                 Value::String(text) if text.is_empty() => {}
                 Value::String(text) => *text = mark(&self.text_placeholder(kind, text)),
                 Value::Number(n) if !is_zero(n) => *value = self.number_placeholder(n),
-                Value::Array(_) | Value::Object(_) => self.walk(value),
+                // A list of ids, such as `dodgeIds`: each one is an identity.
+                Value::Array(items) => items.iter_mut().for_each(|item| self.identity(kind, item)),
+                Value::Object(_) => self.walk(value),
                 _ => {}
             }
         }
@@ -646,10 +651,23 @@ mod redact {
         }
 
         /// Pass two: replaces every original the redactor has seen inside
-        /// every string of the tree, and removes the markers.
+        /// every string of the tree, and every number that equals one (an id
+        /// under a key the rules above don't know), and removes the markers.
         fn finish(&self, value: &mut Value) {
             match value {
                 Value::String(text) => *text = self.finish_text(text),
+                Value::Number(n) => {
+                    let n = n.to_string();
+                    if let Some(r) = self
+                        .replacements
+                        .iter()
+                        .find(|r| r.whole_number && r.from == n)
+                    {
+                        *value =
+                            r.to.parse::<u64>()
+                                .map_or_else(|_| Value::from(r.to.clone()), Value::from);
+                    }
+                }
                 Value::Array(items) => items.iter_mut().for_each(|item| self.finish(item)),
                 Value::Object(map) => map.values_mut().for_each(|child| self.finish(child)),
                 _ => {}
@@ -878,6 +896,36 @@ mod redact {
             assert_eq!(out["a"]["summonerId"], "1001");
             assert_eq!(out["b"]["summonerId"], 1001);
             assert_eq!(out["c"]["playerId"], "id-1");
+        }
+
+        #[test]
+        fn dodge_ids_are_replaced_like_account_ids() {
+            let mut r = Redactor::default();
+            let out = redact(
+                &mut r,
+                json!({
+                    "player": {"accountId": 2_345_678_901_u64},
+                    "gameDodge": {"dodgeIds": [2_345_678_901_u64, 3_456_789_012_u64], "state": "PartyDodged"},
+                }),
+            );
+            let mine = out["player"]["accountId"].clone();
+            assert_eq!(out["gameDodge"]["dodgeIds"][0], mine);
+            assert_ne!(out["gameDodge"]["dodgeIds"][1], 3_456_789_012_u64);
+            assert_eq!(out["gameDodge"]["state"], "PartyDodged");
+        }
+
+        #[test]
+        fn known_ids_are_replaced_under_unknown_keys() {
+            let mut r = Redactor::default();
+            r.learn_identity(&json!({"accountId": 2_345_678_901_u64, "summonerId": 98_765_432}));
+            let out = redact(
+                &mut r,
+                json!({"someNewField": 2_345_678_901_u64, "list": [98_765_432], "other": 98_765_433}),
+            );
+            assert_ne!(out["someNewField"], 2_345_678_901_u64);
+            assert_ne!(out["list"][0], 98_765_432);
+            assert_eq!(out["other"], 98_765_433);
+            assert!(r.leak(&out.to_string()).is_none());
         }
 
         #[test]
@@ -1211,8 +1259,8 @@ mod tests {
             .redactor
             .learn_identity(&json!({"summonerId": 12_345_678}));
 
-        // The id sits in a field the redactor has no rule for.
-        let result = recorder.record("/x", "Update", json!({"unknownField": 12_345_678}));
+        // The id is used as an object key, which no redaction rule rewrites.
+        let result = recorder.record("/x", "Update", json!({"12345678": {"ready": true}}));
         assert!(
             matches!(result, Err(Failure::Leak("summonerId"))),
             "{result:?}"

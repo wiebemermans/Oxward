@@ -247,3 +247,42 @@ fn aram_mayhem_covers_a_whole_game() {
         assert!(session.render(&champions).contains("(you)"));
     }
 }
+
+/// A Practice Tool game, left from inside the game: the client reports
+/// `TerminatedInError` (twice) on the way back to the lobby.
+#[test]
+fn practice_tool_ends_in_terminated_in_error() {
+    let path = fixtures_dir().join("practice_tool.jsonl");
+    let events: Vec<LcuEvent> = events(&path).into_iter().map(|(_, e)| e).collect();
+
+    let phases: Vec<&str> = events
+        .iter()
+        .filter(|e| e.uri == GAMEFLOW_PHASE_PATH)
+        .filter_map(|e| e.data.as_str())
+        .collect();
+    assert_eq!(
+        phases,
+        [
+            "Lobby",
+            "Matchmaking",
+            "ReadyCheck",
+            "ChampSelect",
+            "GameStart",
+            "InProgress",
+            "WaitingForStats",
+            "TerminatedInError",
+            "None",
+            "TerminatedInError",
+            "None",
+            "Lobby",
+        ]
+    );
+
+    let champ_select: Vec<&LcuEvent> = events.iter().filter(|e| e.uri == SESSION_PATH).collect();
+    assert_eq!(champ_select.first().unwrap().event_type, "Create");
+    assert!(champ_select.last().unwrap().is_delete());
+    for event in champ_select.iter().filter(|e| !e.is_delete()) {
+        let session: Session = serde_json::from_value(event.data.clone()).unwrap();
+        assert_eq!(session.my_team.len(), 1, "practice tool is played alone");
+    }
+}
