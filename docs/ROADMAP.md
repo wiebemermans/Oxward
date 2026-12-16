@@ -80,8 +80,10 @@ Settle the hosting before phase 7.
 
 **Done when:** the lines show up correctly in a real champ select (with a
 premade and an ARAM), a dodge and requeue draws no 429s, and RAM stays under
-the budget. *Still to do: a live test in champ select and the RAM measurement
-with League open.*
+the budget. Tested live on 2026-12-16 in two flex games (alone and with a
+premade): every visible ally got a full line, no 429s, and Oxward used
+1.9 MB in Task Manager (3.3 MB private bytes) with League open, after a
+champ select. *Still to do: an ARAM and a dodge with a quick requeue.*
 
 **Later:**
 
