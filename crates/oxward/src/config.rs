@@ -44,6 +44,9 @@ impl Config {
 
     /// Parses `.env` text.
     pub fn parse(text: &str) -> Self {
+        // Notepad and PowerShell 5 may save UTF-8 with a byte order mark,
+        // which would otherwise stick to the first key.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let mut values = HashMap::new();
         for line in text.lines() {
             let line = line.trim();
@@ -86,14 +89,14 @@ fn find_file() -> Option<PathBuf> {
     beside_exe.is_file().then_some(beside_exe)
 }
 
-/// Turns the text after `=` into the value: quotes are removed, and an
-/// unquoted value loses a trailing ` #comment`.
+/// Turns the text after `=` into the value: a quoted value is what lies
+/// between its quotes (anything after the closing quote, such as a comment,
+/// is dropped), and an unquoted value loses a trailing ` #comment`.
 fn parse_value(raw: &str) -> String {
-    let quoted = raw.len() >= 2
-        && ((raw.starts_with('"') && raw.ends_with('"'))
-            || (raw.starts_with('\'') && raw.ends_with('\'')));
-    if quoted {
-        return raw[1..raw.len() - 1].to_string();
+    if let Some(quote) = raw.chars().next().filter(|c| matches!(c, '"' | '\'')) {
+        if let Some(end) = raw[1..].find(quote) {
+            return raw[1..=end].to_string();
+        }
     }
     strip_comment(raw).trim().to_string()
 }
@@ -165,6 +168,22 @@ mod tests {
     fn mismatched_quotes_are_kept() {
         let config = Config::parse("KEY=\"open");
         assert_eq!(config.get_with("KEY", no_env), Some("\"open".to_string()));
+    }
+
+    #[test]
+    fn ignores_a_byte_order_mark() {
+        let config = Config::parse("\u{feff}RIOT_API_KEY=abc\n");
+        assert_eq!(
+            config.get_with("RIOT_API_KEY", no_env).as_deref(),
+            Some("abc")
+        );
+    }
+
+    #[test]
+    fn quoted_value_may_be_followed_by_a_comment() {
+        let config = Config::parse("A=\"x # y\" # note\nB='z' #c\n");
+        assert_eq!(config.get_with("A", no_env).as_deref(), Some("x # y"));
+        assert_eq!(config.get_with("B", no_env).as_deref(), Some("z"));
     }
 
     #[test]

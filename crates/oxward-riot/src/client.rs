@@ -28,15 +28,22 @@ pub enum Target {
     Base(String),
 }
 
-/// A Riot API key. Its `Debug` hides it, so it can't leak into logs.
+/// A Riot API key, kept as a ready, sensitive header value. Its `Debug`
+/// hides it, so it can't leak into logs.
 #[derive(Clone, PartialEq, Eq)]
-pub struct ApiKey(String);
+pub struct ApiKey(HeaderValue);
 
 impl ApiKey {
-    /// `None` when the key is empty or only whitespace.
+    /// `None` when the key is empty, only whitespace, or can't be sent as a
+    /// header (such as a stray quote or a line break).
     pub fn new(key: &str) -> Option<Self> {
         let key = key.trim();
-        (!key.is_empty()).then(|| Self(key.to_owned()))
+        if key.is_empty() {
+            return None;
+        }
+        let mut value = HeaderValue::from_str(key).ok()?;
+        value.set_sensitive(true);
+        Some(Self(value))
     }
 }
 
@@ -88,6 +95,9 @@ impl RiotClient {
     pub fn new(target: Target, key: Option<ApiKey>) -> Result<Self> {
         let http = reqwest::Client::builder()
             .timeout(TIMEOUT)
+            // reqwest keeps custom headers such as `X-Riot-Token` across a
+            // redirect to another host. Riot never redirects, so never follow.
+            .redirect(reqwest::redirect::Policy::none())
             .user_agent(concat!("Oxward/", env!("CARGO_PKG_VERSION")))
             .build()?;
         Ok(Self {
@@ -123,10 +133,7 @@ impl RiotClient {
             self.limiter.acquire(host, method).await;
             let mut request = self.http.get(&url);
             if let Some(key) = &self.key {
-                let mut value = HeaderValue::from_str(&key.0)
-                    .map_err(|_| Error::Unauthorized { endpoint: method })?;
-                value.set_sensitive(true);
-                request = request.header(KEY_HEADER, value);
+                request = request.header(KEY_HEADER, key.0.clone());
             }
             // `without_url`: the URL holds PUUIDs and Riot IDs, which have
             // no place in logs.
@@ -194,6 +201,7 @@ mod tests {
     fn empty_keys_are_none() {
         assert!(ApiKey::new("").is_none());
         assert!(ApiKey::new("   ").is_none());
+        assert!(ApiKey::new("RGAPI-a\nb").is_none());
     }
 
     #[test]

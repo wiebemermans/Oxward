@@ -55,15 +55,22 @@ impl Player {
         }
     }
 
-    /// Whether Oxward may look this player up: only when the game shows
-    /// their name. Anything else, including a missing or unknown visibility,
-    /// counts as hidden.
-    pub fn lookup_allowed(&self) -> bool {
+    /// Whether the game shows this player's name. Anything but `VISIBLE`,
+    /// including a missing or unknown visibility, counts as hidden, even if
+    /// a name came along.
+    pub fn name_visible(&self) -> bool {
         self.name_visibility_type == "VISIBLE" && !self.game_name.is_empty()
     }
 
+    /// Whether Oxward may look this player up on the Riot API: only when the
+    /// game shows their full Riot ID.
+    pub fn lookup_allowed(&self) -> bool {
+        self.name_visible() && !self.tag_line.is_empty()
+    }
+
+    /// `name#tag` (or just `name`), only when the game shows it.
     pub fn riot_id(&self) -> Option<String> {
-        (!self.game_name.is_empty()).then(|| {
+        self.name_visible().then(|| {
             if self.tag_line.is_empty() {
                 self.game_name.clone()
             } else {
@@ -253,10 +260,19 @@ mod tests {
             name_visibility_type: visibility.into(),
             ..Player::default()
         };
-        assert!(player("Ferris", "VISIBLE").lookup_allowed());
-        assert!(!player("Ferris", "HIDDEN").lookup_allowed());
-        assert!(!player("Ferris", "").lookup_allowed());
-        assert!(!player("", "VISIBLE").lookup_allowed());
+        let mut ferris = player("Ferris", "VISIBLE");
+        assert!(ferris.name_visible() && !ferris.lookup_allowed(), "no tag");
+        ferris.tag_line = "EUW".into();
+        assert!(ferris.lookup_allowed());
+        assert_eq!(ferris.riot_id().as_deref(), Some("Ferris#EUW"));
+        for (name, visibility) in [("Ferris", "HIDDEN"), ("Ferris", ""), ("", "VISIBLE")] {
+            let mut p = player(name, visibility);
+            p.tag_line = "EUW".into();
+            assert!(
+                !p.lookup_allowed() && p.riot_id().is_none(),
+                "{name:?} {visibility:?}"
+            );
+        }
         assert!(!sample().my_team[0].lookup_allowed());
     }
 

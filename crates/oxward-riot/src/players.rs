@@ -82,8 +82,10 @@ pub struct ChampionStats {
 /// first, recent games later.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlayerInfo {
-    /// Solo/duo rank, else flex; `None` when unranked in both.
-    pub rank: Option<LeagueEntry>,
+    /// `Some(entry)`: solo/duo rank, else flex. `Some(None)`: unranked in
+    /// both. `None`: the rank didn't load, so say nothing rather than
+    /// "unranked".
+    pub rank: Option<Option<LeagueEntry>>,
     /// Mastery per champion id. One request covers every champion, so a new
     /// hover needs no new request.
     pub masteries: HashMap<i64, ChampionMastery>,
@@ -162,12 +164,12 @@ impl PlayerLookup {
     pub async fn basics(&mut self, id: &RiotId) -> Result<PlayerInfo> {
         let puuid = self.puuid(id).await?;
         let rank = match self.ranks.get(&puuid) {
-            Some(rank) => rank.clone(),
+            Some(rank) => Some(rank.clone()),
             None => match self.client.league_entries(self.platform, &puuid).await {
                 Ok(entries) => {
                     let rank = league::preferred(&entries).cloned();
                     self.ranks.insert(puuid.clone(), rank.clone(), RANK_TTL);
-                    rank
+                    Some(rank)
                 }
                 Err(e) if e.is_unauthorized() => return Err(e),
                 Err(e) => {

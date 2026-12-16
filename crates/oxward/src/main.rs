@@ -65,6 +65,8 @@ async fn run(config: &Config) {
     // Which client the champion names were loaded from. Names only change
     // with a patch, so a reconnect to the same client keeps them.
     let mut loaded_for: Option<Credentials> = None;
+    // The client of the current connection, to retry starting the Riot task.
+    let mut lcu: Option<LcuClient> = None;
 
     loop {
         let event = tokio::select! {
@@ -75,6 +77,7 @@ async fn run(config: &Config) {
             update = riot.next_update() => {
                 match update {
                     Update::Player(id, info) => view.player_info(id, *info),
+                    Update::Unavailable(id) => view.player_unavailable(id),
                     Update::KeyRejected => view.set_riot_enabled(false),
                 }
                 continue;
@@ -105,11 +108,20 @@ async fn run(config: &Config) {
                 }
                 riot.connected(&client).await;
                 snapshot(&client, &mut view).await;
+                lcu = Some(client);
             }
             ConnectionEvent::Event(event) => view.handle(&event),
             ConnectionEvent::Disconnected => {
                 info!("League client closed. Waiting for it to start again...");
                 view.reset();
+                lcu = None;
+            }
+        }
+        // Reading the server can fail while the client boots; try again
+        // once champ select starts.
+        if riot.needs_retry() && view.in_champ_select() {
+            if let Some(client) = &lcu {
+                riot.connected(client).await;
             }
         }
         riot.want(view.wanted());

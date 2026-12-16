@@ -19,8 +19,9 @@ pub struct View {
     last_champ_select: String,
     /// The champ select being shown, kept to redraw when player info arrives.
     session: Option<Session>,
-    /// Riot API data for the allies of this champ select.
-    players: HashMap<RiotId, PlayerInfo>,
+    /// Riot API data for the allies of this champ select; `None` when the
+    /// lookup failed.
+    players: HashMap<RiotId, Option<PlayerInfo>>,
     /// Whether Riot API lookups run, so allies show "loading".
     riot_enabled: bool,
 }
@@ -82,15 +83,38 @@ impl View {
     }
 
     /// Riot API data for one ally arrived.
-    pub fn player_info(&mut self, id: RiotId, info: PlayerInfo) {
-        let in_session = self
-            .session
-            .as_ref()
-            .is_some_and(|s| Wanted::from_session(s).players.contains(&id));
-        if in_session {
-            self.players.insert(id, info);
+    pub fn player_info(&mut self, id: RiotId, mut info: PlayerInfo) {
+        if !self.in_session(&id) {
+            return;
+        }
+        // A new pass (after the team changed) sends rank and mastery before
+        // recent games. Keep the games already shown until then: the queue
+        // doesn't change within one champ select.
+        if info.recent.is_none() {
+            if let Some(Some(old)) = self.players.get_mut(&id) {
+                info.recent = old.recent.take();
+            }
+        }
+        self.players.insert(id, Some(info));
+        self.redraw();
+    }
+
+    /// One ally couldn't be looked up.
+    pub fn player_unavailable(&mut self, id: RiotId) {
+        if self.in_session(&id) && !matches!(self.players.get(&id), Some(Some(_))) {
+            self.players.insert(id, None);
             self.redraw();
         }
+    }
+
+    pub fn in_champ_select(&self) -> bool {
+        self.session.is_some()
+    }
+
+    fn in_session(&self, id: &RiotId) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| Wanted::from_session(s).players.contains(id))
     }
 
     /// The allies to look up: those the game shows by name.
@@ -125,18 +149,24 @@ impl View {
 fn ally_line(
     player: &Player,
     riot_enabled: bool,
-    players: &HashMap<RiotId, PlayerInfo>,
+    players: &HashMap<RiotId, Option<PlayerInfo>>,
     champions: &Champions,
 ) -> Option<String> {
     if !riot_enabled || !player.lookup_allowed() {
         return None;
     }
     let id = RiotId::new(&player.game_name, &player.tag_line);
-    let Some(info) = players.get(&id) else {
-        return Some("loading...".to_owned());
+    let info = match players.get(&id) {
+        None => return Some("loading...".to_owned()),
+        Some(None) => return Some("no data".to_owned()),
+        Some(Some(info)) => info,
     };
 
-    let mut parts = vec![describe_rank(info.rank.as_ref())];
+    let mut parts = Vec::new();
+    // A rank that didn't load is left out, rather than shown as unranked.
+    if let Some(rank) = &info.rank {
+        parts.push(describe_rank(rank.as_ref()));
+    }
     let (champion_id, _) = player.shown_champion();
     let champion = (champion_id > 0).then(|| {
         champions
@@ -164,6 +194,9 @@ fn ally_line(
             "{name} {} {games} {:.1}/{:.1}/{:.1}",
             stats.games, stats.kills, stats.deaths, stats.assists
         ));
+    }
+    if parts.is_empty() {
+        return Some("no data".to_owned());
     }
     Some(parts.join(" · "))
 }
@@ -294,7 +327,7 @@ mod tests {
         assert_eq!(ally_line(&ally(103), false, &players, &champions), None);
 
         let info = PlayerInfo {
-            rank: Some(entry(RANKED_SOLO, "GOLD", "II", 45)),
+            rank: Some(Some(entry(RANKED_SOLO, "GOLD", "II", 45))),
             masteries: HashMap::from([(
                 103,
                 ChampionMastery {
@@ -311,7 +344,7 @@ mod tests {
                 game(1, false),
             ]),
         };
-        players.insert(id, info);
+        players.insert(id.clone(), Some(info.clone()));
         assert_eq!(
             ally_line(&ally(103), true, &players, &champions).as_deref(),
             Some("Gold II 45 LP · Ahri M7 312k · WWLWL · Ahri 2 games 6.0/3.0/8.0")
@@ -321,6 +354,69 @@ mod tests {
             ally_line(&ally(0), true, &players, &champions).as_deref(),
             Some("Gold II 45 LP · WWLWL")
         );
+
+        // The rank didn't load: left out, not "Unranked".
+        let no_rank = PlayerInfo {
+            rank: None,
+            ..info.clone()
+        };
+        players.insert(id.clone(), Some(no_rank));
+        assert_eq!(
+            ally_line(&ally(0), true, &players, &champions).as_deref(),
+            Some("WWLWL")
+        );
+        let unranked = PlayerInfo {
+            rank: Some(None),
+            ..info
+        };
+        players.insert(id.clone(), Some(unranked));
+        assert_eq!(
+            ally_line(&ally(0), true, &players, &champions).as_deref(),
+            Some("Unranked · WWLWL")
+        );
+
+        players.insert(id.clone(), None);
+        assert_eq!(
+            ally_line(&ally(0), true, &players, &champions).as_deref(),
+            Some("no data")
+        );
+        players.insert(id, Some(PlayerInfo::default()));
+        assert_eq!(
+            ally_line(&ally(0), true, &players, &champions).as_deref(),
+            Some("no data")
+        );
+    }
+
+    #[test]
+    fn a_new_pass_keeps_the_recent_games_already_shown() {
+        let session: Session = serde_json::from_str(
+            r#"{"localPlayerCellId": 0, "myTeam": [{"cellId": 0, "gameName": "Player1",
+                "tagLine": "TAG1", "nameVisibilityType": "VISIBLE"}]}"#,
+        )
+        .unwrap();
+        let mut view = View::new(Champions::default());
+        view.champ_select(session);
+        let id = RiotId::new("Player1", "TAG1");
+        let full = PlayerInfo {
+            rank: Some(None),
+            recent: Some(vec![game(1, true)]),
+            ..PlayerInfo::default()
+        };
+        view.player_info(id.clone(), full.clone());
+        view.player_info(
+            id.clone(),
+            PlayerInfo {
+                recent: None,
+                ..full.clone()
+            },
+        );
+        assert_eq!(view.players[&id], Some(full.clone()));
+        // A failure after success doesn't wipe what was shown.
+        view.player_unavailable(id.clone());
+        assert_eq!(view.players[&id], Some(full));
+        // Someone not in this champ select is ignored.
+        view.player_info(RiotId::new("Other", "X"), PlayerInfo::default());
+        assert_eq!(view.players.len(), 1);
     }
 
     #[test]

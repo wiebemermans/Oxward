@@ -158,3 +158,31 @@ async fn errors_name_the_endpoint_not_the_path() {
     let text = format!("{e} {e:?}");
     assert!(!text.contains("puuid-secret"), "{text}");
 }
+
+#[tokio::test]
+async fn never_follows_a_redirect() {
+    // reqwest would keep `X-Riot-Token` on a redirect to another host.
+    let server = MockServer::start().await;
+    let elsewhere = MockServer::start().await;
+    Mock::given(path("/euw1/x"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("Location", format!("{}/steal", elsewhere.uri())),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(path("/steal"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&elsewhere)
+        .await;
+    let e = client(&server, Some(KEY))
+        .await
+        .get::<Value>(Platform::Euw1, "test", "/x")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(e, Error::Status { status, .. } if status == 302),
+        "{e}"
+    );
+}
