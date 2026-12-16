@@ -1,0 +1,986 @@
+{
+  "metadata": {
+    "dataVersion": "2",
+    "matchId": "EUW1_1000000001",
+    "participants": [
+      "puuid-1",
+      "puuid-2",
+      "puuid-3",
+      "puuid-4",
+      "puuid-5",
+      "puuid-6",
+      "puuid-7",
+      "puuid-8",
+      "puuid-9",
+      "puuid-10"
+    ]
+  },
+  "info": {
+    "endOfGameResult": "GameComplete",
+    "gameCreation": 1700000000000,
+    "gameDuration": 1843,
+    "gameEndTimestamp": 1700001900000,
+    "gameId": 1000000001,
+    "gameMode": "CLASSIC",
+    "gameName": "",
+    "gameStartTimestamp": 1700000050000,
+    "gameType": "MATCHED_GAME",
+    "gameVersion": "14.1.1",
+    "mapId": 11,
+    "participants": [
+      {
+        "assists": 5,
+        "deaths": 2,
+        "kills": 7,
+        "puuid": "puuid-1",
+        "riotIdGameName": "Player1",
+        "riotIdTagline": "TAG1",
+        "summonerName": "",
+        "summonerId": "id-1",
+        "summonerLevel": 150,
+        "profileIcon": 29,
+        "championId": 266,
+        "championName": "Aatrox",
+        "champLevel": 14,
+        "champExperience": 11000,
+        "teamId": 100,
+        "teamPosition": "TOP",
+        "individualPosition": "TOP",
+        "lane": "TOP",
+        "role": "SOLO",
+        "win": true,
+        "gameEndedInEarlySurrender": false,
+        "gameEndedInSurrender": false,
+        "teamEarlySurrendered": false,
+        "goldEarned": 8000,
+        "goldSpent": 7500,
+        "totalMinionsKilled": 120,
+        "neutralMinionsKilled": 8,
+        "totalDamageDealtToChampions": 12000,
+        "totalDamageTaken": 15000,
+        "visionScore": 12,
+        "wardsPlaced": 8,
+        "doubleKills": 0,
+        "tripleKills": 0,
+        "largestKillingSpree": 2,
+        "item0": 3006,
+        "item1": 6655,
+        "item2": 3089,
+        "item3": 0,
+        "item4": 0,
+        "item5": 0,
+        "item6": 3340,
+        "summoner1Id": 4,
+        "summoner2Id": 14,
+        "perks": {
+          "statPerks": {
+            "defense": 5002,
+            "flex": 5008,
+            "offense": 5005
+          },
+          "styles": [
+            {
+              "description": "primaryStyle",
+              "style": 8100,
+              "selections": [
+                {
+                  "perk": 8112,
+                  "var1": 1000,
+                  "var2": 0,
+                  "var3": 0
+                }
+              ]
+            },
+            {
+              "description": "subStyle",
+              "style": 8300,
+              "selections": [
+                {
+                  "perk": 8304,
+                  "var1": 10,
+                  "var2": 0,
+                  "var3": 0
+                }
+              ]
+            }
+          ]
+        },
+        "challenges": {
+          "kda": 3.5,
+          "soloKills": 1,
+          "killParticipation": 0.55
+        },
+        "missions": {
+          "playerScore0": 0,
+          "playerScore1": 0
+        },
+        "eligibleForProgression": true,
+        "placement": 0
+      },
+      {
+        "assists": 9,
+        "deaths": 4,
+        "kills": 3,
+        "puuid": "puuid-2",
+        "riotIdGameName": "Player2",
+        "riotIdTagline": "TAG2",
+        "summonerName": "",
+        "summonerId": "id-2",
+        "summonerLevel": 170,
+        "profileIcon": 29,
+        "championId": 64,
+        "championName": "LeeSin",
+        "champLevel": 15,
+        "champExperience": 11700,
+        "teamId": 100,
+        "teamPosition": "JUNGLE",
+        "individualPosition": "JUNGLE",
+        "lane": "JUNGLE",
+        "role": "SOLO",
+        "win": true,
+        "gameEndedInEarlySurrender": false,
+        "gameEndedInSurrender": false,
+        "teamEarlySurrendered": false,
+        "goldEarned": 8450,
+        "goldSpent": 7930,
+        "totalMinionsKilled": 131,
+        "neutralMinionsKilled": 70,
+        "totalDamageDealtToChampions": 13800,
+        "totalDamageTaken": 15900,
+        "visionScore": 15,
+        "wardsPlaced": 9,
+        "doubleKills": 1,
+        "tripleKills": 0,
+        "largestKillingSpree": 3,
+        "item0": 3006,
+        "item1": 6655,
+        "item2": 3089,
+        "item3": 0,
+        "item4": 0,
+        "item5": 0,
+        "item6": 3340,
+        "summoner1Id": 4,
+        "summoner2Id": 11,
+        "perks": {
+          "statPerks": {
+            "defense": 5002,
+            "flex": 5008,
+            "offense": 5005
+          },
+          "styles": [
+            {
+              "description": "primaryStyle",
+              "style": 8100,
+              "selections": [
+                {
+                  "perk": 8112,
+                  "var1": 1000,
+                  "var2": 0,
+                  "var3": 0
+                }
+              ]
+            },
+            {
+              "description": "subStyle",
+              "style": 8300,
+              "selections": [
+                {
+                  "perk": 8304,
+                  "var1": 10,
+                  "var2": 0,
+                  "var3": 0
+                }
+              ]
+            }
+          ]
+        },
+        "challenges": {
+          "kda": 3.5,
+          "soloKills": 1,
+          "killParticipation": 0.55
+        },
+        "missions": {
+          "playerScore0": 0,
+          "playerScore1": 0
+        },
+        "eligibleForProgression": true,
+        "placement": 0
+      },
+      {
+        "assists": 6,
+        "deaths": 1,
+        "kills": 10,
+        "puuid": "puuid-3",
+        "riotIdGameName": "Player3",
+        "riotIdTagline": "TAG3",
+        "summonerName": "",
+        "summonerId": "id-3",
+        "summonerLevel": 190,
+        "profileIcon": 29,
+        "championId": 103,
+        "championName": "Ahri",
+        "champLevel": 16,
+        "champExperience": 12400,
+        "teamId": 100,
+        "teamPosition": "MIDDLE",
+        "individualPosition": "MIDDLE",
+        "lane": "MIDDLE",
+        "role": "SOLO",
+        "win": true,
+        "gameEndedInEarlySurrender": false,
+        "gameEndedInSurrender": false,
+        "teamEarlySurrendered": false,
+        "goldEarned": 8900,
+        "goldSpent": 8360,
+        "totalMinionsKilled": 142,
+        "neutralMinionsKilled": 8,
+        "totalDamageDealtToChampions": 15600,
+        "totalDamageTaken": 16800,
+        "visionScore": 18,
+        "wardsPlaced": 10,
+        "doubleKills": 2,
+        "tripleKills": 0,
+        "largestKillingSpree": 4,
+        "item0": 3006,
+        "item1": 6655,
+        "item2": 3089,
+        "item3": 0,
+        "item4": 0,
+        "item5": 0,
+        "item6": 3340,
+        "summoner1Id": 4,
+        "summoner2Id": 14,
+        "perks": {
+          "statPerks": {
+            "defense": 5002,
+            "flex": 5008,
+            "offense": 5005
+          },
+          "styles": [
+            {
+              "description": "primaryStyle",
+              "style": 8100,
+              "selections": [
+                {
+                  "perk": 8112,
+                  "var1": 1000,
+                  "var2": 0,
+                  "var3": 0
+                }
+              ]
+            },
+            {
+              "description": "subStyle",
+              "style": 8300,
+              "selections": [
+                {
+                  "perk": 8304,
+                  "var1": 10,
+                  "var2": 0,
+                  "var3": 0
+                }
+              ]
+            }
+          ]
+        },
+        "challenges": {
+          "kda": 3.5,
+          "soloKills": 1,
+          "killParticipation": 0.55
+        },
+        "missions": {
+          "playerScore0": 0,
+          "playerScore1": 0
+        },
+        "eligibleForProgression": true,
+        "placement": 0
+      },
+      {
+        "assists": 4,
+        "deaths": 3,
+        "kills": 8,
+        "puuid": "puuid-4",
+        "riotIdGameName": "Player4",
+        "riotIdTagline": "TAG4",
+        "summonerName": "",
+        "summonerId": "id-4",
+        "summonerLevel": 210,
+        "profileIcon": 29,
+        "championId": 51,
+        "championName": "Caitlyn",
+        "champLevel": 17,
+        "champExperience": 13100,
+        "teamId": 100,
+        "teamPosition": "BOTTOM",
+        "individualPosition": "BOTTOM",
+        "lane": "BOTTOM",
+        "role": "SOLO",
+        "win": true,
+        "gameEndedInEarlySurrender": false,
+        "gameEndedInSurrender": false,
+        "teamEarlySurrendered": false,
+        "goldEarned": 9350,
+        "goldSpent": 8790,
+        "totalMinionsKilled": 153,
+        "neutralMinionsKilled": 8,
+        "totalDamageDealtToChampions": 17400,
+        "totalDamageTaken": 17700,
+        "visionScore": 21,
+        "wardsPlaced": 11,
+        "doubleKills": 0,
+        "tripleKills": 0,
+        "largestKillingSpree": 5,
+        "item0": 3006,
+        "item1": 6655,
+        "item2": 3089,
+        "item3": 0,
+        "item4": 0,
+        "item5": 0,
+        "item6": 3340,
+        "summoner1Id": 4,
+        "summoner2Id": 14,
+        "perks": {
+          "statPerks": {
+            "defense": 5002,
+            "flex": 5008,
+            "offense": 5005
+          },
+          "styles": [
+            {
+              "description": "primaryStyle",
+              "style": 8100,
+              "selections": [
+                {
+                  "perk": 8112,
+                  "var1": 1000,
+                  "var2": 0,
+                  "var3": 0
+                }
+              ]
+            },
+            {
+              "description": "subStyle",
+              "style": 8300,
+              "selections": [
+                {
+                  "perk": 8304,
+                  "var1": 10,
+                  "var2": 0,
+                  "var3": 0
+                }
+              ]
+            }
+          ]
+        },
+        "challenges": {
+          "kda": 3.5,
+          "soloKills": 1,
+          "killParticipation": 0.55
+        },
+        "missions": {
+          "playerScore0": 0,
+          "playerScore1": 0
+        },
+        "eligibleForProgression": true,
+        "placement": 0
+      },
+      {
+        "assists": 18,
+        "deaths": 2,
+        "kills": 1,
+        "puuid": "puuid-5",
+        "riotIdGameName": "Player5",
+        "riotIdTagline": "TAG5",
+        "summonerName": "",
+        "summonerId": "id-5",
+        "summonerLevel": 230,
+        "profileIcon": 29,
+        "championId": 412,
+        "championName": "Thresh",
+        "champLevel": 14,
+        "champExperience": 13800,
+        "teamId": 100,
+        "teamPosition": "UTILITY",
+        "individualPosition": "UTILITY",
+        "lane": "BOTTOM",
+        "role": "SUPPORT",
+        "win": true,
+        "gameEndedInEarlySurrender": false,
+        "gameEndedInSurrender": false,
+        "teamEarlySurrendered": false,
+        "goldEarned": 9800,
+        "goldSpent": 9220,
+        "totalMinionsKilled": 164,
+        "neutralMinionsKilled": 8,
+        "totalDamageDealtToChampions": 19200,
+        "totalDamageTaken": 18600,
+        "visionScore": 24,
+        "wardsPlaced": 12,
+        "doubleKills": 1,
+        "tripleKills": 0,
+        "largestKillingSpree": 2,
+        "item0": 3006,
+        "item1": 6655,
+        "item2": 3089,
+        "item3": 0,
+        "item4": 0,
+        "item5": 0,
+        "item6": 3340,
+        "summoner1Id": 4,
+        "summoner2Id": 14,
+        "perks": {
+          "statPerks": {
+            "defense": 5002,
+            "flex": 5008,
+            "offense": 5005
+          },
+          "styles": [
+            {
+              "description": "primaryStyle",
+              "style": 8100,
+              "selections": [
+                {
+                  "perk": 8112,
+                  "var1": 1000,
+                  "var2": 0,
+                  "var3": 0
+                }
+              ]
+            },
+            {
+              "description": "subStyle",
+              "style": 8300,
+              "selections": [
+                {
+                  "perk": 8304,
+                  "var1": 10,
+                  "var2": 0,
+                  "var3": 0
+                }
+              ]
+            }
+          ]
+        },
+        "challenges": {
+          "kda": 3.5,
+          "soloKills": 1,
+          "killParticipation": 0.55
+        },
+        "missions": {
+          "playerScore0": 0,
+          "playerScore1": 0
+        },
+        "eligibleForProgression": true,
+        "placement": 0
+      },
+      {
+        "assists": 3,
+        "deaths": 8,
+        "kills": 4,
+        "puuid": "puuid-6",
+        "riotIdGameName": "Player6",
+        "riotIdTagline": "TAG6",
+        "summonerName": "",
+        "summonerId": "id-6",
+        "summonerLevel": 250,
+        "profileIcon": 29,
+        "championId": 24,
+        "championName": "Jax",
+        "champLevel": 15,
+        "champExperience": 14500,
+        "teamId": 200,
+        "teamPosition": "TOP",
+        "individualPosition": "TOP",
+        "lane": "TOP",
+        "role": "SOLO",
+        "win": false,
+        "gameEndedInEarlySurrender": false,
+        "gameEndedInSurrender": false,
+        "teamEarlySurrendered": false,
+        "goldEarned": 10250,
+        "goldSpent": 9650,
+        "totalMinionsKilled": 175,
+        "neutralMinionsKilled": 8,
+        "totalDamageDealtToChampions": 21000,
+        "totalDamageTaken": 19500,
+        "visionScore": 27,
+        "wardsPlaced": 13,
+        "doubleKills": 2,
+        "tripleKills": 0,
+        "largestKillingSpree": 3,
+        "item0": 3006,
+        "item1": 6655,
+        "item2": 3089,
+        "item3": 0,
+        "item4": 0,
+        "item5": 0,
+        "item6": 3340,
+        "summoner1Id": 4,
+        "summoner2Id": 14,
+        "perks": {
+          "statPerks": {
+            "defense": 5002,
+            "flex": 5008,
+            "offense": 5005
+          },
+          "styles": [
+            {
+              "description": "primaryStyle",
+              "style": 8100,
+              "selections": [
+                {
+                  "perk": 8112,
+                  "var1": 1000,
+                  "var2": 0,
+                  "var3": 0
+                }
+              ]
+            },
+            {
+              "description": "subStyle",
+              "style": 8300,
+              "selections": [
+                {
+                  "perk": 8304,
+                  "var1": 10,
+                  "var2": 0,
+                  "var3": 0
+                }
+              ]
+            }
+          ]
+        },
+        "challenges": {
+          "kda": 3.5,
+          "soloKills": 1,
+          "killParticipation": 0.55
+        },
+        "missions": {
+          "playerScore0": 0,
+          "playerScore1": 0
+        },
+        "eligibleForProgression": true,
+        "placement": 0
+      },
+      {
+        "assists": 6,
+        "deaths": 7,
+        "kills": 2,
+        "puuid": "puuid-7",
+        "riotIdGameName": "Player7",
+        "riotIdTagline": "TAG7",
+        "summonerName": "",
+        "summonerId": "id-7",
+        "summonerLevel": 270,
+        "profileIcon": 29,
+        "championId": 254,
+        "championName": "Vi",
+        "champLevel": 16,
+        "champExperience": 15200,
+        "teamId": 200,
+        "teamPosition": "JUNGLE",
+        "individualPosition": "JUNGLE",
+        "lane": "JUNGLE",
+        "role": "SOLO",
+        "win": false,
+        "gameEndedInEarlySurrender": false,
+        "gameEndedInSurrender": false,
+        "teamEarlySurrendered": false,
+        "goldEarned": 10700,
+        "goldSpent": 10080,
+        "totalMinionsKilled": 186,
+        "neutralMinionsKilled": 70,
+        "totalDamageDealtToChampions": 22800,
+        "totalDamageTaken": 20400,
+        "visionScore": 30,
+        "wardsPlaced": 14,
+        "doubleKills": 0,
+        "tripleKills": 0,
+        "largestKillingSpree": 4,
+        "item0": 3006,
+        "item1": 6655,
+        "item2": 3089,
+        "item3": 0,
+        "item4": 0,
+        "item5": 0,
+        "item6": 3340,
+        "summoner1Id": 4,
+        "summoner2Id": 11,
+        "perks": {
+          "statPerks": {
+            "defense": 5002,
+            "flex": 5008,
+            "offense": 5005
+          },
+          "styles": [
+            {
+              "description": "primaryStyle",
+              "style": 8100,
+              "selections": [
+                {
+                  "perk": 8112,
+                  "var1": 1000,
+                  "var2": 0,
+                  "var3": 0
+                }
+              ]
+            },
+            {
+              "description": "subStyle",
+              "style": 8300,
+              "selections": [
+                {
+                  "perk": 8304,
+                  "var1": 10,
+                  "var2": 0,
+                  "var3": 0
+                }
+              ]
+            }
+          ]
+        },
+        "challenges": {
+          "kda": 3.5,
+          "soloKills": 1,
+          "killParticipation": 0.55
+        },
+        "missions": {
+          "playerScore0": 0,
+          "playerScore1": 0
+        },
+        "eligibleForProgression": true,
+        "placement": 0
+      },
+      {
+        "assists": 2,
+        "deaths": 9,
+        "kills": 5,
+        "puuid": "puuid-8",
+        "riotIdGameName": "Player8",
+        "riotIdTagline": "TAG8",
+        "summonerName": "",
+        "summonerId": "id-8",
+        "summonerLevel": 290,
+        "profileIcon": 29,
+        "championId": 238,
+        "championName": "Zed",
+        "champLevel": 17,
+        "champExperience": 15900,
+        "teamId": 200,
+        "teamPosition": "MIDDLE",
+        "individualPosition": "MIDDLE",
+        "lane": "MIDDLE",
+        "role": "SOLO",
+        "win": false,
+        "gameEndedInEarlySurrender": false,
+        "gameEndedInSurrender": false,
+        "teamEarlySurrendered": false,
+        "goldEarned": 11150,
+        "goldSpent": 10510,
+        "totalMinionsKilled": 197,
+        "neutralMinionsKilled": 8,
+        "totalDamageDealtToChampions": 24600,
+        "totalDamageTaken": 21300,
+        "visionScore": 33,
+        "wardsPlaced": 15,
+        "doubleKills": 1,
+        "tripleKills": 0,
+        "largestKillingSpree": 5,
+        "item0": 3006,
+        "item1": 6655,
+        "item2": 3089,
+        "item3": 0,
+        "item4": 0,
+        "item5": 0,
+        "item6": 3340,
+        "summoner1Id": 4,
+        "summoner2Id": 14,
+        "perks": {
+          "statPerks": {
+            "defense": 5002,
+            "flex": 5008,
+            "offense": 5005
+          },
+          "styles": [
+            {
+              "description": "primaryStyle",
+              "style": 8100,
+              "selections": [
+                {
+                  "perk": 8112,
+                  "var1": 1000,
+                  "var2": 0,
+                  "var3": 0
+                }
+              ]
+            },
+            {
+              "description": "subStyle",
+              "style": 8300,
+              "selections": [
+                {
+                  "perk": 8304,
+                  "var1": 10,
+                  "var2": 0,
+                  "var3": 0
+                }
+              ]
+            }
+          ]
+        },
+        "challenges": {
+          "kda": 3.5,
+          "soloKills": 1,
+          "killParticipation": 0.55
+        },
+        "missions": {
+          "playerScore0": 0,
+          "playerScore1": 0
+        },
+        "eligibleForProgression": true,
+        "placement": 0
+      },
+      {
+        "assists": 5,
+        "deaths": 8,
+        "kills": 6,
+        "puuid": "puuid-9",
+        "riotIdGameName": "Player9",
+        "riotIdTagline": "TAG9",
+        "summonerName": "",
+        "summonerId": "id-9",
+        "summonerLevel": 310,
+        "profileIcon": 29,
+        "championId": 222,
+        "championName": "Jinx",
+        "champLevel": 14,
+        "champExperience": 16600,
+        "teamId": 200,
+        "teamPosition": "BOTTOM",
+        "individualPosition": "BOTTOM",
+        "lane": "BOTTOM",
+        "role": "SOLO",
+        "win": false,
+        "gameEndedInEarlySurrender": false,
+        "gameEndedInSurrender": false,
+        "teamEarlySurrendered": false,
+        "goldEarned": 11600,
+        "goldSpent": 10940,
+        "totalMinionsKilled": 208,
+        "neutralMinionsKilled": 8,
+        "totalDamageDealtToChampions": 26400,
+        "totalDamageTaken": 22200,
+        "visionScore": 36,
+        "wardsPlaced": 16,
+        "doubleKills": 2,
+        "tripleKills": 0,
+        "largestKillingSpree": 2,
+        "item0": 3006,
+        "item1": 6655,
+        "item2": 3089,
+        "item3": 0,
+        "item4": 0,
+        "item5": 0,
+        "item6": 3340,
+        "summoner1Id": 4,
+        "summoner2Id": 14,
+        "perks": {
+          "statPerks": {
+            "defense": 5002,
+            "flex": 5008,
+            "offense": 5005
+          },
+          "styles": [
+            {
+              "description": "primaryStyle",
+              "style": 8100,
+              "selections": [
+                {
+                  "perk": 8112,
+                  "var1": 1000,
+                  "var2": 0,
+                  "var3": 0
+                }
+              ]
+            },
+            {
+              "description": "subStyle",
+              "style": 8300,
+              "selections": [
+                {
+                  "perk": 8304,
+                  "var1": 10,
+                  "var2": 0,
+                  "var3": 0
+                }
+              ]
+            }
+          ]
+        },
+        "challenges": {
+          "kda": 3.5,
+          "soloKills": 1,
+          "killParticipation": 0.55
+        },
+        "missions": {
+          "playerScore0": 0,
+          "playerScore1": 0
+        },
+        "eligibleForProgression": true,
+        "placement": 0
+      },
+      {
+        "assists": 7,
+        "deaths": 6,
+        "kills": 0,
+        "puuid": "puuid-10",
+        "riotIdGameName": "Player10",
+        "riotIdTagline": "TAG10",
+        "summonerName": "",
+        "summonerId": "id-10",
+        "summonerLevel": 330,
+        "profileIcon": 29,
+        "championId": 117,
+        "championName": "Lulu",
+        "champLevel": 15,
+        "champExperience": 17300,
+        "teamId": 200,
+        "teamPosition": "UTILITY",
+        "individualPosition": "UTILITY",
+        "lane": "BOTTOM",
+        "role": "SUPPORT",
+        "win": false,
+        "gameEndedInEarlySurrender": false,
+        "gameEndedInSurrender": false,
+        "teamEarlySurrendered": false,
+        "goldEarned": 12050,
+        "goldSpent": 11370,
+        "totalMinionsKilled": 219,
+        "neutralMinionsKilled": 8,
+        "totalDamageDealtToChampions": 28200,
+        "totalDamageTaken": 23100,
+        "visionScore": 39,
+        "wardsPlaced": 17,
+        "doubleKills": 0,
+        "tripleKills": 0,
+        "largestKillingSpree": 3,
+        "item0": 3006,
+        "item1": 6655,
+        "item2": 3089,
+        "item3": 0,
+        "item4": 0,
+        "item5": 0,
+        "item6": 3340,
+        "summoner1Id": 4,
+        "summoner2Id": 14,
+        "perks": {
+          "statPerks": {
+            "defense": 5002,
+            "flex": 5008,
+            "offense": 5005
+          },
+          "styles": [
+            {
+              "description": "primaryStyle",
+              "style": 8100,
+              "selections": [
+                {
+                  "perk": 8112,
+                  "var1": 1000,
+                  "var2": 0,
+                  "var3": 0
+                }
+              ]
+            },
+            {
+              "description": "subStyle",
+              "style": 8300,
+              "selections": [
+                {
+                  "perk": 8304,
+                  "var1": 10,
+                  "var2": 0,
+                  "var3": 0
+                }
+              ]
+            }
+          ]
+        },
+        "challenges": {
+          "kda": 3.5,
+          "soloKills": 1,
+          "killParticipation": 0.55
+        },
+        "missions": {
+          "playerScore0": 0,
+          "playerScore1": 0
+        },
+        "eligibleForProgression": true,
+        "placement": 0
+      }
+    ],
+    "platformId": "EUW1",
+    "queueId": 420,
+    "teams": [
+      {
+        "teamId": 100,
+        "win": true,
+        "bans": [
+          {
+            "championId": 157,
+            "pickTurn": 1
+          },
+          {
+            "championId": 555,
+            "pickTurn": 3
+          }
+        ],
+        "objectives": {
+          "baron": {
+            "first": true,
+            "kills": 1
+          },
+          "dragon": {
+            "first": true,
+            "kills": 3
+          },
+          "champion": {
+            "first": true,
+            "kills": 30
+          }
+        },
+        "feats": {}
+      },
+      {
+        "teamId": 200,
+        "win": false,
+        "bans": [
+          {
+            "championId": 157,
+            "pickTurn": 2
+          },
+          {
+            "championId": 555,
+            "pickTurn": 4
+          }
+        ],
+        "objectives": {
+          "baron": {
+            "first": false,
+            "kills": 0
+          },
+          "dragon": {
+            "first": false,
+            "kills": 1
+          },
+          "champion": {
+            "first": false,
+            "kills": 22
+          }
+        },
+        "feats": {}
+      }
+    ],
+    "tournamentCode": ""
+  }
+}

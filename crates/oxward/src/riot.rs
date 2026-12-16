@@ -1,0 +1,455 @@
+//! Riot API lookups for the players in champ select, run as a background
+//! task so the champ select view never waits for them.
+//!
+//! The view says who it wants over a `watch` channel; results come back over
+//! an `mpsc` channel as each stage arrives. Allies first get rank and
+//! mastery, then recent games.
+
+use oxward_lcu::LcuClient;
+use oxward_lcu::champ_select::Session;
+use oxward_lcu::region::RegionLocale;
+use oxward_riot::players::{PlayerInfo, PlayerLookup, RiotId};
+use oxward_riot::{ApiKey, Platform, RiotClient, Target};
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
+use tracing::{debug, info, warn};
+
+use crate::config::Config;
+
+pub const API_KEY_VAR: &str = "RIOT_API_KEY";
+pub const PLATFORM_VAR: &str = "OXWARD_PLATFORM";
+
+/// Who to look up, and for which queue's recent games.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Wanted {
+    pub queue: Option<i64>,
+    pub players: Vec<RiotId>,
+}
+
+impl Wanted {
+    /// The allies the game shows by name. Hidden players are never included,
+    /// so they are never looked up.
+    pub fn from_session(session: &Session) -> Self {
+        Self {
+            queue: (session.queue_id > 0).then_some(session.queue_id),
+            players: session
+                .my_team
+                .iter()
+                .filter(|p| p.lookup_allowed())
+                .map(|p| RiotId::new(&p.game_name, &p.tag_line))
+                .collect(),
+        }
+    }
+}
+
+pub enum Update {
+    Player(RiotId, Box<PlayerInfo>),
+    /// This ally couldn't be looked up (not found, or the API failed).
+    Unavailable(RiotId),
+    /// The key was refused; no more lookups until Oxward restarts.
+    KeyRejected,
+}
+
+struct Task {
+    platform: Platform,
+    wanted: watch::Sender<Wanted>,
+    updates: mpsc::Receiver<Update>,
+    handle: JoinHandle<()>,
+}
+
+impl Drop for Task {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+/// The Riot side of the app. Without a key it does nothing.
+pub struct Riot {
+    key: Option<ApiKey>,
+    platform_override: Option<Platform>,
+    task: Option<Task>,
+    /// Starting failed for a reason that may pass (the client didn't say
+    /// which server it is on yet), so try again at the next champ select.
+    retry: bool,
+}
+
+impl Riot {
+    pub fn from_config(config: &Config) -> Self {
+        let raw_key = config.get(API_KEY_VAR);
+        let key = raw_key.as_deref().and_then(ApiKey::new);
+        match (&raw_key, &key) {
+            (None, _) => {
+                info!("No {API_KEY_VAR} set, so rank and mastery are off. See .env.example.");
+            }
+            (Some(_), None) => warn!(
+                "{API_KEY_VAR} can't be sent as a key (a stray quote or line break?), \
+                 so rank and mastery are off."
+            ),
+            (Some(_), Some(_)) => {}
+        }
+        let platform_override = config.get(PLATFORM_VAR).and_then(|p| match p.parse() {
+            Ok(platform) => Some(platform),
+            Err(e) => {
+                warn!("{PLATFORM_VAR}: {e}. Using the client's server instead.");
+                None
+            }
+        });
+        Self {
+            key,
+            platform_override,
+            task: None,
+            retry: false,
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.key.is_some()
+    }
+
+    /// True when [`connected`](Self::connected) should be tried again.
+    pub fn needs_retry(&self) -> bool {
+        self.retry && self.key.is_some() && self.task.is_none()
+    }
+
+    /// Makes sure a lookup task runs for the server this client is signed
+    /// in to. Call on every connect: another account may be on another
+    /// server.
+    pub async fn connected(&mut self, client: &LcuClient) {
+        self.retry = false;
+        let Some(key) = self.key.clone() else { return };
+        let platform = match self.platform_override {
+            Some(platform) => platform,
+            None => match RegionLocale::fetch(client).await {
+                Ok(locale) => match Platform::from_client_region(&locale.region) {
+                    Some(platform) => platform,
+                    None => {
+                        warn!(
+                            "Unknown server {:?}; set {PLATFORM_VAR} (for example euw1).",
+                            locale.region
+                        );
+                        return;
+                    }
+                },
+                Err(e) => {
+                    debug!("could not read the client's server: {e}");
+                    self.retry = true;
+                    return;
+                }
+            },
+        };
+        if self.task.as_ref().is_some_and(|t| t.platform == platform) {
+            return;
+        }
+        let client = match RiotClient::new(Target::Riot, Some(key)) {
+            Ok(client) => client,
+            Err(e) => {
+                warn!("Riot API client failed to start: {e}");
+                return;
+            }
+        };
+        debug!("Riot API lookups for {platform}.");
+        let (wanted_tx, wanted_rx) = watch::channel(Wanted::default());
+        let (updates_tx, updates_rx) = mpsc::channel(16);
+        let handle = tokio::spawn(run(
+            PlayerLookup::new(client, platform),
+            wanted_rx,
+            updates_tx,
+        ));
+        self.task = Some(Task {
+            platform,
+            wanted: wanted_tx,
+            updates: updates_rx,
+            handle,
+        });
+    }
+
+    /// Asks for these players. Repeating the same request is free.
+    pub fn want(&self, wanted: Wanted) {
+        if let Some(task) = &self.task {
+            task.wanted.send_if_modified(|current| {
+                let changed = *current != wanted;
+                *current = wanted;
+                changed
+            });
+        }
+    }
+
+    /// The next result. Waits forever while no task runs, so it can sit in a
+    /// `select!`.
+    pub async fn next_update(&mut self) -> Update {
+        loop {
+            let Some(task) = &mut self.task else {
+                return std::future::pending().await;
+            };
+            match task.updates.recv().await {
+                Some(Update::KeyRejected) => {
+                    self.key = None;
+                    self.task = None;
+                    return Update::KeyRejected;
+                }
+                Some(update) => return update,
+                // The task ended; it logged why.
+                None => self.task = None,
+            }
+        }
+    }
+}
+
+/// Looks up whoever is wanted: rank and mastery for everyone first, then
+/// recent games. When the wanted players change, the lookup under way is
+/// dropped and a new pass starts; the caches make that cheap.
+async fn run(
+    mut lookup: PlayerLookup,
+    mut wanted: watch::Receiver<Wanted>,
+    updates: mpsc::Sender<Update>,
+) {
+    loop {
+        let current = wanted.borrow_and_update().clone();
+        match pass(&mut lookup, &current, &mut wanted, &updates).await {
+            Pass::Changed => {}
+            Pass::Done => {
+                if wanted.changed().await.is_err() {
+                    return;
+                }
+            }
+            Pass::Stop => return,
+        }
+    }
+}
+
+enum Pass {
+    /// Everyone was looked up.
+    Done,
+    /// The wanted players changed part way.
+    Changed,
+    /// The app is gone, or the key was rejected.
+    Stop,
+}
+
+/// One pass over `current`.
+async fn pass(
+    lookup: &mut PlayerLookup,
+    current: &Wanted,
+    wanted: &mut watch::Receiver<Wanted>,
+    updates: &mpsc::Sender<Update>,
+) -> Pass {
+    let mut infos: Vec<Option<PlayerInfo>> = vec![None; current.players.len()];
+
+    for (id, slot) in current.players.iter().zip(&mut infos) {
+        // Dropping a lookup part way is safe: the caches only change after
+        // a reply has arrived, and the rate limiter only over-counts.
+        let result = tokio::select! {
+            changed = wanted.changed() => return if changed.is_ok() { Pass::Changed } else { Pass::Stop },
+            result = lookup.basics(id) => result,
+        };
+        let update = match result {
+            Ok(info) => {
+                *slot = Some(info.clone());
+                Update::Player(id.clone(), Box::new(info))
+            }
+            Err(e) if e.is_unauthorized() => return reject(updates, &e).await,
+            Err(e) => {
+                debug!("could not look up an ally: {e}");
+                Update::Unavailable(id.clone())
+            }
+        };
+        if updates.send(update).await.is_err() {
+            return Pass::Stop;
+        }
+    }
+
+    for (id, slot) in current.players.iter().zip(&mut infos) {
+        let Some(info) = slot else { continue };
+        let result = tokio::select! {
+            changed = wanted.changed() => return if changed.is_ok() { Pass::Changed } else { Pass::Stop },
+            result = lookup.recent(id, current.queue) => result,
+        };
+        match result {
+            Ok(games) => {
+                info.recent = Some(games);
+                let update = Update::Player(id.clone(), Box::new(info.clone()));
+                if updates.send(update).await.is_err() {
+                    return Pass::Stop;
+                }
+            }
+            Err(e) if e.is_unauthorized() => return reject(updates, &e).await,
+            // The line keeps rank and mastery, without form.
+            Err(e) => debug!("could not load an ally's recent games: {e}"),
+        }
+    }
+    Pass::Done
+}
+
+async fn reject(updates: &mpsc::Sender<Update>, error: &oxward_riot::Error) -> Pass {
+    warn!("{error}. Rank and mastery are off until Oxward restarts.");
+    let _ = updates.send(Update::KeyRejected).await;
+    Pass::Stop
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SESSION_JSON: &str =
+        include_str!("../../oxward-lcu/tests/fixtures/champ_select_session.json");
+
+    #[test]
+    fn wants_only_allies_the_game_shows() {
+        let session: Session = serde_json::from_str(SESSION_JSON).unwrap();
+        let wanted = Wanted::from_session(&session);
+        assert_eq!(
+            wanted.players,
+            [
+                RiotId::new("Example Ally", "EUW"),
+                RiotId::new("Example Me", "0001")
+            ]
+        );
+        assert_eq!(wanted.queue, None);
+    }
+
+    mod lookups {
+        //! The lookup task against a fake Riot server.
+
+        use std::time::Duration;
+
+        use oxward_riot::Target;
+        use serde_json::json;
+        use wiremock::matchers::{path, path_regex};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        use super::*;
+
+        const WAIT: Duration = Duration::from_secs(3);
+
+        async fn server() -> MockServer {
+            let server = MockServer::start().await;
+            // "Slow" answers after a long delay; "Gone" doesn't exist.
+            Mock::given(path(
+                "/europe/riot/account/v1/accounts/by-riot-id/Slow/TAG1",
+            ))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"puuid": "puuid-1"}))
+                    .set_delay(Duration::from_secs(30)),
+            )
+            .mount(&server)
+            .await;
+            Mock::given(path(
+                "/europe/riot/account/v1/accounts/by-riot-id/Fast/TAG2",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"puuid": "puuid-2"})))
+            .mount(&server)
+            .await;
+            Mock::given(path(
+                "/europe/riot/account/v1/accounts/by-riot-id/Gone/TAG3",
+            ))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+            Mock::given(path_regex("^/euw1/lol/(league|champion-mastery)/"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+                .mount(&server)
+                .await;
+            Mock::given(path_regex("^/europe/lol/match/v5/matches/by-puuid/"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+                .mount(&server)
+                .await;
+            server
+        }
+
+        fn start(
+            server: &MockServer,
+        ) -> (
+            watch::Sender<Wanted>,
+            mpsc::Receiver<Update>,
+            JoinHandle<()>,
+        ) {
+            let client = RiotClient::new(Target::Base(server.uri()), None).unwrap();
+            let (wanted_tx, wanted_rx) = watch::channel(Wanted::default());
+            let (updates_tx, updates_rx) = mpsc::channel(16);
+            let handle = tokio::spawn(run(
+                PlayerLookup::new(client, Platform::Euw1),
+                wanted_rx,
+                updates_tx,
+            ));
+            (wanted_tx, updates_rx, handle)
+        }
+
+        fn wanted(names: &[(&str, &str)]) -> Wanted {
+            Wanted {
+                queue: Some(420),
+                players: names.iter().map(|(n, t)| RiotId::new(*n, *t)).collect(),
+            }
+        }
+
+        async fn next(updates: &mut mpsc::Receiver<Update>) -> Update {
+            tokio::time::timeout(WAIT, updates.recv())
+                .await
+                .expect("an update in time")
+                .expect("the task is running")
+        }
+
+        #[tokio::test]
+        async fn a_change_drops_the_lookup_under_way() {
+            let server = server().await;
+            let (wanted_tx, mut updates, _task) = start(&server);
+            wanted_tx.send(wanted(&[("Slow", "TAG1")])).unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            wanted_tx.send(wanted(&[("Fast", "TAG2")])).unwrap();
+
+            // The new player arrives without waiting 30 s for the old one.
+            let Update::Player(id, info) = next(&mut updates).await else {
+                panic!("expected player info");
+            };
+            assert_eq!(id, RiotId::new("Fast", "TAG2"));
+            assert_eq!(info.ranks, Some(vec![]), "unranked, and known to be");
+            assert_eq!(info.recent, None);
+            let Update::Player(id, info) = next(&mut updates).await else {
+                panic!("expected recent games");
+            };
+            assert_eq!(id, RiotId::new("Fast", "TAG2"));
+            assert_eq!(info.recent, Some(vec![]));
+        }
+
+        #[tokio::test]
+        async fn a_failed_lookup_is_reported() {
+            let server = server().await;
+            let (wanted_tx, mut updates, _task) = start(&server);
+            wanted_tx
+                .send(wanted(&[("Gone", "TAG3"), ("Fast", "TAG2")]))
+                .unwrap();
+            let Update::Unavailable(id) = next(&mut updates).await else {
+                panic!("expected the missing player to be reported");
+            };
+            assert_eq!(id, RiotId::new("Gone", "TAG3"));
+            assert!(
+                matches!(next(&mut updates).await, Update::Player(id, _) if id.game_name == "Fast")
+            );
+        }
+
+        #[tokio::test]
+        async fn a_rejected_key_stops_the_task() {
+            let server = MockServer::start().await;
+            Mock::given(path_regex("^/europe/riot/account/"))
+                .respond_with(ResponseTemplate::new(403))
+                .mount(&server)
+                .await;
+            let (wanted_tx, mut updates, task) = start(&server);
+            wanted_tx.send(wanted(&[("Fast", "TAG2")])).unwrap();
+            assert!(matches!(next(&mut updates).await, Update::KeyRejected));
+            tokio::time::timeout(WAIT, task).await.unwrap().unwrap();
+        }
+    }
+
+    #[test]
+    fn wants_nobody_when_everyone_is_hidden() {
+        let mut session: Session = serde_json::from_str(SESSION_JSON).unwrap();
+        for p in &mut session.my_team {
+            p.name_visibility_type = "HIDDEN".into();
+        }
+        session.queue_id = 420;
+        let wanted = Wanted::from_session(&session);
+        assert!(wanted.players.is_empty());
+        assert_eq!(wanted.queue, Some(420));
+    }
+}

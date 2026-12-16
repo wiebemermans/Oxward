@@ -13,6 +13,7 @@ pub mod connection;
 mod error;
 pub mod events;
 pub mod lockfile;
+pub mod region;
 mod tls;
 
 pub use client::LcuClient;

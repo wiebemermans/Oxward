@@ -55,24 +55,44 @@ needs a day of real use.*
 
 Show rank, mastery and recent form of the players in your champ select.
 
-- [ ] New crate `crates/oxward-riot`: typed client for the official API
-  - account-v1 (Riot ID → PUUID), league-v4 (rank), champion-mastery-v4,
-    match-v5 (recent games)
-  - Platform routing (`euw1`) versus regional routing (`europe`)
-  - Respects app and method rate limits, and `Retry-After` on 429
-  - In-memory cache with TTLs, so one champ select doesn't spend the budget
-- [ ] Only look up players the client shows by name. Hidden players stay
+- [x] New crate `crates/oxward-riot`: typed client for the official API
+  - [x] account-v1 (Riot ID → PUUID, because the client's own puuid isn't
+        accepted by the API), league-v4 (rank), champion-mastery-v4,
+        match-v5 (recent games)
+  - [x] Platform routing (`euw1`) versus regional routing (`europe`)
+  - [x] Respects app and method rate limits, and `Retry-After` on 429
+  - [x] In-memory cache with TTLs, so one champ select doesn't spend the
+        budget
+- [x] Only look up players the client shows by name. Hidden players stay
       hidden.
-- [ ] Champ select view gains a rank / mastery / recent-games line per ally
+- [x] Champ select view gains a rank / mastery / recent-games line per ally
 
-**Decision needed first: where the API key lives.** A development key
-(`RIOT_API_KEY` in `.env`) is fine for building, but Riot doesn't allow
-shipping a key inside an app that you hand out. A public release needs a
-registered product key behind a small proxy server that Oxward calls. Settle
-this before phase 7, ideally during this phase, because it shapes the crate's
-API (direct client or proxy client behind one trait).
+**Decided: where the API key lives.** For now a development key (or a
+Personal API key, which doesn't expire) in `.env`, for your own use only.
+Nothing is distributed. A public release needs a registered product key
+behind a small proxy server that holds the key. The client already supports
+this: it can talk to any base URL that mirrors Riot's paths
+(`{base}/{host}{path}`), so the proxy needs no client rewrite. A home server
+behind a tunnel (for example Cloudflare Tunnel) or a small VPS would do.
+Settle the hosting before phase 7.
 
 **Budget:** under 15 MB.
+
+**Done when:** the lines show up correctly in a real champ select (with a
+premade and an ARAM), a dodge and requeue draws no 429s, and RAM stays under
+the budget. Tested live on 2026-12-16 in two flex games (alone and with a
+premade): every visible ally got a full line, no 429s, and Oxward used
+1.9 MB in Task Manager (3.3 MB private bytes) with League open, after a
+champ select. *Still to do: an ARAM and a dodge with a quick requeue.*
+
+**Later:**
+
+- Recent form over the last 10 games in the queue instead of 5. This costs
+  twice the match requests: about 70 per champ select, close to a development
+  key's 100 per 2 minutes.
+- A bigger sample for the per-champion K/D/A. match-v5 can't filter by
+  champion, so it costs one request per match. For example, scan further back
+  for the locked champion at low priority once everything else has loaded.
 
 ## Phase 3: Native window
 
