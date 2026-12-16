@@ -14,6 +14,8 @@ tokio = { version = "1.54.2", features = ["rt", "macros", "time", "sync"] }
 tracing = "0.1.45"
 
 [dev-dependencies]
+# Only for examples/lookup.rs, which reads the signed-in player from the client.
+oxward-lcu = { version = "0.1.0", path = "../oxward-lcu" }
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "time", "test-util"] }
 wiremock = "0.6.5"
 

@@ -1,32 +1,52 @@
 //! Live check against the real Riot API, for development only.
 //!
 //! ```text
-//! cargo run -p oxward-riot --example lookup -- <platform> <Name#Tag> [lcu-puuid]
+//! cargo run -p oxward-riot --example lookup
 //! ```
 //!
-//! Reads `RIOT_API_KEY` from the environment or from `.env` in the current
-//! folder. Prints a summary of each reply's shape: the field names, and values
-//! only where they identify nobody (tiers, counts, queue ids). It writes
-//! nothing to disk, and never prints PUUIDs, names or match ids, so its output
-//! is safe to paste.
-//!
-//! With `lcu-puuid` (the `puuid` the League client reports), it also checks
-//! whether the Riot API accepts that id directly.
+//! Needs the League client running and signed in: it takes the signed-in
+//! player's Riot ID, PUUID and region from there. Reads `RIOT_API_KEY` from
+//! the environment or from `.env` in the current folder. Prints the shape of
+//! each reply: field names, and values only where they identify nobody
+//! (tiers, counts, queue ids). It writes nothing to disk and never prints
+//! PUUIDs, names or match ids (errors name the endpoint, not the path), so
+//! its output is safe to paste.
 
+use oxward_lcu::{Credentials, LcuClient, lockfile};
 use oxward_riot::{ApiKey, Platform, RiotClient, Target, segment};
 use serde_json::Value;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let [platform, riot_id, rest @ ..] = args.as_slice() else {
-        eprintln!("usage: lookup <platform> <Name#Tag> [lcu-puuid]");
-        std::process::exit(2);
-    };
-    let platform: Platform = platform.parse().unwrap_or_else(|e| fail(e));
-    let Some((name, tag)) = riot_id.rsplit_once('#') else {
-        fail("the Riot ID needs a #tag");
-    };
+    let install_dir = lockfile::install_dir();
+    let credentials = Credentials::read_from(&install_dir).unwrap_or_else(|e| fail(e));
+    let lcu = LcuClient::new(credentials).unwrap_or_else(|e| fail(e));
+    let me: Value = lcu
+        .get("/lol-summoner/v1/current-summoner")
+        .await
+        .unwrap_or_else(|e| fail(e));
+    let name = me["gameName"].as_str().unwrap_or_default().to_owned();
+    let tag = me["tagLine"].as_str().unwrap_or_default().to_owned();
+    let lcu_puuid = me["puuid"].as_str().unwrap_or_default().to_owned();
+    for path in [
+        "/riotclient/region-locale",
+        "/lol-platform-config/v1/namespaces/LoginDataPacket/platformId",
+    ] {
+        match lcu.get::<Value>(path).await {
+            Ok(v) => println!("client {path}: {v}"),
+            Err(e) => println!("client {path}: FAILED: {e}"),
+        }
+    }
+    let region: Value = lcu
+        .get("/riotclient/region-locale")
+        .await
+        .unwrap_or_default();
+    let platform = region["region"]
+        .as_str()
+        .and_then(Platform::from_client_region)
+        .unwrap_or_else(|| fail("could not read the platform from the client"));
+    println!("platform: {platform}");
+
     let key = std::env::var("RIOT_API_KEY")
         .ok()
         .or_else(key_from_dotenv)
@@ -43,8 +63,8 @@ async fn main() {
                 "account-v1.by-riot-id",
                 &format!(
                     "/riot/account/v1/accounts/by-riot-id/{}/{}",
-                    segment(name),
-                    segment(tag)
+                    segment(&name),
+                    segment(&tag)
                 ),
             )
             .await,
@@ -53,15 +73,15 @@ async fn main() {
     let puuid = account["puuid"].as_str().unwrap_or_default().to_owned();
     println!("  API puuid length: {}", puuid.len());
 
-    if let Some(lcu_puuid) = rest.first() {
+    {
         println!("  LCU puuid length: {}", lcu_puuid.len());
-        println!("  LCU puuid == API puuid: {}", *lcu_puuid == puuid);
+        println!("  LCU puuid == API puuid: {}", lcu_puuid == puuid);
         step(
             &client
                 .get::<Value>(
                     platform,
                     "league-v4.entries-by-puuid",
-                    &format!("/lol/league/v4/entries/by-puuid/{}", segment(lcu_puuid)),
+                    &format!("/lol/league/v4/entries/by-puuid/{}", segment(&lcu_puuid)),
                 )
                 .await,
             "league-v4 with the LCU puuid",

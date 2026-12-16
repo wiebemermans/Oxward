@@ -802,6 +802,7 @@ dependencies = [
 name = "oxward-riot"
 version = "0.1.0"
 dependencies = [
+ "oxward-lcu",
  "reqwest",
  "serde",
  "serde_json",

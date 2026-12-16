@@ -126,3 +126,35 @@ async fn the_key_never_shows_in_errors_or_debug() {
     assert!(matches!(e, Error::Http(_)), "{e}");
     assert!(!format!("{e} {e:?}").contains(KEY));
 }
+
+#[tokio::test]
+async fn errors_name_the_endpoint_not_the_path() {
+    let server = MockServer::start().await;
+    Mock::given(path("/euw1/lol/by-puuid/puuid-secret"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let client = client(&server, Some(KEY)).await;
+    let e = client
+        .get::<Value>(
+            Platform::Euw1,
+            "test-endpoint",
+            "/lol/by-puuid/puuid-secret",
+        )
+        .await
+        .unwrap_err();
+    let text = format!("{e} {e:?}");
+    assert!(
+        text.contains("test-endpoint") && !text.contains("puuid-secret"),
+        "{text}"
+    );
+
+    let unreachable =
+        RiotClient::new(Target::Base("http://127.0.0.1:1".into()), ApiKey::new(KEY)).unwrap();
+    let e = unreachable
+        .get::<Value>(Platform::Euw1, "test", "/lol/by-puuid/puuid-secret")
+        .await
+        .unwrap_err();
+    let text = format!("{e} {e:?}");
+    assert!(!text.contains("puuid-secret"), "{text}");
+}

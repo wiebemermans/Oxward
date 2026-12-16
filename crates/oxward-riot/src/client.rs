@@ -99,9 +99,10 @@ impl RiotClient {
     }
 
     /// `GET`s `path` (which starts with `/` and may carry a query) from
-    /// `host`. `method` names the endpoint for its own rate limit, for
-    /// example `"league-v4.entries-by-puuid"`. Use [`segment`] for values put
-    /// into the path.
+    /// `host`. `method` names the endpoint, for example
+    /// `"league-v4.entries-by-puuid"`: it keys the endpoint's own rate limit
+    /// and is what errors mention, because the path holds PUUIDs and Riot
+    /// IDs. Use [`segment`] for values put into the path.
     ///
     /// Waits for the rate limits first. A 429 is retried once, after the wait
     /// Riot asks for.
@@ -122,13 +123,14 @@ impl RiotClient {
             self.limiter.acquire(host, method).await;
             let mut request = self.http.get(&url);
             if let Some(key) = &self.key {
-                let mut value = HeaderValue::from_str(&key.0).map_err(|_| Error::Unauthorized {
-                    path: path.to_owned(),
-                })?;
+                let mut value = HeaderValue::from_str(&key.0)
+                    .map_err(|_| Error::Unauthorized { endpoint: method })?;
                 value.set_sensitive(true);
                 request = request.header(KEY_HEADER, value);
             }
-            let response = request.send().await?;
+            // `without_url`: the URL holds PUUIDs and Riot IDs, which have
+            // no place in logs.
+            let response = request.send().await.map_err(|e| e.without_url())?;
             let status = response.status();
             let retry_after = self
                 .limiter
@@ -145,15 +147,17 @@ impl RiotClient {
 
         let status = response.status();
         if !status.is_success() {
-            let path = path.to_owned();
+            let endpoint = method;
             return Err(match status {
-                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Error::Unauthorized { path },
-                StatusCode::NOT_FOUND => Error::NotFound { path },
-                StatusCode::TOO_MANY_REQUESTS => Error::RateLimited { path },
-                status => Error::Status { path, status },
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+                    Error::Unauthorized { endpoint }
+                }
+                StatusCode::NOT_FOUND => Error::NotFound { endpoint },
+                StatusCode::TOO_MANY_REQUESTS => Error::RateLimited { endpoint },
+                status => Error::Status { endpoint, status },
             });
         }
-        let bytes = response.bytes().await?;
+        let bytes = response.bytes().await.map_err(|e| e.without_url())?;
         let json: &[u8] = if bytes.is_empty() { b"null" } else { &bytes };
         Ok(serde_json::from_slice(json)?)
     }
