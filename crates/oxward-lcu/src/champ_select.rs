@@ -22,6 +22,9 @@ pub const CHAMPION_SUMMARY_PATH: &str = "/lol-game-data/assets/v1/champion-summa
 #[serde(rename_all = "camelCase", default)]
 pub struct Session {
     pub local_player_cell_id: i64,
+    /// The queue being played, such as 420 (ranked solo/duo) or 450 (ARAM).
+    /// 0 when the client doesn't say.
+    pub queue_id: i64,
     pub my_team: Vec<Player>,
     pub their_team: Vec<Player>,
     pub timer: Timer,
@@ -38,6 +41,8 @@ pub struct Player {
     pub game_name: String,
     pub tag_line: String,
     pub puuid: String,
+    /// `VISIBLE` or `HIDDEN`: whether the game shows this player's name.
+    pub name_visibility_type: String,
 }
 
 impl Player {
@@ -48,6 +53,13 @@ impl Player {
         } else {
             (self.champion_pick_intent, false)
         }
+    }
+
+    /// Whether Oxward may look this player up: only when the game shows
+    /// their name. Anything else, including a missing or unknown visibility,
+    /// counts as hidden.
+    pub fn lookup_allowed(&self) -> bool {
+        self.name_visibility_type == "VISIBLE" && !self.game_name.is_empty()
     }
 
     pub fn riot_id(&self) -> Option<String> {
@@ -113,6 +125,16 @@ impl Champions {
 impl Session {
     /// A plain-text overview, used by the terminal version of Oxward.
     pub fn render(&self, champions: &Champions) -> String {
+        self.render_with(champions, |_| None)
+    }
+
+    /// Like [`render`](Self::render), with an extra line under each ally
+    /// for which `extra` returns one (for example their rank).
+    pub fn render_with(
+        &self,
+        champions: &Champions,
+        extra: impl Fn(&Player) -> Option<String>,
+    ) -> String {
         let mut out = String::new();
         let seconds = self.timer.adjusted_time_left_in_phase.max(0) / 1000;
         let _ = writeln!(out, "Champ select  [{}  {seconds}s left]", self.timer.phase);
@@ -158,6 +180,10 @@ impl Session {
                 champ(id),
                 p.riot_id().unwrap_or_else(|| "(hidden)".to_owned()),
             );
+            if let Some(line) = extra(p) {
+                // Lines up with the champion column.
+                let _ = writeln!(out, "             {line}");
+            }
         }
 
         let _ = writeln!(
@@ -201,7 +227,7 @@ mod tests {
               "bans": {"myTeamBans": [222], "theirTeamBans": []},
               "myTeam": [
                 {"cellId": 0, "championId": 0, "championPickIntent": 103, "assignedPosition": "middle", "gameName": "", "tagLine": ""},
-                {"cellId": 1, "championId": 222, "championPickIntent": 0, "assignedPosition": "bottom", "gameName": "Ferris", "tagLine": "EUW", "someNewField": true}
+                {"cellId": 1, "championId": 222, "championPickIntent": 0, "assignedPosition": "bottom", "gameName": "Ferris", "tagLine": "EUW", "nameVisibilityType": "VISIBLE", "someNewField": true}
               ],
               "theirTeam": [
                 {"cellId": 5, "championId": 0, "assignedPosition": ""}
@@ -218,6 +244,32 @@ mod tests {
         assert_eq!(s.their_team[0].champion_pick_intent, 0);
         let empty: Session = serde_json::from_str("{}").unwrap();
         assert_eq!(empty, Session::default());
+    }
+
+    #[test]
+    fn only_visible_named_players_may_be_looked_up() {
+        let player = |name: &str, visibility: &str| Player {
+            game_name: name.into(),
+            name_visibility_type: visibility.into(),
+            ..Player::default()
+        };
+        assert!(player("Ferris", "VISIBLE").lookup_allowed());
+        assert!(!player("Ferris", "HIDDEN").lookup_allowed());
+        assert!(!player("Ferris", "").lookup_allowed());
+        assert!(!player("", "VISIBLE").lookup_allowed());
+        assert!(!sample().my_team[0].lookup_allowed());
+    }
+
+    #[test]
+    fn renders_extra_lines_under_allies() {
+        let text = sample().render_with(&Champions::default(), |p| {
+            p.lookup_allowed()
+                .then(|| format!("rank of {}", p.game_name))
+        });
+        let lines: Vec<&str> = text.lines().collect();
+        let me = lines.iter().position(|l| l.contains("Ferris#EUW")).unwrap();
+        assert_eq!(lines[me + 1], "             rank of Ferris", "{text}");
+        assert_eq!(text.matches("rank of").count(), 1, "{text}");
     }
 
     #[test]

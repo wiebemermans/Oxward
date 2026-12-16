@@ -27,6 +27,14 @@ fn full_session_deserializes() {
 }
 
 #[test]
+fn only_named_allies_may_be_looked_up() {
+    let session: Session = serde_json::from_str(SESSION_JSON).unwrap();
+    let allowed: Vec<bool> = session.my_team.iter().map(|p| p.lookup_allowed()).collect();
+    assert_eq!(allowed, [false, true, true]);
+    assert!(session.their_team.iter().all(|p| !p.lookup_allowed()));
+}
+
+#[test]
 fn render_hides_unnamed_players() {
     let session: Session = serde_json::from_str(SESSION_JSON).unwrap();
     let text = session.render(&champions());
