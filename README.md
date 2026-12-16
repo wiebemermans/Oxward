@@ -18,6 +18,10 @@ Early prototype. Right now Oxward is a terminal program that:
 - trusts only Riot's own certificate for the client's local API
 - shows the game phase (lobby, queue, champ select, in game)
 - shows champ select live: positions, picks, hovers and bans
+- adds a line per visible ally in champ select: solo/duo rank, mastery on the
+  champion they picked, W/L of their last 5 games and their K/D/A on that
+  champion
+- only looks up players the game shows by name; hidden players stay `(hidden)`
 
 ## Running it
 
@@ -29,14 +33,20 @@ cargo run --release
 
 Start League before or after; Oxward waits for it.
 
+The ally lines need a Riot API key. Copy `.env.example` to `.env` and put a
+development key from [developer.riotgames.com](https://developer.riotgames.com) in `RIOT_API_KEY`.
+Development keys expire every 24 hours. Without a key, Oxward still works, just
+without the extra lines.
+
 ## How it works
 
 | Crate | What it does |
 |---|---|
 | `crates/oxward-lcu` | Talks to the League client on this PC: reads the `lockfile`, calls its local REST API and follows its WebSocket events |
+| `crates/oxward-riot` | Calls Riot's official API for accounts, rank, mastery and recent matches, with rate limits and caches |
 | `crates/oxward` | The program itself (terminal for now) |
 
-Oxward only uses the client's local API and, later, Riot's official APIs. It
+Oxward only uses the client's local API and Riot's official API. It
 **never reads game memory or injects into the game**, which Riot Vanguard
 blocks and Riot's policies forbid.
 
