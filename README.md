@@ -18,7 +18,8 @@ Early prototype. Right now Oxward is a terminal program that:
 - trusts only Riot's own certificate for the client's local API
 - shows the game phase (lobby, queue, champ select, in game)
 - shows champ select live: positions, picks, hovers and bans
-- adds a line per visible ally in champ select: solo/duo rank, mastery on the
+- adds a line per visible ally in champ select: rank (flex in flex games,
+  otherwise solo/duo), mastery on the
   champion they picked, W/L of their last 5 games and their K/D/A on that
   champion
 - only looks up players the game shows by name; hidden players stay `(hidden)`

@@ -402,7 +402,7 @@ mod tests {
                 panic!("expected player info");
             };
             assert_eq!(id, RiotId::new("Fast", "TAG2"));
-            assert_eq!(info.rank, Some(None), "unranked, and known to be");
+            assert_eq!(info.ranks, Some(vec![]), "unranked, and known to be");
             assert_eq!(info.recent, None);
             let Update::Player(id, info) = next(&mut updates).await else {
                 panic!("expected recent games");

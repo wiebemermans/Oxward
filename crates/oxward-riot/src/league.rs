@@ -29,6 +29,22 @@ pub struct LeagueEntry {
     pub losses: u32,
 }
 
+/// Queue ids of the two ranked Summoner's Rift queues.
+pub const SOLO_QUEUE_ID: i64 = 420;
+pub const FLEX_QUEUE_ID: i64 = 440;
+
+/// The entry to show while playing `queue_id`: in solo/duo or flex, that
+/// queue's rank (`None` when unranked in it); in any other queue,
+/// [`preferred`].
+pub fn for_queue(entries: &[LeagueEntry], queue_id: Option<i64>) -> Option<&LeagueEntry> {
+    let only = |queue: &str| entries.iter().find(|e| e.queue_type == queue);
+    match queue_id {
+        Some(SOLO_QUEUE_ID) => only(RANKED_SOLO),
+        Some(FLEX_QUEUE_ID) => only(RANKED_FLEX),
+        _ => preferred(entries),
+    }
+}
+
 /// The entry to show: solo/duo if present, else flex, else `None`. Other
 /// queues (such as `CHERRY`) are ignored.
 pub fn preferred(entries: &[LeagueEntry]) -> Option<&LeagueEntry> {

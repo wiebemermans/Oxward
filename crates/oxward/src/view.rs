@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use oxward_lcu::LcuEvent;
 use oxward_lcu::champ_select::{self, Champions, Player, Session};
-use oxward_riot::league::{LeagueEntry, RANKED_FLEX};
+use oxward_riot::league::{FLEX_QUEUE_ID, LeagueEntry, RANKED_FLEX};
 use oxward_riot::players::{PlayerInfo, RiotId};
 use tracing::{debug, info};
 
@@ -133,8 +133,9 @@ impl View {
 
     fn redraw(&mut self) {
         let Some(session) = &self.session else { return };
+        let queue = (session.queue_id > 0).then_some(session.queue_id);
         let text = session.render_with(&self.champions, |p| {
-            ally_line(p, self.riot_enabled, &self.players, &self.champions)
+            ally_line(p, self.riot_enabled, &self.players, &self.champions, queue)
         });
         if text != self.last_champ_select {
             println!("\n{text}");
@@ -151,6 +152,7 @@ fn ally_line(
     riot_enabled: bool,
     players: &HashMap<RiotId, Option<PlayerInfo>>,
     champions: &Champions,
+    queue: Option<i64>,
 ) -> Option<String> {
     if !riot_enabled || !player.lookup_allowed() {
         return None;
@@ -163,9 +165,10 @@ fn ally_line(
     };
 
     let mut parts = Vec::new();
-    // A rank that didn't load is left out, rather than shown as unranked.
-    if let Some(rank) = &info.rank {
-        parts.push(describe_rank(rank.as_ref()));
+    // The rank of the queue being played. One that didn't load is left
+    // out, rather than shown as unranked.
+    if let Some(rank) = info.rank(queue) {
+        parts.push(describe_rank(rank, queue));
     }
     let (champion_id, _) = player.shown_champion();
     let champion = (champion_id > 0).then(|| {
@@ -202,7 +205,8 @@ fn ally_line(
 }
 
 /// `Gold II 45 LP`, `Master 120 LP`, `Silver I 0 LP (flex)` or `Unranked`.
-fn describe_rank(rank: Option<&LeagueEntry>) -> String {
+/// "(flex)" only shows outside the flex queue, where it isn't obvious.
+fn describe_rank(rank: Option<&LeagueEntry>, queue: Option<i64>) -> String {
     let Some(rank) = rank else {
         return "Unranked".to_owned();
     };
@@ -214,7 +218,7 @@ fn describe_rank(rank: Option<&LeagueEntry>) -> String {
         let _ = write!(out, " {}", rank.rank);
     }
     let _ = write!(out, " {} LP", rank.league_points);
-    if rank.queue_type == RANKED_FLEX {
+    if rank.queue_type == RANKED_FLEX && queue != Some(FLEX_QUEUE_ID) {
         out.push_str(" (flex)");
     }
     out
@@ -292,19 +296,42 @@ mod tests {
 
     #[test]
     fn describes_ranks() {
-        assert_eq!(describe_rank(None), "Unranked");
+        assert_eq!(describe_rank(None, None), "Unranked");
         assert_eq!(
-            describe_rank(Some(&entry(RANKED_SOLO, "GOLD", "II", 45))),
+            describe_rank(Some(&entry(RANKED_SOLO, "GOLD", "II", 45)), None),
             "Gold II 45 LP"
         );
         assert_eq!(
-            describe_rank(Some(&entry(RANKED_SOLO, "MASTER", "I", 120))),
+            describe_rank(Some(&entry(RANKED_SOLO, "MASTER", "I", 120)), None),
             "Master 120 LP"
         );
         assert_eq!(
-            describe_rank(Some(&entry(RANKED_FLEX, "SILVER", "I", 0))),
+            describe_rank(Some(&entry(RANKED_FLEX, "SILVER", "I", 0)), None),
             "Silver I 0 LP (flex)"
         );
+    }
+
+    #[test]
+    fn shows_the_rank_of_the_queue_being_played() {
+        let solo = entry(RANKED_SOLO, "GOLD", "II", 45);
+        let flex = entry(RANKED_FLEX, "SILVER", "I", 10);
+        let info = PlayerInfo {
+            ranks: Some(vec![solo, flex.clone()]),
+            ..PlayerInfo::default()
+        };
+        let rank = |queue| info.rank(queue).map(|r| describe_rank(r, queue));
+        assert_eq!(rank(Some(420)).as_deref(), Some("Gold II 45 LP"));
+        assert_eq!(rank(Some(440)).as_deref(), Some("Silver I 10 LP"));
+        assert_eq!(rank(Some(400)).as_deref(), Some("Gold II 45 LP"));
+        assert_eq!(rank(None).as_deref(), Some("Gold II 45 LP"));
+
+        let flex_only = PlayerInfo {
+            ranks: Some(vec![flex]),
+            ..PlayerInfo::default()
+        };
+        let rank = |queue| flex_only.rank(queue).map(|r| describe_rank(r, queue));
+        assert_eq!(rank(Some(420)).as_deref(), Some("Unranked"));
+        assert_eq!(rank(Some(450)).as_deref(), Some("Silver I 10 LP (flex)"));
     }
 
     #[test]
@@ -321,13 +348,16 @@ mod tests {
         let mut players = HashMap::new();
 
         assert_eq!(
-            ally_line(&ally(103), true, &players, &champions).as_deref(),
+            ally_line(&ally(103), true, &players, &champions, None).as_deref(),
             Some("loading...")
         );
-        assert_eq!(ally_line(&ally(103), false, &players, &champions), None);
+        assert_eq!(
+            ally_line(&ally(103), false, &players, &champions, None),
+            None
+        );
 
         let info = PlayerInfo {
-            rank: Some(Some(entry(RANKED_SOLO, "GOLD", "II", 45))),
+            ranks: Some(vec![entry(RANKED_SOLO, "GOLD", "II", 45)]),
             masteries: HashMap::from([(
                 103,
                 ChampionMastery {
@@ -346,43 +376,43 @@ mod tests {
         };
         players.insert(id.clone(), Some(info.clone()));
         assert_eq!(
-            ally_line(&ally(103), true, &players, &champions).as_deref(),
+            ally_line(&ally(103), true, &players, &champions, None).as_deref(),
             Some("Gold II 45 LP · Ahri M7 312k · WWLWL · Ahri 2 games 6.0/3.0/8.0")
         );
         // Nothing hovered: only rank and form.
         assert_eq!(
-            ally_line(&ally(0), true, &players, &champions).as_deref(),
+            ally_line(&ally(0), true, &players, &champions, None).as_deref(),
             Some("Gold II 45 LP · WWLWL")
         );
 
         // The rank didn't load: left out, not "Unranked".
         let no_rank = PlayerInfo {
-            rank: None,
+            ranks: None,
             ..info.clone()
         };
         players.insert(id.clone(), Some(no_rank));
         assert_eq!(
-            ally_line(&ally(0), true, &players, &champions).as_deref(),
+            ally_line(&ally(0), true, &players, &champions, None).as_deref(),
             Some("WWLWL")
         );
         let unranked = PlayerInfo {
-            rank: Some(None),
+            ranks: Some(vec![]),
             ..info
         };
         players.insert(id.clone(), Some(unranked));
         assert_eq!(
-            ally_line(&ally(0), true, &players, &champions).as_deref(),
+            ally_line(&ally(0), true, &players, &champions, None).as_deref(),
             Some("Unranked · WWLWL")
         );
 
         players.insert(id.clone(), None);
         assert_eq!(
-            ally_line(&ally(0), true, &players, &champions).as_deref(),
+            ally_line(&ally(0), true, &players, &champions, None).as_deref(),
             Some("no data")
         );
         players.insert(id, Some(PlayerInfo::default()));
         assert_eq!(
-            ally_line(&ally(0), true, &players, &champions).as_deref(),
+            ally_line(&ally(0), true, &players, &champions, None).as_deref(),
             Some("no data")
         );
     }
@@ -398,7 +428,7 @@ mod tests {
         view.champ_select(session);
         let id = RiotId::new("Player1", "TAG1");
         let full = PlayerInfo {
-            rank: Some(None),
+            ranks: Some(vec![]),
             recent: Some(vec![game(1, true)]),
             ..PlayerInfo::default()
         };
@@ -424,7 +454,7 @@ mod tests {
         let mut player = ally(103);
         player.name_visibility_type = "HIDDEN".into();
         assert_eq!(
-            ally_line(&player, true, &HashMap::new(), &Champions::default()),
+            ally_line(&player, true, &HashMap::new(), &Champions::default(), None),
             None
         );
     }

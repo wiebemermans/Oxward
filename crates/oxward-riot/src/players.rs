@@ -82,10 +82,10 @@ pub struct ChampionStats {
 /// first, recent games later.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlayerInfo {
-    /// `Some(entry)`: solo/duo rank, else flex. `Some(None)`: unranked in
-    /// both. `None`: the rank didn't load, so say nothing rather than
-    /// "unranked".
-    pub rank: Option<Option<LeagueEntry>>,
+    /// Solo/duo and flex entries (empty when unranked in both). `None`: the
+    /// ranks didn't load, so say nothing rather than "unranked". See
+    /// [`rank`](Self::rank).
+    pub ranks: Option<Vec<LeagueEntry>>,
     /// Mastery per champion id. One request covers every champion, so a new
     /// hover needs no new request.
     pub masteries: HashMap<i64, ChampionMastery>,
@@ -95,6 +95,12 @@ pub struct PlayerInfo {
 }
 
 impl PlayerInfo {
+    /// The rank to show while playing `queue`: `Some(Some(entry))`,
+    /// `Some(None)` when unranked there, `None` when the ranks didn't load.
+    pub fn rank(&self, queue: Option<i64>) -> Option<Option<&LeagueEntry>> {
+        self.ranks.as_deref().map(|e| league::for_queue(e, queue))
+    }
+
     pub fn mastery(&self, champion_id: i64) -> Option<&ChampionMastery> {
         self.masteries.get(&champion_id)
     }
@@ -131,7 +137,7 @@ pub struct PlayerLookup {
     platform: Platform,
     /// Riot ID key → API puuid.
     puuids: TtlCache<String, String>,
-    ranks: TtlCache<String, Option<LeagueEntry>>,
+    ranks: TtlCache<String, Vec<LeagueEntry>>,
     masteries: TtlCache<String, HashMap<i64, ChampionMastery>>,
     /// (puuid, queue) → match ids, newest first.
     match_ids: TtlCache<(String, Option<i64>), Vec<String>>,
@@ -163,13 +169,20 @@ impl PlayerLookup {
     /// failure of rank or mastery leaves that part empty.
     pub async fn basics(&mut self, id: &RiotId) -> Result<PlayerInfo> {
         let puuid = self.puuid(id).await?;
-        let rank = match self.ranks.get(&puuid) {
-            Some(rank) => Some(rank.clone()),
+        let ranks = match self.ranks.get(&puuid) {
+            Some(ranks) => Some(ranks.clone()),
             None => match self.client.league_entries(self.platform, &puuid).await {
                 Ok(entries) => {
-                    let rank = league::preferred(&entries).cloned();
-                    self.ranks.insert(puuid.clone(), rank.clone(), RANK_TTL);
-                    Some(rank)
+                    // Only the two Summoner's Rift ranks are shown.
+                    let ranks: Vec<LeagueEntry> = entries
+                        .into_iter()
+                        .filter(|e| {
+                            [league::RANKED_SOLO, league::RANKED_FLEX]
+                                .contains(&e.queue_type.as_str())
+                        })
+                        .collect();
+                    self.ranks.insert(puuid.clone(), ranks.clone(), RANK_TTL);
+                    Some(ranks)
                 }
                 Err(e) if e.is_unauthorized() => return Err(e),
                 Err(e) => {
@@ -196,7 +209,7 @@ impl PlayerLookup {
             },
         };
         Ok(PlayerInfo {
-            rank,
+            ranks,
             masteries,
             recent: None,
         })
