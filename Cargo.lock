@@ -773,6 +773,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "oxward-lcu",
+ "oxward-riot",
  "serde_json",
  "tempfile",
  "tokio",

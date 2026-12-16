@@ -20,6 +20,7 @@ mod error;
 pub mod league;
 pub mod mastery;
 pub mod matches;
+pub mod players;
 mod rate_limit;
 pub mod routing;
 
