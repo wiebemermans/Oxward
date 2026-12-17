@@ -205,6 +205,24 @@ picked up, it moves into a phase (and its RAM budget) first.
   champion, so it costs one request per match. For example, scan further back
   for the locked champion at low priority once everything else has loaded.
 
+### Champ select insights
+
+Extra data in the champ select screen, beyond the players: for example
+counters and matchups against the enemy champions once they lock in (the
+game shows those), and advised picks for your position.
+
+- **Check Riot's policy first.** Oxward must not make decisions for the
+  player. Matchup and counter statistics are information, and similar
+  tools show them. "Pick this champion" advice is closer to deciding for
+  the player, so find out where Riot draws that line before building it.
+  Only use what the game shows: enemy champions once locked, never anything
+  about the hidden enemy players.
+- **Needs a data source**, the same open question as builds in phase 5:
+  statistics aggregated from match-v5 on the proxy server, or an outside
+  source. The Riot API has no matchup or win rate endpoint.
+- Room in the narrow layout is tight; it may fit best as a section under
+  the enemies, or as its own tab.
+
 ### Window (from phase 3)
 
 Phase 3 ships a narrow single column (about 380 px) that fits beside the
