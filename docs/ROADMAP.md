@@ -83,7 +83,8 @@ premade and an ARAM), a dodge and requeue draws no 429s, and RAM stays under
 the budget. Tested live on 2026-12-16 in two flex games (alone and with a
 premade): every visible ally got a full line, no 429s, and Oxward used
 1.9 MB in Task Manager (3.3 MB private bytes) with League open, after a
-champ select. *Still to do: an ARAM and a dodge with a quick requeue.*
+champ select. An ARAM and a dodge with a quick requeue followed on 2026-12-17, also
+without warnings, errors or 429s.
 
 Ideas for later moved to the [backlog](#backlog).
 
@@ -157,8 +158,18 @@ select with about 20 icons should come to about 34 MB.
 **Done when:** a day of real use with the window (queue, champ select with a
 premade, a dodge, games, client restarts, the tray) without a crash or a
 stale screen, the buttons (Settings, Reload key, the tray menu) work with a
-real mouse, and a live champ select with icons stays under 40 MB. *Still to
-do: this live test.*
+real mouse, and a live champ select with icons stays under 40 MB.
+
+Tested live on 2026-12-17 in two sessions (a game with a dodge and a
+requeue, and an ARAM): no warnings or errors in the log, everything looked
+right on screen, and Oxward sat at about 36 MB during the games.
+
+> **Known issue, not fixed: resizing the window spikes the memory.**
+> Resizing it with the mouse on a 200 % screen pushed private memory to
+> 390–540 MB for a few seconds (moving it costs nothing). Everything is
+> freed again, but it breaks the budget while it lasts. Cause, measurements
+> and fix ideas: [MEMORY_SPIKE.md](MEMORY_SPIKE.md). Phase 3 is done once
+> this is fixed.
 
 ## Phase 4: Live game panel
 
