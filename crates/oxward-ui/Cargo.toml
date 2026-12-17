@@ -1,0 +1,11 @@
+[package]
+name = "oxward-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

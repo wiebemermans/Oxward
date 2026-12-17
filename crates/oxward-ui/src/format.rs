@@ -1,0 +1,170 @@
+//! Wording shared by the window and the terminal view.
+
+use std::fmt::Write as _;
+
+use crate::model::{ChampionStats, Mastery, Phase, Position, Rank};
+
+/// `in a lobby`, `in queue`, `champ select`, ... for "Phase: ...".
+pub fn phase(phase: &Phase) -> &str {
+    match phase {
+        Phase::Idle => "in the client",
+        Phase::Lobby => "in a lobby",
+        Phase::Matchmaking => "in queue",
+        Phase::ReadyCheck => "match found",
+        Phase::ChampSelect => "champ select",
+        Phase::InGame => "in game",
+        Phase::Reconnect => "waiting to reconnect",
+        Phase::PostGame => "post game",
+        Phase::Other(name) => name,
+    }
+}
+
+/// `Top`, `Mid`, `Support`, or `?` when none is assigned.
+pub fn position(position: &Position) -> &str {
+    match position {
+        Position::None => "?",
+        Position::Top => "Top",
+        Position::Jungle => "Jungle",
+        Position::Middle => "Mid",
+        Position::Bottom => "Bot",
+        Position::Support => "Support",
+        Position::Other(name) => name,
+    }
+}
+
+/// `Gold II 45 LP`, `Master 120 LP`, `Silver I 0 LP (flex)` or `Unranked`.
+pub fn rank(rank: &Rank) -> String {
+    let Rank::Ranked {
+        tier,
+        division,
+        lp,
+        flex,
+    } = rank
+    else {
+        return "Unranked".to_owned();
+    };
+    let mut out = tier_name(tier);
+    // Apex tiers have no divisions.
+    if !is_apex(tier) && !division.is_empty() {
+        let _ = write!(out, " {division}");
+    }
+    let _ = write!(out, " {lp} LP");
+    if *flex {
+        out.push_str(" (flex)");
+    }
+    out
+}
+
+/// `Gold` for Riot's `GOLD`.
+pub fn tier_name(tier: &str) -> String {
+    let lower = tier.to_lowercase();
+    let mut chars = lower.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+fn is_apex(tier: &str) -> bool {
+    matches!(tier, "MASTER" | "GRANDMASTER" | "CHALLENGER")
+}
+
+/// `Ahri M7 312k`.
+pub fn mastery(champion: &str, mastery: &Mastery) -> String {
+    format!(
+        "{champion} M{} {}",
+        mastery.level,
+        short_number(mastery.points)
+    )
+}
+
+/// `WWLWL`, newest first.
+pub fn form(recent: &[bool]) -> String {
+    recent
+        .iter()
+        .map(|&win| if win { 'W' } else { 'L' })
+        .collect()
+}
+
+/// `Ahri 2 games 6.5/3.0/8.0`.
+pub fn champion_stats(champion: &str, stats: &ChampionStats) -> String {
+    let games = if stats.games == 1 { "game" } else { "games" };
+    format!("{champion} {} {games} {}", stats.games, kda(stats))
+}
+
+/// `6.5/3.0/8.0`.
+pub fn kda(stats: &ChampionStats) -> String {
+    format!(
+        "{:.1}/{:.1}/{:.1}",
+        stats.kills, stats.deaths, stats.assists
+    )
+}
+
+/// `850`, `312k`, `1.2M`.
+pub fn short_number(n: i64) -> String {
+    match n {
+        n if n < 1_000 => n.to_string(),
+        n if n < 1_000_000 => format!("{}k", n / 1_000),
+        n => format!("{:.1}M", n as f64 / 1_000_000.0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ranked(tier: &str, division: &str, lp: i32, flex: bool) -> Rank {
+        Rank::Ranked {
+            tier: tier.into(),
+            division: division.into(),
+            lp,
+            flex,
+        }
+    }
+
+    #[test]
+    fn describes_ranks() {
+        assert_eq!(rank(&Rank::Unranked), "Unranked");
+        assert_eq!(rank(&ranked("GOLD", "II", 45, false)), "Gold II 45 LP");
+        assert_eq!(rank(&ranked("MASTER", "I", 120, false)), "Master 120 LP");
+        assert_eq!(
+            rank(&ranked("SILVER", "I", 0, true)),
+            "Silver I 0 LP (flex)"
+        );
+        assert_eq!(rank(&ranked("EMERALD", "", 3, false)), "Emerald 3 LP");
+    }
+
+    #[test]
+    fn shortens_numbers() {
+        assert_eq!(short_number(850), "850");
+        assert_eq!(short_number(312_456), "312k");
+        assert_eq!(short_number(1_234_567), "1.2M");
+    }
+
+    #[test]
+    fn describes_games_on_a_champion() {
+        let stats = ChampionStats {
+            games: 1,
+            wins: 1,
+            kills: 6.0,
+            deaths: 3.0,
+            assists: 8.0,
+        };
+        assert_eq!(champion_stats("Ahri", &stats), "Ahri 1 game 6.0/3.0/8.0");
+        let stats = ChampionStats { games: 2, ..stats };
+        assert_eq!(champion_stats("Ahri", &stats), "Ahri 2 games 6.0/3.0/8.0");
+        assert_eq!(form(&[true, true, false]), "WWL");
+        let m = Mastery {
+            level: 7,
+            points: 312_000,
+        };
+        assert_eq!(mastery("Ahri", &m), "Ahri M7 312k");
+    }
+
+    #[test]
+    fn unknown_phases_and_positions_keep_the_client_name() {
+        assert_eq!(phase(&Phase::Other("Banana".into())), "Banana");
+        assert_eq!(position(&Position::Other("fill".into())), "fill");
+        assert_eq!(position(&Position::None), "?");
+    }
+}

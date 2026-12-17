@@ -1,0 +1,218 @@
+//! Plain data for the screens. The app shell builds it from the client's
+//! and the Riot API's data; the views only draw it.
+
+use std::time::{Duration, Instant};
+
+/// Everything there is to show at one moment.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Snapshot {
+    pub client: Client,
+    pub riot: RiotStatus,
+    /// Only while champ select is on.
+    pub champ_select: Option<ChampSelect>,
+}
+
+/// The League client, as far as Oxward knows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Client {
+    /// No client found yet, or it closed.
+    #[default]
+    Waiting,
+    /// Connected. The phase is `None` until the client has reported one.
+    Connected(Option<Phase>),
+}
+
+/// Where the client is in the game flow.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// In the client, outside a lobby.
+    Idle,
+    Lobby,
+    Matchmaking,
+    ReadyCheck,
+    ChampSelect,
+    InGame,
+    Reconnect,
+    PostGame,
+    /// A phase this version doesn't know, as the client names it.
+    Other(String),
+}
+
+/// Whether the rank / mastery lines run, and if not, why.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum RiotStatus {
+    /// No usable key in `.env` or the environment.
+    #[default]
+    NoKey,
+    /// Riot refused the key. Development keys expire after 24 hours.
+    Rejected,
+    /// A key is set; lookups start once the client says which server it is
+    /// on.
+    Starting,
+    /// The client's server isn't one Oxward knows.
+    UnknownServer,
+    /// Lookups run for this server, such as `euw1`.
+    On(String),
+}
+
+/// Champ select, with the players the game hides left anonymous.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChampSelect {
+    /// Such as 420 (ranked solo/duo) or 450 (ARAM); `None` when the client
+    /// doesn't say.
+    pub queue: Option<i64>,
+    pub timer: Timer,
+    pub my_bans: Vec<Champion>,
+    pub their_bans: Vec<Champion>,
+    pub allies: Vec<Ally>,
+    pub enemies: Vec<Enemy>,
+}
+
+/// The champ select clock.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Timer {
+    /// The client's name for the step: `PLANNING`, `BAN_PICK`,
+    /// `FINALIZATION`, `GAME_STARTING`, ...
+    pub phase: String,
+    /// Time left in the step when the client reported it...
+    pub left: Duration,
+    /// ...which it did at this moment.
+    pub at: Instant,
+}
+
+impl Timer {
+    /// Time left in the step at `now`, so a view can count down between
+    /// updates.
+    pub fn left_at(&self, now: Instant) -> Duration {
+        self.left
+            .saturating_sub(now.saturating_duration_since(self.at))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Champion {
+    pub id: i64,
+    /// From the client's champion list, or `#id` when it isn't there.
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Position {
+    /// Not assigned, as in blind pick and ARAM, or not shown.
+    #[default]
+    None,
+    Top,
+    Jungle,
+    Middle,
+    Bottom,
+    Support,
+    /// A position this version doesn't know, as the client names it.
+    Other(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ally {
+    pub position: Position,
+    /// The locked champion, or else the hovered one; `None` before either.
+    pub champion: Option<Champion>,
+    /// Whether [`champion`](Self::champion) is locked in.
+    pub locked: bool,
+    /// The signed-in player.
+    pub me: bool,
+    /// `name#tag` (or `name`), only when the game shows it. `None` means the
+    /// player is hidden.
+    pub riot_id: Option<String>,
+    pub lookup: Lookup,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Enemy {
+    pub position: Position,
+    /// The locked champion; `None` before that.
+    pub champion: Option<Champion>,
+}
+
+/// The Riot API data for one ally.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Lookup {
+    /// Nothing to show: lookups are off, or the game hides this player.
+    #[default]
+    Off,
+    Loading,
+    /// The lookup failed: the player wasn't found, or the API failed.
+    Failed,
+    Done(PlayerStats),
+}
+
+/// What the Riot API says about one ally, for the queue being played and
+/// the champion they show.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlayerStats {
+    /// `None` when the ranks didn't load: then the rank is left out, rather
+    /// than shown as unranked.
+    pub rank: Option<Rank>,
+    /// Mastery on the shown champion.
+    pub mastery: Option<Mastery>,
+    /// Wins (`true`) and losses in their last games of this queue, newest
+    /// first. `None` until loaded.
+    pub recent: Option<Vec<bool>>,
+    /// Averages on the shown champion over those games, if they played it.
+    pub on_champion: Option<ChampionStats>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Rank {
+    Unranked,
+    Ranked {
+        /// Riot's name, such as `GOLD` or `MASTER`.
+        tier: String,
+        /// `I` to `IV`; apex tiers have one but don't show it.
+        division: String,
+        lp: i32,
+        /// The flex rank, shown in another queue because the player has no
+        /// solo/duo rank.
+        flex: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mastery {
+    pub level: i32,
+    pub points: i64,
+}
+
+/// Averages over a player's recent games on one champion.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ChampionStats {
+    pub games: u32,
+    pub wins: u32,
+    pub kills: f32,
+    pub deaths: f32,
+    pub assists: f32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_timer_counts_down_and_stops_at_zero() {
+        let at = Instant::now();
+        let timer = Timer {
+            phase: "BAN_PICK".into(),
+            left: Duration::from_secs(30),
+            at,
+        };
+        assert_eq!(timer.left_at(at), Duration::from_secs(30));
+        assert_eq!(
+            timer.left_at(at + Duration::from_secs(12)),
+            Duration::from_secs(18)
+        );
+        assert_eq!(timer.left_at(at + Duration::from_secs(90)), Duration::ZERO);
+        // A clock read before the update doesn't add time.
+        assert_eq!(
+            timer.left_at(at.checked_sub(Duration::from_secs(5)).unwrap_or(at)),
+            Duration::from_secs(30)
+        );
+    }
+}
