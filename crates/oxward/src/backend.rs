@@ -15,6 +15,7 @@ use oxward_lcu::{Credentials, Error, LcuClient};
 use oxward_ui::model::Snapshot;
 use tracing::{debug, info, warn};
 
+use crate::champion_cache;
 use crate::config::Config;
 use crate::riot::{Riot, Update};
 use crate::state::{GAMEFLOW_PHASE_PATH, State};
@@ -101,6 +102,7 @@ async fn load_champions(
     match result {
         Ok(Some(champions)) => {
             debug!("Loaded {} champions.", champions.len());
+            save_champion_names(&champions);
             state.set_champions(champions);
             Some(client.credentials().clone())
         }
@@ -115,6 +117,17 @@ async fn load_champions(
             state.set_champions(Champions::default());
             None
         }
+    }
+}
+
+/// Saves the names for replays, which have no client to ask. Best effort:
+/// a replay only shows ids without them.
+fn save_champion_names(champions: &Champions) {
+    let Some(path) = champion_cache::default_path() else {
+        return;
+    };
+    if let Err(e) = champion_cache::save(&path, champions) {
+        debug!("could not save champion names: {e:#}");
     }
 }
 

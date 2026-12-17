@@ -11,7 +11,7 @@ use oxward_riot::league::{FLEX_QUEUE_ID, LeagueEntry, RANKED_FLEX};
 use oxward_riot::players::{PlayerInfo, RiotId};
 use oxward_ui::model::{
     Ally, ChampSelect, Champion, ChampionStats, Client, Enemy, Lookup, Mastery, Phase, PlayerStats,
-    Position, Rank, RiotStatus, Snapshot, Timer,
+    Position, Rank, RiotStatus, Snapshot, Source, Timer,
 };
 use tracing::debug;
 
@@ -29,6 +29,8 @@ pub struct State {
     /// lookup failed.
     players: HashMap<RiotId, Option<PlayerInfo>>,
     riot: RiotStatus,
+    source: Source,
+    demo: bool,
 }
 
 impl State {
@@ -40,6 +42,8 @@ impl State {
             session: None,
             players: HashMap::new(),
             riot: RiotStatus::default(),
+            source: Source::default(),
+            demo: false,
         }
     }
 
@@ -50,6 +54,16 @@ impl State {
 
     pub fn set_riot(&mut self, riot: RiotStatus) {
         self.riot = riot;
+    }
+
+    /// Live client or a replay; views label what isn't live.
+    pub fn set_source(&mut self, source: Source) {
+        self.source = source;
+    }
+
+    /// Whether the player data shown is made up (a replay with `--demo`).
+    pub fn set_demo(&mut self, demo: bool) {
+        self.demo = demo;
     }
 
     /// A client is connected. A reconnect to the same client keeps what is
@@ -130,6 +144,22 @@ impl State {
             .unwrap_or_default()
     }
 
+    /// The allies to look up, each with the champion they show (0 for
+    /// none). Same gate as [`wanted`](Self::wanted): hidden players are not
+    /// in it.
+    pub fn wanted_champions(&self) -> Vec<(RiotId, i64)> {
+        self.session
+            .as_ref()
+            .map(|(s, _)| {
+                s.my_team
+                    .iter()
+                    .filter(|p| p.lookup_allowed())
+                    .map(|p| (RiotId::new(&p.game_name, &p.tag_line), p.shown_champion().0))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     fn end_champ_select(&mut self) {
         self.session = None;
         self.players.clear();
@@ -147,6 +177,8 @@ impl State {
                 .session
                 .as_ref()
                 .map(|(session, at)| self.champ_select_snapshot(session, *at)),
+            source: self.source.clone(),
+            demo: self.demo,
         }
     }
 

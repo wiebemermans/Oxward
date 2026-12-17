@@ -1,0 +1,283 @@
+//! Plays a recording of client traffic through the same state the live
+//! client feeds, so the views can be worked on without a real champ select.
+//!
+//! A replay never connects to the League client or the Riot API: it makes no
+//! network calls at all.
+
+use std::convert::Infallible;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use oxward_lcu::LcuEvent;
+use oxward_lcu::champ_select::Champions;
+use oxward_ui::model::{RiotStatus, Snapshot, Source};
+use tracing::{info, warn};
+
+use crate::demo::Demo;
+use crate::state::State;
+
+/// The `RiotStatus::On` server shown while demo data stands in for the API.
+const DEMO_SERVER: &str = "demo";
+
+pub struct ReplayOptions {
+    /// A recording: one client event frame per line, as the recorder in
+    /// `oxward-lcu` writes them.
+    pub path: PathBuf,
+    /// Pace of the replay; positive and finite.
+    pub events_per_second: f64,
+    /// Fill in made-up rank, mastery and recent games for the allies.
+    pub demo: bool,
+    /// For champion names; replays can't ask a client.
+    pub champions: Champions,
+}
+
+/// Plays the recording, handing `publish` a snapshot at the start and after
+/// every event. Fails before publishing anything if the file can't be read
+/// or holds no events. After the last event it publishes once more, marked
+/// finished, and then waits forever, so the final state stays on screen
+/// until the caller stops it.
+pub async fn run(options: ReplayOptions, mut publish: impl FnMut(Snapshot)) -> Result<Infallible> {
+    let ReplayOptions {
+        path,
+        events_per_second,
+        demo,
+        champions,
+    } = options;
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("could not read the recording {}", path.display()))?;
+    let name = path.file_name().map_or_else(
+        || "recording".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let (events, skipped) = parse(&text);
+    for line in skipped {
+        warn!("{name}, line {line} is not an event. Skipped.");
+    }
+    if events.is_empty() {
+        bail!("{name} holds no events");
+    }
+
+    info!(
+        "Replaying {name} at {events_per_second} events/s{}",
+        if demo { " with demo data" } else { "" }
+    );
+    let interval = interval(events_per_second);
+    let mut state = State::new(champions);
+    state.connected();
+    state.set_riot(if demo {
+        RiotStatus::On(DEMO_SERVER.to_owned())
+    } else {
+        RiotStatus::NoKey
+    });
+    state.set_demo(demo);
+    state.set_source(Source::Replay {
+        name: name.clone(),
+        finished: false,
+    });
+    let mut demo = demo.then(Demo::default);
+    publish(state.snapshot());
+
+    for event in &events {
+        tokio::time::sleep(interval).await;
+        state.handle(event);
+        if let Some(demo) = &mut demo {
+            demo.apply(&mut state);
+        }
+        publish(state.snapshot());
+    }
+
+    state.set_source(Source::Replay {
+        name,
+        finished: true,
+    });
+    publish(state.snapshot());
+    info!("Replay finished.");
+    // Never completes, so the final state stays on screen.
+    match std::future::pending::<Infallible>().await {}
+}
+
+/// The events of a recording, and the numbers (from 1) of the lines that
+/// are not events. Blank lines are skipped without a word.
+fn parse(text: &str) -> (Vec<LcuEvent>, Vec<usize>) {
+    let mut events = Vec::new();
+    let mut skipped = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        match LcuEvent::from_frame(line) {
+            Some(event) => events.push(event),
+            None => skipped.push(index + 1),
+        }
+    }
+    (events, skipped)
+}
+
+/// The wait before each event.
+fn interval(events_per_second: f64) -> Duration {
+    // So slow that a `Duration` can't hold it: as good as forever.
+    Duration::try_from_secs_f64(1.0 / events_per_second).unwrap_or(Duration::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use oxward_ui::model::Lookup;
+    use tokio::sync::mpsc;
+
+    use super::*;
+
+    const RECORDING: &str = "aram_mayhem.jsonl";
+
+    fn recording(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../oxward-lcu/tests/fixtures")
+            .join(name)
+    }
+
+    fn options(path: PathBuf, demo: bool) -> ReplayOptions {
+        ReplayOptions {
+            path,
+            events_per_second: 1.0,
+            demo,
+            champions: Champions::default(),
+        }
+    }
+
+    /// Every snapshot of a replay of `RECORDING`, up to the finished one.
+    /// Time is paused, so the replay runs at once.
+    async fn play(demo: bool) -> Vec<Snapshot> {
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let replay = run(options(recording(RECORDING), demo), move |snapshot| {
+            let _ = sender.send(snapshot);
+        });
+        let collect = async move {
+            let mut snapshots = Vec::new();
+            while let Some(snapshot) = receiver.recv().await {
+                let finished = matches!(snapshot.source, Source::Replay { finished: true, .. });
+                snapshots.push(snapshot);
+                if finished {
+                    break;
+                }
+            }
+            snapshots
+        };
+        // The replay waits forever when it is done, so it only ever loses
+        // this race. The timeout (in paused time) keeps a bug from hanging.
+        tokio::select! {
+            result = replay => panic!("a replay never ends by itself: {result:?}"),
+            snapshots = tokio::time::timeout(Duration::from_secs(3600), collect) => {
+                snapshots.expect("the replay finishes")
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn replays_a_recording_with_demo_data() {
+        let snapshots = play(true).await;
+
+        assert!(snapshots.len() > 2, "the start, every event, the end");
+        assert!(snapshots.iter().any(|s| s.champ_select.is_some()));
+        assert!(snapshots.iter().all(|s| s.demo));
+        assert!(
+            snapshots
+                .iter()
+                .all(|s| s.riot == RiotStatus::On("demo".into()))
+        );
+        // The start is marked, and so is the end, with the file's name only.
+        assert_eq!(
+            snapshots[0].source,
+            Source::Replay {
+                name: RECORDING.into(),
+                finished: false
+            }
+        );
+        assert_eq!(
+            snapshots.last().unwrap().source,
+            Source::Replay {
+                name: RECORDING.into(),
+                finished: true
+            }
+        );
+
+        let allies: Vec<_> = snapshots
+            .iter()
+            .filter_map(|s| s.champ_select.as_ref())
+            .flat_map(|select| &select.allies)
+            .collect();
+        // Only players the game shows by name get data.
+        for ally in &allies {
+            if ally.riot_id.is_none() {
+                assert_eq!(ally.lookup, Lookup::Off);
+            }
+        }
+        assert!(allies.iter().any(|a| a.riot_id.is_some()));
+        assert!(allies.iter().any(|a| a.lookup == Lookup::Loading));
+        assert!(
+            allies.iter().any(|a| matches!(a.lookup, Lookup::Done(_))),
+            "the allies get their data"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn replays_without_demo_data_by_leaving_the_lines_off() {
+        let snapshots = play(false).await;
+        assert!(snapshots.iter().any(|s| s.champ_select.is_some()));
+        assert!(
+            snapshots
+                .iter()
+                .all(|s| !s.demo && s.riot == RiotStatus::NoKey)
+        );
+        for select in snapshots.iter().filter_map(|s| s.champ_select.as_ref()) {
+            assert!(select.allies.iter().all(|a| a.lookup == Lookup::Off));
+        }
+        assert!(matches!(
+            snapshots.last().unwrap().source,
+            Source::Replay { finished: true, .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_recording_that_cannot_be_read_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("nothing.jsonl");
+        let error = run(options(missing, false), |_| panic!("nothing to show"))
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("nothing.jsonl"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn a_file_without_events_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.jsonl");
+        std::fs::write(&path, "just some text\n\n").unwrap();
+        let error = run(options(path, false), |_| panic!("nothing to show"))
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("holds no events"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn lines_that_are_not_events_are_skipped_with_their_number() {
+        let phase = r#"[8,"OnJsonApiEvent_lol-gameflow_v1_gameflow-phase",{"data":"Lobby","eventType":"Update","uri":"/lol-gameflow/v1/gameflow-phase"}]"#;
+        let text = format!("{phase}\n\nnot json\n[5,\"subscribe\"]\n{phase}\n");
+        let (events, skipped) = parse(&text);
+        assert_eq!(events.len(), 2);
+        assert_eq!(skipped, [3, 4]);
+    }
+
+    #[test]
+    fn the_wait_per_event_follows_the_speed() {
+        assert_eq!(interval(1.0), Duration::from_secs(1));
+        assert_eq!(interval(4.0), Duration::from_millis(250));
+        assert_eq!(interval(0.5), Duration::from_secs(2));
+        assert_eq!(interval(1e300), Duration::ZERO);
+        assert_eq!(interval(1e-300), Duration::MAX);
+    }
+}

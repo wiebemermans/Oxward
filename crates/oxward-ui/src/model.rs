@@ -10,6 +10,26 @@ pub struct Snapshot {
     pub riot: RiotStatus,
     /// Only while champ select is on.
     pub champ_select: Option<ChampSelect>,
+    /// Where the data comes from.
+    pub source: Source,
+    /// True only while showing made-up player data, so a view can label it.
+    /// Demo data never mixes with live data (see `--demo`).
+    pub demo: bool,
+}
+
+/// Where a snapshot's data comes from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Source {
+    /// The League client running on this PC.
+    #[default]
+    Live,
+    /// A recording of client traffic, played back for testing.
+    Replay {
+        /// The recording's file name, without folders.
+        name: String,
+        /// Every event has been played; nothing changes any more.
+        finished: bool,
+    },
 }
 
 /// The League client, as far as Oxward knows.

@@ -119,6 +119,11 @@ impl Champions {
         self.0.get(&id).map(String::as_str)
     }
 
+    /// Every known champion as `(id, name)`, in no particular order.
+    pub fn iter(&self) -> impl Iterator<Item = (i64, &str)> {
+        self.0.iter().map(|(id, name)| (*id, name.as_str()))
+    }
+
     pub fn len(&self) -> usize {
         self.0.len()
     }
@@ -192,5 +197,14 @@ mod tests {
         assert_eq!(champs.len(), 2);
         assert_eq!(champs.name(103), Some("Ahri"));
         assert_eq!(champs.name(-1), None);
+    }
+
+    #[test]
+    fn iterates_over_every_champion() {
+        let champs = Champions::from_pairs([(222, "Jinx".into()), (103, "Ahri".into())]);
+        let mut pairs: Vec<(i64, &str)> = champs.iter().collect();
+        pairs.sort_unstable();
+        assert_eq!(pairs, [(103, "Ahri"), (222, "Jinx")]);
+        assert_eq!(Champions::default().iter().count(), 0);
     }
 }
