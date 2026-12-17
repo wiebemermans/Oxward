@@ -109,6 +109,39 @@ pub fn short_number(n: i64) -> String {
     }
 }
 
+/// `Ranked Flex`, `ARAM`, ... for the queues Oxward knows; `None` for the
+/// rest, which then go without a name.
+pub fn queue(id: i64) -> Option<&'static str> {
+    Some(match id {
+        400 => "Normal Draft",
+        420 => "Ranked Solo/Duo",
+        430 => "Normal Blind",
+        440 => "Ranked Flex",
+        450 => "ARAM",
+        480 => "Swiftplay",
+        490 => "Quickplay",
+        700 => "Clash",
+        1700 => "Arena",
+        1900 => "URF",
+        // Both seen in recordings.
+        2400 => "ARAM Mayhem",
+        3140 => "Practice Tool",
+        _ => return None,
+    })
+}
+
+/// `Ban & pick` for the client's `BAN_PICK`; unknown steps keep the
+/// client's name.
+pub fn timer_step(step: &str) -> &str {
+    match step {
+        "PLANNING" => "Planning",
+        "BAN_PICK" => "Ban & pick",
+        "FINALIZATION" => "Finalizing",
+        "GAME_STARTING" => "Game starting",
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,6 +192,14 @@ mod tests {
             points: 312_000,
         };
         assert_eq!(mastery("Ahri", &m), "Ahri M7 312k");
+    }
+
+    #[test]
+    fn names_queues_and_steps() {
+        assert_eq!(queue(440), Some("Ranked Flex"));
+        assert_eq!(queue(123_456), None);
+        assert_eq!(timer_step("BAN_PICK"), "Ban & pick");
+        assert_eq!(timer_step("SOMETHING_NEW"), "SOMETHING_NEW");
     }
 
     #[test]

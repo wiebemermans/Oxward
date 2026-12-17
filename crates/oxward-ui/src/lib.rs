@@ -1,5 +1,6 @@
 //! What Oxward shows: the [`Snapshot`](model::Snapshot) of what is going on,
-//! the wording shared by every view, and the terminal view's text.
+//! the wording shared by every view, the terminal view's text, and the
+//! [`window`].
 //!
 //! This crate knows nothing about the League client or the Riot API, and
 //! makes no network calls. The app shell turns their data into a snapshot,
@@ -7,5 +8,9 @@
 //! snapshot can show what the game hides.
 
 pub mod format;
+mod icon;
 pub mod model;
+mod screens;
+mod style;
 pub mod text;
+pub mod window;

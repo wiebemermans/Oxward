@@ -91,19 +91,20 @@ Ideas for later moved to the [backlog](#backlog).
 
 Replace the terminal with a real window.
 
-- [ ] New crate `crates/oxward-ui` on eframe 0.38 with the `glow` (OpenGL)
+- [x] New crate `crates/oxward-ui` on eframe 0.38 with the `glow` (OpenGL)
       backend. The minimum Rust version goes up to 1.95.
-- [ ] `crates/oxward` becomes the app shell: the window by default. Debug
+- [x] `crates/oxward` becomes the app shell: the window by default. Debug
       builds also get a console with the logs, and `--terminal` for the old
       view. Release builds open no console and log to
       `%LOCALAPPDATA%\Oxward\oxward.log`.
-- [ ] Clean split between state and rendering: the LCU and Riot tasks
+- [x] Clean split between state and rendering: the LCU and Riot tasks
       produce a snapshot, and the window and the terminal only draw it. No
       network calls from UI code. Hidden players are left out of the
       snapshot in one place.
-- [ ] Screens: waiting for client, lobby/queue, champ select (one narrow
+- [x] Screens: waiting for client, lobby/queue, champ select (one narrow
       column of about 380 px, to fit beside the client), in game / post game
-      placeholder, settings
+      placeholder
+- [ ] Settings screen
 - [ ] A "Reload key" button when the key is missing or rejected: it re-reads
       `.env` and restarts the lookups, without restarting Oxward
 - [ ] System tray: the close button hides to the tray, left click shows the
@@ -111,7 +112,7 @@ Replace the terminal with a real window.
       taking focus) when champ select starts; a setting turns that off.
       Start minimized, remember window position.
 - [ ] Settings persisted to `%APPDATA%\Oxward\settings.toml`
-- [ ] Test aids: `--replay <recording>` plays a recorded session through the
+- [x] Test aids: `--replay <recording>` plays a recorded session through the
       window without League running; `--demo` adds fake player data to a
       replay (never to a live client), marked as demo data on screen
 - [ ] Champion icons served by the client (last step)
@@ -131,8 +132,14 @@ because nothing handles its messages while no window exists. eframe's bundled
 fonts cost less than loading Segoe UI from disk (25.6 vs 28.4 MB): they stay
 in the exe's file-backed pages.
 
-**Budget:** under 40 MB. The window takes about 26 MB of that before any app
-logic, so measure again after the window and after the icons.
+**The window, measured** (2026-12-17, release build): 24.2 MB while
+waiting for the client, 27.1 MB on a replayed champ select with demo data
+and its clock ticking, CPU at most 0.05 %. Riot IDs in Korean, Japanese and
+Cyrillic render through eframe's `system_fonts`, which finds a Windows font
+for them; it measured no extra RAM (26.9 MB with those names on screen),
+since the font files are memory-mapped.
+
+**Budget:** under 40 MB. Measure again after the icons.
 
 ## Phase 4: Live game panel
 
@@ -219,9 +226,6 @@ Other window ideas:
 - Free the GPU memory (about 18 MB) while Oxward sits in the tray, by
   closing the window and opening a new one on Show. Needs something to
   handle the tray icon's messages while no window exists.
-- Fonts for Korean, Chinese and Japanese Riot IDs. egui's bundled fonts don't
-  cover them, and the Windows fonts that do are 4–20 MB each, so load one
-  only when a name needs it.
 - A second launch brings the running Oxward to the front (in phase 3 it
   just exits).
 - Screen reader support (egui's AccessKit), left out in phase 3 for size.

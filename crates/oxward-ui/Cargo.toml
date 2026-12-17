@@ -6,6 +6,11 @@ rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
+# OpenGL (glow) rather than wgpu: 25.6 MB against 260+ MB in the phase 3
+# spike. system_fonts finds Windows fonts for Riot IDs in scripts egui's own
+# fonts lack (Korean, Japanese, ...); they are memory-mapped, and it measured
+# no extra RAM. No accesskit for now, for size (see the backlog).
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "system_fonts"] }
 
 [lints]
 workspace = true

@@ -32,69 +32,97 @@ pub struct ReplayOptions {
     pub champions: Champions,
 }
 
-/// Plays the recording, handing `publish` a snapshot at the start and after
-/// every event. Fails before publishing anything if the file can't be read
-/// or holds no events. After the last event it publishes once more, marked
-/// finished, and then waits forever, so the final state stays on screen
-/// until the caller stops it.
-pub async fn run(options: ReplayOptions, mut publish: impl FnMut(Snapshot)) -> Result<Infallible> {
-    let ReplayOptions {
-        path,
-        events_per_second,
-        demo,
-        champions,
-    } = options;
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("could not read the recording {}", path.display()))?;
-    let name = path.file_name().map_or_else(
-        || "recording".to_owned(),
-        |name| name.to_string_lossy().into_owned(),
-    );
-    let (events, skipped) = parse(&text);
-    for line in skipped {
-        warn!("{name}, line {line} is not an event. Skipped.");
-    }
-    if events.is_empty() {
-        bail!("{name} holds no events");
-    }
+/// A recording, read and checked, ready to play.
+pub struct Replay {
+    name: String,
+    events: Vec<LcuEvent>,
+    events_per_second: f64,
+    demo: bool,
+    champions: Champions,
+}
 
-    info!(
-        "Replaying {name} at {events_per_second} events/s{}",
-        if demo { " with demo data" } else { "" }
-    );
-    let interval = interval(events_per_second);
-    let mut state = State::new(champions);
-    state.connected();
-    state.set_riot(if demo {
-        RiotStatus::On(DEMO_SERVER.to_owned())
-    } else {
-        RiotStatus::NoKey
-    });
-    state.set_demo(demo);
-    state.set_source(Source::Replay {
-        name: name.clone(),
-        finished: false,
-    });
-    let mut demo = demo.then(Demo::default);
-    publish(state.snapshot());
-
-    for event in &events {
-        tokio::time::sleep(interval).await;
-        state.handle(event);
-        if let Some(demo) = &mut demo {
-            demo.apply(&mut state);
+impl Replay {
+    /// Reads the recording. Fails if the file can't be read or holds no
+    /// events, so the caller can say so before opening a window.
+    pub fn load(options: ReplayOptions) -> Result<Self> {
+        let ReplayOptions {
+            path,
+            events_per_second,
+            demo,
+            champions,
+        } = options;
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("could not read the recording {}", path.display()))?;
+        let name = path.file_name().map_or_else(
+            || "recording".to_owned(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        let (events, skipped) = parse(&text);
+        for line in skipped {
+            warn!("{name}, line {line} is not an event. Skipped.");
         }
-        publish(state.snapshot());
+        if events.is_empty() {
+            bail!("{name} holds no events");
+        }
+        Ok(Self {
+            name,
+            events,
+            events_per_second,
+            demo,
+            champions,
+        })
     }
 
-    state.set_source(Source::Replay {
-        name,
-        finished: true,
-    });
-    publish(state.snapshot());
-    info!("Replay finished.");
-    // Never completes, so the final state stays on screen.
-    match std::future::pending::<Infallible>().await {}
+    /// Plays the recording, handing `publish` a snapshot at the start and
+    /// after every event. After the last event it publishes once more,
+    /// marked finished, and then waits forever, so the final state stays on
+    /// screen until the caller stops it.
+    pub async fn play(self, mut publish: impl FnMut(Snapshot)) -> Infallible {
+        let Self {
+            name,
+            events,
+            events_per_second,
+            demo,
+            champions,
+        } = self;
+        info!(
+            "Replaying {name} at {events_per_second} events/s{}",
+            if demo { " with demo data" } else { "" }
+        );
+        let interval = interval(events_per_second);
+        let mut state = State::new(champions);
+        state.connected();
+        state.set_riot(if demo {
+            RiotStatus::On(DEMO_SERVER.to_owned())
+        } else {
+            RiotStatus::NoKey
+        });
+        state.set_demo(demo);
+        state.set_source(Source::Replay {
+            name: name.clone(),
+            finished: false,
+        });
+        let mut demo = demo.then(Demo::default);
+        publish(state.snapshot());
+
+        for event in &events {
+            tokio::time::sleep(interval).await;
+            state.handle(event);
+            if let Some(demo) = &mut demo {
+                demo.apply(&mut state);
+            }
+            publish(state.snapshot());
+        }
+
+        state.set_source(Source::Replay {
+            name,
+            finished: true,
+        });
+        publish(state.snapshot());
+        info!("Replay finished.");
+        // Never completes, so the final state stays on screen.
+        std::future::pending::<Infallible>().await
+    }
 }
 
 /// The events of a recording, and the numbers (from 1) of the lines that
@@ -118,6 +146,13 @@ fn parse(text: &str) -> (Vec<LcuEvent>, Vec<usize>) {
 fn interval(events_per_second: f64) -> Duration {
     // So slow that a `Duration` can't hold it: as good as forever.
     Duration::try_from_secs_f64(1.0 / events_per_second).unwrap_or(Duration::MAX)
+}
+
+/// Loads and plays in one go.
+#[cfg(test)]
+async fn run(options: ReplayOptions, publish: impl FnMut(Snapshot)) -> Result<Infallible> {
+    let replay = Replay::load(options)?;
+    match replay.play(publish).await {}
 }
 
 #[cfg(test)]

@@ -6,9 +6,11 @@ use std::path::PathBuf;
 pub const USAGE: &str = "\
 Usage: oxward [OPTIONS]
 
-Follows the League client and shows champ select.
+Follows the League client and shows champ select in a window.
 
 Options:
+      --terminal       Print to the terminal instead (debug builds: release
+                       builds have no console)
       --replay <FILE>  Play a recording instead of following the client
       --speed <N>      Replay speed in events per second (default 1)
       --demo           Show made-up player data in the replay
@@ -16,6 +18,8 @@ Options:
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Args {
+    /// The terminal view instead of the window.
+    pub terminal: bool,
     /// Play this recording instead of following the live client.
     pub replay: Option<PathBuf>,
     /// Replay pace in events per second; positive and finite.
@@ -29,6 +33,7 @@ pub struct Args {
 impl Default for Args {
     fn default() -> Self {
         Self {
+            terminal: false,
             replay: None,
             speed: 1.0,
             demo: false,
@@ -61,6 +66,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 speed_given = true;
             }
             "--demo" => parsed.demo = true,
+            "--terminal" => parsed.terminal = true,
             other if other.starts_with('-') => return Err(format!("unknown option {other:?}")),
             other => return Err(format!("unexpected argument {other:?}")),
         }
@@ -101,6 +107,13 @@ mod tests {
 
     fn error(args: &[&str]) -> String {
         parse_args(args).unwrap_err()
+    }
+
+    #[test]
+    fn terminal_view() {
+        let args = parse(["--terminal".to_owned()]).unwrap();
+        assert!(args.terminal);
+        assert!(!parse(Vec::<String>::new()).unwrap().terminal);
     }
 
     #[test]
@@ -149,7 +162,7 @@ mod tests {
         assert!(error(&["--bogus"]).contains("--bogus"));
         assert!(error(&["-x"]).contains("-x"));
         assert!(error(&["a.jsonl"]).contains("a.jsonl"));
-        assert!(error(&["--replay", "a", "--terminal"]).contains("--terminal"));
+        assert!(error(&["--replay", "a", "--nope"]).contains("--nope"));
     }
 
     #[test]
