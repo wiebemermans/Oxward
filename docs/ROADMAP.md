@@ -120,7 +120,7 @@ Replace the terminal with a real window.
 - [x] Test aids: `--replay <recording>` plays a recorded session through the
       window without League running; `--demo` adds fake player data to a
       replay (never to a live client), marked as demo data on screen
-- [ ] Champion icons served by the client (last step)
+- [x] Champion icons served by the client
 
 **Measured first** (spike on 2026-12-17, an idle 420×640 egui window, Task
 Manager's Memory column, Intel Iris Xe + RTX 2050 laptop):
@@ -145,7 +145,20 @@ Cyrillic render through eframe's `system_fonts`, which finds a Windows font
 for them; it measured no extra RAM (26.9 MB with those names on screen),
 since the font files are memory-mapped.
 
-**Budget:** under 40 MB. Measure again after the icons.
+**With the tray and icons** (replays with generated icons, since replays
+have no client): 24.6 MB visible and 24.7 MB hidden in the tray while
+waiting, 28.5 MB on a demo champ select, 30.8 MB with 5 champion icons. Each
+icon texture costs 0.1–0.2 MB in the graphics driver, far more than its
+pixels, so the window frees every texture it didn't draw; a live champ
+select with about 20 icons should come to about 34 MB.
+
+**Budget:** under 40 MB.
+
+**Done when:** a day of real use with the window (queue, champ select with a
+premade, a dodge, games, client restarts, the tray) without a crash or a
+stale screen, the buttons (Settings, Reload key, the tray menu) work with a
+real mouse, and a live champ select with icons stays under 40 MB. *Still to
+do: this live test.*
 
 ## Phase 4: Live game panel
 
@@ -253,3 +266,6 @@ Other window ideas:
 - A second launch brings the running Oxward to the front (in phase 3 it
   just exits).
 - Screen reader support (egui's AccessKit), left out in phase 3 for size.
+- Pack the champion icons into one texture (an atlas, drawn with UV
+  rectangles): each texture costs 0.1–0.2 MB in the driver, so this would
+  save most of the 5–6 MB a full champ select's icons take.

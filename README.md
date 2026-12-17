@@ -6,23 +6,28 @@ Apps like Porofessor and OP.GG run a full Chromium browser, often inside
 Overwolf, and load their websites (ads included) into it. On a test PC,
 Porofessor used about **1.1 GB of RAM** with League not even open. Oxward
 aims to give the useful parts — scouting, live game info, builds — at a
-fraction of that. The current version uses under **3 MB** (see
-[Resource use](#resource-use)).
+fraction of that. The current version, a native window, uses about **25 MB**
+(see [Resource use](#resource-use)).
 
 ## Status
 
-Early prototype. Right now Oxward is a terminal program that:
+Early prototype. Oxward is a small window that:
 
 - finds the League client and reconnects when it restarts, or when only the
   connection drops
 - trusts only Riot's own certificate for the client's local API
 - shows the game phase (lobby, queue, champ select, in game)
-- shows champ select live: positions, picks, hovers and bans
-- adds a line per visible ally in champ select: rank (flex in flex games,
-  otherwise solo/duo), mastery on the
-  champion they picked, W/L of their last 5 games and their K/D/A on that
-  champion
-- only looks up players the game shows by name; hidden players stay `(hidden)`
+- shows champ select live: positions, picks, hovers and bans, with champion
+  icons from the client itself
+- adds a line per visible ally: rank (flex in flex games, otherwise
+  solo/duo), mastery on the champion they picked, W/L of their last 5 games
+  and their K/D/A on that champion
+- only looks up players the game shows by name; hidden players stay
+  `(hidden)`
+- sits in the tray: closing the window hides it, and it pops up (without
+  taking focus) when champ select starts
+- remembers its position and settings (always on top, theme, start
+  minimized, pop up at champ select)
 
 ## Running it
 
@@ -32,12 +37,25 @@ Requires Rust 1.95 or newer.
 cargo run --release
 ```
 
-Start League before or after; Oxward waits for it.
+Start League before or after; Oxward waits for it. Closing the window hides
+it to the tray; quit from the tray icon's menu. Release builds log to
+`%LOCALAPPDATA%\Oxward\oxward.log`; settings live in `%APPDATA%\Oxward`.
 
 The ally lines need a Riot API key. Copy `.env.example` to `.env` and put a
 development key from [developer.riotgames.com](https://developer.riotgames.com) in `RIOT_API_KEY`.
-Development keys expire every 24 hours. Without a key, Oxward still works, just
-without the extra lines.
+Development keys expire every 24 hours: put the new one in `.env` and press
+**Reload key** in the window. Without a key, Oxward still works, just without
+the extra lines.
+
+For development:
+
+```powershell
+cargo run                     # debug build: the window plus logs in the console
+cargo run -- --terminal       # the old terminal view instead of the window
+cargo run -- --replay crates/oxward-lcu/tests/fixtures/aram_mayhem.jsonl --demo
+                              # a recorded champ select with made-up ranks; no League needed
+cargo run -- --help
+```
 
 ## How it works
 
@@ -45,7 +63,8 @@ without the extra lines.
 |---|---|
 | `crates/oxward-lcu` | Talks to the League client on this PC: reads the `lockfile`, calls its local REST API and follows its WebSocket events |
 | `crates/oxward-riot` | Calls Riot's official API for accounts, rank, mastery and recent matches, with rate limits and caches |
-| `crates/oxward` | The program itself (terminal for now) |
+| `crates/oxward-ui` | What Oxward shows: the window, its screens and tray icon, and the terminal view's text. Makes no network calls |
+| `crates/oxward` | The program itself: follows the client and the Riot lookups on a background thread and hands the window a snapshot after every change |
 
 Oxward only uses the client's local API and Riot's official API. It
 **never reads game memory or injects into the game**, which Riot Vanguard
@@ -59,16 +78,26 @@ Measured with `scripts/measure.ps1` (release build, Windows 11, 10–60 s runs):
 |---|---|---|---|---|---|
 | 2026-12-15 | 0.1.0 | League closed, waiting | 2.8 MB | 12 MB | 0.00 % |
 | 2026-12-15 | 0.1.0 | League open, connected | 2.7 MB | 13.5 MB | 0.00 % |
+| 2026-12-17 | 0.1.0 (window) | League closed, waiting | 24.6 MB | 76.8 MB | 0.01 % |
+| 2026-12-17 | 0.1.0 (window) | Hidden in the tray | 24.7 MB | 77.1 MB | 0.02 % |
+| 2026-12-17 | 0.1.0 (window) | Replayed champ select, demo data, no icons | 28.5 MB | 76.6 MB | 0.05 % |
+| 2026-12-17 | 0.1.0 (window) | Same, with 5 champion icons | 30.8 MB | – | – |
 
 "Memory (Task Manager)" is the private working set: what Task Manager shows
 in its Memory column. The full working set also counts Windows DLL pages that
 are shared with other programs.
+
+The first two rows are the terminal version. A window drawn with OpenGL
+costs more: the graphics driver's share alone is most of the 25 MB. Each
+champion icon on screen adds 0.1–0.2 MB of driver memory, so a full champ
+select should come to about 34 MB.
 
 To measure yourself:
 
 ```powershell
 pwsh -File scripts/measure.ps1             # League closed
 pwsh -File scripts/measure.ps1 -NoBuild    # again with League open
+pwsh -File scripts/measure.ps1 -NoBuild -Arguments "--replay crates/oxward-lcu/tests/fixtures/aram_mayhem.jsonl --demo"
 ```
 
 ## Riot's rules
@@ -85,8 +114,8 @@ In short below; see [docs/ROADMAP.md](docs/ROADMAP.md) for the phases, their
 RAM budgets and the open decisions.
 
 - [x] Find the client, follow game phase and champ select
-- [ ] Riot API: rank, mastery and recent form of the players in your game
-- [ ] Native window (egui) instead of the terminal
+- [x] Riot API: rank, mastery and recent form of the players in your game
+- [x] Native window (egui) instead of the terminal, with a tray icon
 - [ ] Live game panel from the Live Client Data API
 - [ ] Optional overlay as a separate transparent window (no injection)
 - [ ] Rune and item set import through the client
