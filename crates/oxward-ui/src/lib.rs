@@ -14,4 +14,5 @@ mod screens;
 pub mod settings;
 mod style;
 pub mod text;
+mod tray;
 pub mod window;

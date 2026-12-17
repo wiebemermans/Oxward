@@ -13,6 +13,10 @@ repository.workspace = true
 # accesskit for now, for size (see the backlog).
 eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "persistence", "system_fonts"] }
 serde = { version = "1.0.230", features = ["derive"] }
+# The tray icon, where closing the window sends it. No default features: the
+# only one is for Linux. Its menu comes from one more crate, muda.
+tray-icon = { version = "0.28.0", default-features = false }
+tracing = "0.1.45"
 
 [lints]
 workspace = true

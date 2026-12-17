@@ -9,6 +9,7 @@ Usage: oxward [OPTIONS]
 Follows the League client and shows champ select in a window.
 
 Options:
+      --minimized      Start hidden in the tray
       --terminal       Print to the terminal instead (debug builds: release
                        builds have no console)
       --replay <FILE>  Play a recording instead of following the client
@@ -20,6 +21,8 @@ Options:
 pub struct Args {
     /// The terminal view instead of the window.
     pub terminal: bool,
+    /// Start the window hidden in the tray, whatever the setting says.
+    pub minimized: bool,
     /// Play this recording instead of following the live client.
     pub replay: Option<PathBuf>,
     /// Replay pace in events per second; positive and finite.
@@ -34,6 +37,7 @@ impl Default for Args {
     fn default() -> Self {
         Self {
             terminal: false,
+            minimized: false,
             replay: None,
             speed: 1.0,
             demo: false,
@@ -67,9 +71,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             }
             "--demo" => parsed.demo = true,
             "--terminal" => parsed.terminal = true,
+            "--minimized" => parsed.minimized = true,
             other if other.starts_with('-') => return Err(format!("unknown option {other:?}")),
             other => return Err(format!("unexpected argument {other:?}")),
         }
+    }
+    if parsed.minimized && parsed.terminal {
+        return Err("--minimized only works with the window, not --terminal".to_owned());
     }
     if parsed.replay.is_none() {
         // Made-up ranks must never sit next to real players' names, so demo
@@ -117,12 +125,24 @@ mod tests {
     }
 
     #[test]
+    fn minimized_starts_in_the_tray_but_not_in_the_terminal() {
+        assert!(parse_args(&["--minimized"]).unwrap().minimized);
+        // Next to a replay too, which is how the pop-up is tested.
+        assert!(
+            parse_args(&["--replay", "a", "--minimized"])
+                .unwrap()
+                .minimized
+        );
+        assert!(error(&["--minimized", "--terminal"]).contains("--minimized"));
+    }
+
+    #[test]
     fn no_arguments_follow_the_live_client() {
         let args = parse_args(&[]).unwrap();
         assert_eq!(args, Args::default());
         assert_eq!(args.replay, None);
         assert_eq!(args.speed, 1.0);
-        assert!(!args.demo && !args.help);
+        assert!(!args.demo && !args.help && !args.minimized);
     }
 
     #[test]

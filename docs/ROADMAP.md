@@ -108,10 +108,12 @@ Replace the terminal with a real window.
       champ select
 - [x] A "Reload key" button when the key is missing or rejected: it re-reads
       `.env` and restarts the lookups, without restarting Oxward
-- [ ] System tray: the close button hides to the tray, left click shows the
+- [x] System tray: the close button hides to the tray, left click shows the
       window, right click offers Show / Quit. The window pops up (without
       taking focus) when champ select starts; a setting turns that off.
-      Start minimized.
+      Start minimized (setting or `--minimized`; eframe shows the window
+      after its first frame whatever it was built with, so it flashes for
+      well under 0.1 s). One live window at a time: a second launch exits.
 - [x] Remember window position and size (eframe's own, in
       `%APPDATA%\Oxward\window.ron`; a monitor that's gone is handled)
 - [x] Settings persisted to `%APPDATA%\Oxward\settings.toml`
@@ -129,7 +131,8 @@ Manager's Memory column, Intel Iris Xe + RTX 2050 laptop):
 | egui + CPU renderer (`egui_software_backend` 0.0.3) | 6 MB | Grows with window size (23 MB at 1800×1000); young crate, see the backlog |
 | eframe + `wgpu` | 260–290 MB | Picks the NVIDIA GPU; still 105 MB when forced onto Intel |
 
-Hidden in the tray, the OpenGL window still uses about 23 MB. Closing it
+Hidden in the tray, the OpenGL window still uses about 23 MB (24.7 MB in the
+finished app, the same as visible). Closing it
 entirely drops Oxward to 5.5 MB, but the tray icon then stops responding,
 because nothing handles its messages while no window exists. eframe's bundled
 fonts cost less than loading Segoe UI from disk (25.6 vs 28.4 MB): they stay

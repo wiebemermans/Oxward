@@ -17,6 +17,9 @@ use crate::style;
 /// with. Left out when no ally has a position.
 const POSITION_WIDTH: f32 = 34.0;
 
+/// Hover note on the settings that need the tray icon.
+const NO_TRAY: &str = "Needs the tray icon, which could not be added this time.";
+
 pub fn main(ui: &mut Ui, snapshot: &Snapshot, now: Instant) {
     if snapshot.demo {
         ui.label(
@@ -346,8 +349,9 @@ fn riot_status(status: &RiotStatus, demo: bool) -> (String, &'static str) {
 }
 
 /// The settings screen. Changes are made in `settings` as they are clicked;
-/// true when "Done" was pressed.
-pub fn settings(ui: &mut Ui, settings: &mut Settings) -> bool {
+/// true when "Done" was pressed. The settings that need the tray icon are
+/// off limits when there is none.
+pub fn settings(ui: &mut Ui, settings: &mut Settings, tray: bool) -> bool {
     ui.heading("Settings");
     ui.add_space(8.0);
     ui.checkbox(&mut settings.always_on_top, "Always on top");
@@ -359,11 +363,19 @@ pub fn settings(ui: &mut Ui, settings: &mut Settings) -> bool {
         ui.radio_value(&mut settings.theme, Theme::System, "System");
     });
     ui.add_space(4.0);
-    ui.checkbox(&mut settings.start_minimized, "Start minimized to the tray");
-    ui.checkbox(
-        &mut settings.show_on_champ_select,
-        "Show the window when champ select starts",
-    );
+    ui.add_enabled(
+        tray,
+        egui::Checkbox::new(&mut settings.start_minimized, "Start minimized to the tray"),
+    )
+    .on_disabled_hover_text(NO_TRAY);
+    ui.add_enabled(
+        tray,
+        egui::Checkbox::new(
+            &mut settings.show_on_champ_select,
+            "Show the window when champ select starts",
+        ),
+    )
+    .on_disabled_hover_text(NO_TRAY);
     ui.add_space(12.0);
     ui.button("Done").clicked()
 }

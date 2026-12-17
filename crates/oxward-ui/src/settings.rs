@@ -11,11 +11,10 @@ use serde::{Deserialize, Serialize};
 pub struct Settings {
     pub always_on_top: bool,
     pub theme: Theme,
-    /// Start in the tray instead of showing the window. Only saved for now;
-    /// the tray comes with the next step.
+    /// Start in the tray instead of showing the window.
     pub start_minimized: bool,
-    /// Bring the window up when champ select starts. Only saved for now, like
-    /// `start_minimized`.
+    /// Bring the window up when champ select starts, if it is in the tray or
+    /// minimized.
     pub show_on_champ_select: bool,
 }
 

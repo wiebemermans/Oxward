@@ -21,6 +21,7 @@ mod phase_log;
 mod replay;
 mod riot;
 mod settings_file;
+mod single_instance;
 mod state;
 mod terminal;
 
@@ -40,10 +41,12 @@ use args::Args;
 use config::Config;
 use phase_log::PhaseLog;
 use replay::{Replay, ReplayOptions};
+use single_instance::Instance;
 use terminal::Terminal;
 
 const LOG_FILE: &str = "oxward.log";
 const OLD_LOG_FILE: &str = "oxward.old.log";
+const LOCK_FILE: &str = "oxward.lock";
 /// eframe's file for the window's position and size, next to the settings.
 const WINDOW_STATE_FILE: &str = "window.ron";
 
@@ -59,14 +62,40 @@ fn main() -> ExitCode {
         println!("{}", args::USAGE);
         return ExitCode::SUCCESS;
     }
+    // Before the log is opened, which starts it over: a second Oxward must
+    // leave the first one's log alone. Only the live window takes the lock,
+    // so a replay or the terminal view can run next to it, which development
+    // needs.
+    let mut lock_error = None;
+    let _only_instance = if args.terminal || args.replay.is_some() {
+        None
+    } else {
+        match paths::data_dir().map(|dir| single_instance::take(&dir.join(LOCK_FILE))) {
+            Some(Ok(Instance::Only(lock))) => Some(lock),
+            Some(Ok(Instance::Another)) => {
+                eprintln!("Oxward is already running. Look for its icon in the tray.");
+                return ExitCode::SUCCESS;
+            }
+            // Two windows are better than none: carry on, and say so once
+            // there is a log.
+            Some(Err(e)) => {
+                lock_error = Some(e);
+                None
+            }
+            None => None,
+        }
+    };
     init_logging();
     info!("Oxward {} started.", env!("CARGO_PKG_VERSION"));
+    if let Some(e) = lock_error {
+        warn!("Could not check for another Oxward: {e}");
+    }
 
     let result = source(&args).and_then(|source| {
         if args.terminal {
             run_terminal(source)
         } else {
-            run_window(source)
+            run_window(source, args.minimized)
         }
     });
     match result {
@@ -147,9 +176,10 @@ fn run_terminal(source: Source) -> Result<()> {
 
 /// The window owns the main thread; the client and Riot tasks run on a
 /// thread of their own and publish snapshots to it, while the window sends
-/// back commands. Closing the window ends the process, and that thread with
-/// it.
-fn run_window(source: Source) -> Result<()> {
+/// back commands. The window ends the process (and that thread with it) when
+/// it is closed for good: "Quit" in the tray, or the close button when there
+/// is no tray.
+fn run_window(source: Source, start_minimized: bool) -> Result<()> {
     let feed_to_window = Feed::default();
     let publisher = feed_to_window.clone();
     let (command_sender, commands) = mpsc::unbounded_channel();
@@ -175,6 +205,7 @@ fn run_window(source: Source) -> Result<()> {
             .as_deref()
             .map(settings_file::load)
             .unwrap_or_default(),
+        start_minimized,
         window_state: config_dir.map(|dir| dir.join(WINDOW_STATE_FILE)),
         // Fails only when the backend is gone, and then the window is too.
         on_command: Box::new(move |command| {
