@@ -41,6 +41,41 @@ async fn get_sends_basic_auth_and_parses_json() {
 }
 
 #[tokio::test]
+async fn get_bytes_returns_the_body_untouched() {
+    // Not JSON, and not UTF-8: the first bytes of a PNG file.
+    let image = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00];
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/lol-game-data/assets/v1/champion-icons/266.png"))
+        .and(header("authorization", BASIC_AUTH))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(image))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/lol-game-data/assets/v1/champion-icons/0.png"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    let client = client_for(&server);
+
+    let bytes = client
+        .get_bytes("/lol-game-data/assets/v1/champion-icons/266.png")
+        .await
+        .unwrap();
+    assert_eq!(bytes, image);
+
+    // The same status handling as the JSON calls.
+    match client
+        .get_bytes("/lol-game-data/assets/v1/champion-icons/0.png")
+        .await
+    {
+        Err(Error::Status { status, .. }) => assert_eq!(status.as_u16(), 404),
+        other => panic!("expected Error::Status, got {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn post_sends_json_body_and_parses_reply() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

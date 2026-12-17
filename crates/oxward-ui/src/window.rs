@@ -18,6 +18,7 @@ use tracing::warn;
 
 use crate::model::{Command, Snapshot};
 use crate::settings::Settings;
+use crate::textures::{Pictures, Textures};
 use crate::tray::Tray;
 use crate::{icon, screens, style};
 
@@ -108,6 +109,7 @@ pub fn run(feed: Feed, launch: Launch) -> eframe::Result {
                 on_settings_changed,
                 tray,
                 requests,
+                textures: Textures::default(),
                 first_pass: true,
                 start_hidden,
                 hidden: false,
@@ -162,6 +164,8 @@ struct App {
     /// Alive for as long as the icon should be; `None` if it could not be made.
     tray: Option<Tray>,
     requests: Arc<Requests>,
+    /// Champion icons uploaded so far.
+    textures: Textures,
     /// Until the first pass, when `start_hidden` is acted on.
     first_pass: bool,
     start_hidden: bool,
@@ -272,14 +276,19 @@ impl eframe::App for App {
             .inner;
 
         let before = self.settings.clone();
+        let mut pictures = Pictures::new(&mut self.textures, &snapshot.icons);
         egui::CentralPanel::default().show(ui, |ui| match self.page {
-            Page::Main => screens::main(ui, &snapshot, now),
+            Page::Main => screens::main(ui, &snapshot, &mut pictures, now),
             Page::Settings => {
                 if screens::settings(ui, &mut self.settings, self.tray.is_some()) {
                     self.page = Page::Main;
                 }
             }
         });
+
+        // Textures that nothing drew this frame (a champ select that ended,
+        // or the settings page) are freed.
+        self.textures.end_frame();
 
         if clicks.reload_key {
             (self.on_command)(Command::ReloadKey);

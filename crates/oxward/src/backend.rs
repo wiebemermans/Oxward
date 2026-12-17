@@ -18,6 +18,7 @@ use tracing::{debug, info, warn};
 
 use crate::champion_cache;
 use crate::config::Config;
+use crate::icons::Icons;
 use crate::riot::{Riot, Update};
 use crate::state::{GAMEFLOW_PHASE_PATH, State};
 
@@ -43,6 +44,7 @@ pub async fn run(
     let mut events = connection::watch(options);
     let mut state = State::new(Champions::default());
     let mut riot = Riot::from_config(config);
+    let mut icons = Icons::start();
     // Which client the champion names were loaded from. Names only change
     // with a patch, so a reconnect to the same client keeps them.
     let mut loaded_for: Option<Credentials> = None;
@@ -82,12 +84,14 @@ pub async fn run(
                     riot.connected(client).await;
                 }
                 riot.want(state.wanted());
+                icons.want(lcu.as_ref(), state.wanted_icons());
             }
             update = riot.next_update() => match update {
                 Update::Player(id, info) => state.player_info(id, *info),
                 Update::Unavailable(id) => state.player_unavailable(id),
                 Update::KeyRejected => {}
             },
+            (id, icon) = icons.next() => state.icon(id, icon),
             command = next_command(&mut commands) => match command {
                 Command::ReloadKey => {
                     riot.reload(&Config::load(), lcu.as_ref()).await;

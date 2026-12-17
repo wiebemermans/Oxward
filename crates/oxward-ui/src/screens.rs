@@ -3,24 +3,34 @@
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align, Layout, RichText, Ui};
+use eframe::egui::{self, Align, Color32, Layout, RichText, StrokeKind, Ui};
 
 use crate::format;
 use crate::model::{
-    Ally, ChampSelect, Client, Enemy, Lookup, Phase, PlayerStats, Position, Rank, RiotStatus,
-    Snapshot, Source,
+    Ally, ChampSelect, Champion, Client, Enemy, Lookup, Phase, PlayerStats, Position, Rank,
+    RiotStatus, Snapshot, Source,
 };
 use crate::settings::{Settings, Theme};
 use crate::style;
+use crate::textures::Pictures;
 
 /// Width of the position column, which the lines under an ally line up
 /// with. Left out when no ally has a position.
 const POSITION_WIDTH: f32 = 34.0;
 
+/// Side of an ally's champion icon, in points. The icon sits in a column of
+/// its own beside the ally's lines, so those line up whether or not it is
+/// there, and it makes no ally taller: it is shorter than the first two
+/// lines.
+const ALLY_ICON: f32 = 24.0;
+
+/// Side of the icons in the bans and enemies lines.
+const LINE_ICON: f32 = 18.0;
+
 /// Hover note on the settings that need the tray icon.
 const NO_TRAY: &str = "Needs the tray icon, which could not be added this time.";
 
-pub fn main(ui: &mut Ui, snapshot: &Snapshot, now: Instant) {
+pub fn main(ui: &mut Ui, snapshot: &Snapshot, pictures: &mut Pictures, now: Instant) {
     if snapshot.demo {
         ui.label(
             RichText::new("Demo data: made-up ranks on a recording")
@@ -30,7 +40,7 @@ pub fn main(ui: &mut Ui, snapshot: &Snapshot, now: Instant) {
         ui.add_space(4.0);
     }
     match (&snapshot.client, &snapshot.champ_select) {
-        (_, Some(select)) => champ_select(ui, select, now),
+        (_, Some(select)) => champ_select(ui, select, pictures, now),
         (Client::Waiting, None) => message(
             ui,
             "Waiting for League of Legends",
@@ -87,7 +97,7 @@ fn message(ui: &mut Ui, title: &str, detail: &str) {
     });
 }
 
-fn champ_select(ui: &mut Ui, select: &ChampSelect, now: Instant) {
+fn champ_select(ui: &mut Ui, select: &ChampSelect, pictures: &mut Pictures, now: Instant) {
     ui.horizontal(|ui| {
         let title = select
             .queue
@@ -101,12 +111,7 @@ fn champ_select(ui: &mut Ui, select: &ChampSelect, now: Instant) {
         });
     });
     if !select.my_bans.is_empty() || !select.their_bans.is_empty() {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Bans").weak());
-            ui.label(names(select.my_bans.iter().map(|c| c.name.as_str())));
-            ui.label(RichText::new("|").weak());
-            ui.label(names(select.their_bans.iter().map(|c| c.name.as_str())));
-        });
+        bans(ui, select, pictures);
     }
     ui.separator();
 
@@ -118,16 +123,94 @@ fn champ_select(ui: &mut Ui, select: &ChampSelect, now: Instant) {
             } else {
                 POSITION_WIDTH
             };
+            // Like the position column: only there when some ally has an icon.
+            let icon_column = select
+                .allies
+                .iter()
+                .any(|a| a.champion.as_ref().is_some_and(|c| pictures.has(c.id)));
             for ally in &select.allies {
-                ally_block(ui, ally, width);
+                ally_block(ui, ally, width, icon_column, pictures);
                 ui.add_space(8.0);
             }
             ui.separator();
-            enemies(ui, &select.enemies);
+            enemies(ui, &select.enemies, pictures);
         });
 }
 
-fn ally_block(ui: &mut Ui, ally: &Ally, position_width: f32) {
+/// `Bans`, then each team's bans as icons, or as names while any icon is
+/// missing.
+fn bans(ui: &mut Ui, select: &ChampSelect, pictures: &mut Pictures) {
+    let all: Vec<_> = select
+        .my_bans
+        .iter()
+        .chain(&select.their_bans)
+        .map(Some)
+        .collect();
+    let as_icons = show_as_icons(pictures, &all);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Bans").weak());
+        if as_icons {
+            icon_row(ui, pictures, &select.my_bans);
+            ui.label(RichText::new("|").weak());
+            icon_row(ui, pictures, &select.their_bans);
+        } else {
+            ui.label(names(select.my_bans.iter().map(|c| c.name.as_str())));
+            ui.label(RichText::new("|").weak());
+            ui.label(names(select.their_bans.iter().map(|c| c.name.as_str())));
+        }
+    });
+}
+
+/// Icons for these champions, or `-` for none.
+fn icon_row(ui: &mut Ui, pictures: &mut Pictures, champions: &[Champion]) {
+    if champions.is_empty() {
+        ui.label(RichText::new("-").weak());
+    }
+    for champion in champions {
+        champion_icon(ui, pictures, champion, LINE_ICON, Color32::WHITE);
+    }
+}
+
+/// Whether a line of champions is drawn as icons: only when it has a
+/// champion, and every champion has an icon. One without keeps the whole line
+/// as names, so a line never mixes the two. `None` is a slot with no
+/// champion yet.
+fn show_as_icons(pictures: &Pictures, slots: &[Option<&Champion>]) -> bool {
+    slots.iter().any(Option::is_some) && slots.iter().flatten().all(|c| pictures.has(c.id))
+}
+
+/// A champion's icon, `size` points square, with the name as hover text.
+/// False, and nothing drawn, when there is no icon.
+fn champion_icon(
+    ui: &mut Ui,
+    pictures: &mut Pictures,
+    champion: &Champion,
+    size: f32,
+    tint: Color32,
+) -> bool {
+    let Some(image) = pictures.image(ui.ctx(), champion.id, size) else {
+        return false;
+    };
+    ui.add(image.corner_radius(3.0).tint(tint))
+        .on_hover_text(&champion.name);
+    true
+}
+
+/// An empty frame the size of an icon, for a champion not picked yet.
+fn empty_slot(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(LINE_ICON, LINE_ICON), egui::Sense::hover());
+    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+    ui.painter()
+        .rect_stroke(rect.shrink(0.5), 3.0, stroke, StrokeKind::Inside);
+}
+
+fn ally_block(
+    ui: &mut Ui,
+    ally: &Ally,
+    position_width: f32,
+    icon_column: bool,
+    pictures: &mut Pictures,
+) {
     ui.horizontal_top(|ui| {
         if position_width > 0.0 {
             ui.allocate_ui_with_layout(
@@ -138,6 +221,9 @@ fn ally_block(ui: &mut Ui, ally: &Ally, position_width: f32) {
                     ui.label(RichText::new(position(&ally.position)).weak().small());
                 },
             );
+        }
+        if icon_column {
+            ally_icon(ui, ally, pictures);
         }
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
@@ -168,6 +254,23 @@ fn ally_block(ui: &mut Ui, ally: &Ally, position_width: f32) {
             lookup(ui, ally);
         });
     });
+}
+
+/// The ally's champion icon, dimmed while it is only hovered. An empty space
+/// of the same size when there is no icon, to keep the lines aligned.
+fn ally_icon(ui: &mut Ui, ally: &Ally, pictures: &mut Pictures) {
+    let tint = if ally.locked {
+        Color32::WHITE
+    } else {
+        Color32::WHITE.gamma_multiply(0.5)
+    };
+    let drawn = ally
+        .champion
+        .as_ref()
+        .is_some_and(|champion| champion_icon(ui, pictures, champion, ALLY_ICON, tint));
+    if !drawn {
+        ui.allocate_space(egui::vec2(ALLY_ICON, ALLY_ICON));
+    }
 }
 
 fn lookup(ui: &mut Ui, ally: &Ally) {
@@ -246,14 +349,25 @@ fn form_and_games(ui: &mut Ui, ally: &Ally, stats: &PlayerStats) -> bool {
     true
 }
 
-fn enemies(ui: &mut Ui, enemies: &[Enemy]) {
+fn enemies(ui: &mut Ui, enemies: &[Enemy], pictures: &mut Pictures) {
+    let slots: Vec<_> = enemies.iter().map(|e| e.champion.as_ref()).collect();
+    let as_icons = show_as_icons(pictures, &slots);
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Enemies").weak());
-        ui.label(names(
-            enemies
-                .iter()
-                .map(|e| e.champion.as_ref().map_or("-", |c| c.name.as_str())),
-        ));
+        if as_icons {
+            for slot in &slots {
+                match slot {
+                    Some(champion) => {
+                        champion_icon(ui, pictures, champion, LINE_ICON, Color32::WHITE);
+                    }
+                    None => empty_slot(ui),
+                }
+            }
+        } else {
+            ui.label(names(
+                slots.iter().map(|c| c.map_or("-", |c| c.name.as_str())),
+            ));
+        }
     });
 }
 
@@ -413,9 +527,101 @@ fn dot(ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
-    use crate::model::{ChampSelect, Timer};
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use crate::model::{ChampSelect, Icon, Timer};
+    use crate::textures::Textures;
 
     use super::*;
+
+    fn champion(id: i64) -> Champion {
+        Champion {
+            id,
+            name: format!("Champion {id}"),
+        }
+    }
+
+    fn icon() -> Icon {
+        Icon {
+            size: 2,
+            rgba: Arc::from(vec![255; 16]),
+        }
+    }
+
+    #[test]
+    fn a_line_is_drawn_as_icons_only_when_every_champion_has_one() {
+        let icons = HashMap::from([(1, icon()), (2, icon())]);
+        let mut textures = Textures::default();
+        let pictures = Pictures::new(&mut textures, &icons);
+        let (a, b, without) = (champion(1), champion(2), champion(3));
+
+        assert!(show_as_icons(&pictures, &[Some(&a), Some(&b)]));
+        // A slot with no champion yet doesn't count against it.
+        assert!(show_as_icons(&pictures, &[Some(&a), None, Some(&b)]));
+        // One champion without an icon, or no champion at all: names.
+        assert!(!show_as_icons(&pictures, &[Some(&a), Some(&without)]));
+        assert!(!show_as_icons(&pictures, &[None, None]));
+        assert!(!show_as_icons(&pictures, &[]));
+    }
+
+    /// Draws champ select for real, but without a window: egui can run a
+    /// frame on its own.
+    #[test]
+    fn draws_champ_select_with_and_without_icons() {
+        let ally = |champion: Option<Champion>, locked| Ally {
+            champion,
+            locked,
+            ..Ally::default()
+        };
+        let at = Instant::now();
+        let select = ChampSelect {
+            queue: Some(420),
+            timer: Timer {
+                phase: "BAN_PICK".into(),
+                left: Duration::from_secs(20),
+                at,
+            },
+            my_bans: vec![champion(1)],
+            their_bans: vec![champion(2), champion(3)],
+            allies: vec![
+                ally(Some(champion(1)), true),
+                ally(Some(champion(2)), false),
+                ally(None, false),
+            ],
+            enemies: vec![
+                Enemy {
+                    champion: Some(champion(2)),
+                    ..Enemy::default()
+                },
+                Enemy::default(),
+            ],
+        };
+        let ctx = egui::Context::default();
+        let mut textures = Textures::default();
+        let frame = |icons: &HashMap<i64, Icon>, textures: &mut Textures| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(380.0, 640.0),
+                )),
+                ..egui::RawInput::default()
+            };
+            let mut pictures = Pictures::new(textures, icons);
+            ctx.run_ui(input, |ui| champ_select(ui, &select, &mut pictures, at))
+                .drop_without_applying_deltas();
+        };
+
+        // No icons yet: names, and nothing uploaded.
+        frame(&HashMap::new(), &mut textures);
+        assert_eq!(textures.uploaded(), 0);
+        // Icons for some champions: those are uploaded, once, however often
+        // they are drawn. Champion 3 has none, so its line stays names.
+        let icons = HashMap::from([(1, icon()), (2, icon())]);
+        frame(&icons, &mut textures);
+        frame(&icons, &mut textures);
+        assert_eq!(textures.uploaded(), 2);
+    }
 
     fn with_clock(left: Duration, at: Instant) -> Snapshot {
         Snapshot {

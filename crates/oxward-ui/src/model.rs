@@ -1,6 +1,9 @@
 //! Plain data for the screens. The app shell builds it from the client's
 //! and the Riot API's data; the views only draw it.
 
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Everything there is to show at one moment.
@@ -15,6 +18,28 @@ pub struct Snapshot {
     /// True only while showing made-up player data, so a view can label it.
     /// Demo data never mixes with live data (see `--demo`).
     pub demo: bool,
+    /// Champion icons by champion id, for the ones fetched so far. One shared
+    /// map rather than a field on every [`Champion`]: the icons arrive later
+    /// than the names, and each snapshot only clones this pointer.
+    pub icons: Arc<HashMap<i64, Icon>>,
+}
+
+/// A champion's icon as ready pixels, so the window makes no calls and no
+/// decoding of its own.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Icon {
+    /// Width and height in pixels; icons are square.
+    pub size: u32,
+    /// `size * size` pixels, four bytes each (red, green, blue, alpha), alpha
+    /// not multiplied into the colour. Shared, so cloning an icon is cheap.
+    pub rgba: Arc<[u8]>,
+}
+
+impl fmt::Debug for Icon {
+    /// Without the pixels: a snapshot's `Debug` would fill the screen.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Icon({0}x{0})", self.size)
+    }
 }
 
 /// What the window asks the app shell to do. The window makes no calls

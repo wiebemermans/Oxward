@@ -16,6 +16,7 @@ mod backend;
 mod champion_cache;
 mod config;
 mod demo;
+mod icons;
 mod paths;
 mod phase_log;
 mod replay;

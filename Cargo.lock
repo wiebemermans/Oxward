@@ -2051,6 +2051,7 @@ dependencies = [
  "oxward-lcu",
  "oxward-riot",
  "oxward-ui",
+ "png",
  "serde_json",
  "tempfile",
  "tokio",
