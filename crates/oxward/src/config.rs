@@ -93,10 +93,10 @@ fn find_file() -> Option<PathBuf> {
 /// between its quotes (anything after the closing quote, such as a comment,
 /// is dropped), and an unquoted value loses a trailing ` #comment`.
 fn parse_value(raw: &str) -> String {
-    if let Some(quote) = raw.chars().next().filter(|c| matches!(c, '"' | '\'')) {
-        if let Some(end) = raw[1..].find(quote) {
-            return raw[1..=end].to_string();
-        }
+    if let Some(quote) = raw.chars().next().filter(|c| matches!(c, '"' | '\''))
+        && let Some(end) = raw[1..].find(quote)
+    {
+        return raw[1..=end].to_string();
     }
     strip_comment(raw).trim().to_string()
 }

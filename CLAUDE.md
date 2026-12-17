@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Oxward is a lightweight League of Legends companion in Rust (edition 2024, Rust 1.85+), built as an alternative to Chromium/Overwolf apps like Porofessor. Low resource use is the whole point of the project (under 3 MB in Task Manager; measure with `scripts/measure.ps1`, numbers in the README): avoid heavy dependencies, and keep the release profile settings (`lto`, `codegen-units = 1`, `strip`, `panic = "abort"`). For example, `lockfile.rs` deliberately hand-parses one YAML key so it doesn't need a YAML crate.
+Oxward is a lightweight League of Legends companion in Rust (edition 2024, Rust 1.95+), built as an alternative to Chromium/Overwolf apps like Porofessor. Low resource use is the whole point of the project (under 3 MB in Task Manager; measure with `scripts/measure.ps1`, numbers in the README): avoid heavy dependencies, and keep the release profile settings (`lto`, `codegen-units = 1`, `strip`, `panic = "abort"`). For example, `lockfile.rs` deliberately hand-parses one YAML key so it doesn't need a YAML crate.
 
 ## Commands
 

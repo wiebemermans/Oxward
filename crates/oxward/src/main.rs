@@ -119,10 +119,11 @@ async fn run(config: &Config) {
         }
         // Reading the server can fail while the client boots; try again
         // once champ select starts.
-        if riot.needs_retry() && view.in_champ_select() {
-            if let Some(client) = &lcu {
-                riot.connected(client).await;
-            }
+        if riot.needs_retry()
+            && view.in_champ_select()
+            && let Some(client) = &lcu
+        {
+            riot.connected(client).await;
         }
         riot.want(view.wanted());
     }

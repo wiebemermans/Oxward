@@ -90,10 +90,10 @@ impl View {
         // A new pass (after the team changed) sends rank and mastery before
         // recent games. Keep the games already shown until then: the queue
         // doesn't change within one champ select.
-        if info.recent.is_none() {
-            if let Some(Some(old)) = self.players.get_mut(&id) {
-                info.recent = old.recent.take();
-            }
+        if info.recent.is_none()
+            && let Some(Some(old)) = self.players.get_mut(&id)
+        {
+            info.recent = old.recent.take();
         }
         self.players.insert(id, Some(info));
         self.redraw();

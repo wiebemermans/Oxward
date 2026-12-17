@@ -26,7 +26,7 @@ Early prototype. Right now Oxward is a terminal program that:
 
 ## Running it
 
-Requires Rust 1.85 or newer.
+Requires Rust 1.95 or newer.
 
 ```powershell
 cargo run --release
