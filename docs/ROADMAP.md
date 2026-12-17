@@ -85,32 +85,54 @@ premade): every visible ally got a full line, no 429s, and Oxward used
 1.9 MB in Task Manager (3.3 MB private bytes) with League open, after a
 champ select. *Still to do: an ARAM and a dodge with a quick requeue.*
 
-**Later:**
-
-- Recent form over the last 10 games in the queue instead of 5. This costs
-  twice the match requests: about 70 per champ select, close to a development
-  key's 100 per 2 minutes.
-- A bigger sample for the per-champion K/D/A. match-v5 can't filter by
-  champion, so it costs one request per match. For example, scan further back
-  for the locked champion at low priority once everything else has loaded.
+Ideas for later moved to the [backlog](#backlog).
 
 ## Phase 3: Native window
 
 Replace the terminal with a real window.
 
-- [ ] New crate `crates/oxward-ui` on egui / eframe. Try the `glow` backend
-      first, which is lighter than `wgpu`, and measure.
-- [ ] `crates/oxward` becomes the app shell: the UI by default, the terminal
-      view kept behind a flag (handy for debugging)
+- [ ] New crate `crates/oxward-ui` on eframe 0.38 with the `glow` (OpenGL)
+      backend. The minimum Rust version goes up to 1.95.
+- [ ] `crates/oxward` becomes the app shell: the window by default. Debug
+      builds also get a console with the logs, and `--terminal` for the old
+      view. Release builds open no console and log to
+      `%LOCALAPPDATA%\Oxward\oxward.log`.
 - [ ] Clean split between state and rendering: the LCU and Riot tasks
-      produce state, the UI only draws it. No network calls from UI code.
-- [ ] Screens: waiting for client, lobby/queue, champ select (from phases 0
-      and 2)
-- [ ] System tray icon, start minimized, remember window position
-- [ ] Settings persisted to `%APPDATA%\Oxward` (TOML)
+      produce a snapshot, and the window and the terminal only draw it. No
+      network calls from UI code. Hidden players are left out of the
+      snapshot in one place.
+- [ ] Screens: waiting for client, lobby/queue, champ select (one narrow
+      column of about 380 px, to fit beside the client), in game / post game
+      placeholder, settings
+- [ ] A "Reload key" button when the key is missing or rejected: it re-reads
+      `.env` and restarts the lookups, without restarting Oxward
+- [ ] System tray: the close button hides to the tray, left click shows the
+      window, right click offers Show / Quit. The window pops up (without
+      taking focus) when champ select starts; a setting turns that off.
+      Start minimized, remember window position.
+- [ ] Settings persisted to `%APPDATA%\Oxward\settings.toml`
+- [ ] Test aids: `--replay <recording>` plays a recorded session through the
+      window without League running; `--demo` adds fake player data to a
+      replay (never to a live client), marked as demo data on screen
+- [ ] Champion icons served by the client (last step)
 
-**Budget:** under 40 MB. A GPU-drawn window costs more than a terminal. This
-is the phase most likely to blow the budget, so measure early.
+**Measured first** (spike on 2026-12-17, an idle 420×640 egui window, Task
+Manager's Memory column, Intel Iris Xe + RTX 2050 laptop):
+
+| Renderer | Memory | Notes |
+| --- | --- | --- |
+| eframe + OpenGL (`glow`) | 25.6 MB | Runs on the Intel GPU; +0.8 MB with a tray icon |
+| egui + CPU renderer (`egui_software_backend` 0.0.3) | 6 MB | Grows with window size (23 MB at 1800×1000); young crate, see the backlog |
+| eframe + `wgpu` | 260–290 MB | Picks the NVIDIA GPU; still 105 MB when forced onto Intel |
+
+Hidden in the tray, the OpenGL window still uses about 23 MB. Closing it
+entirely drops Oxward to 5.5 MB, but the tray icon then stops responding,
+because nothing handles its messages while no window exists. eframe's bundled
+fonts cost less than loading Segoe UI from disk (25.6 vs 28.4 MB): they stay
+in the exe's file-backed pages.
+
+**Budget:** under 40 MB. The window takes about 26 MB of that before any app
+logic, so measure again after the window and after the icons.
 
 ## Phase 4: Live game panel
 
@@ -159,3 +181,47 @@ one small module that allows it explicitly.
 
 **Done when:** a stranger can install Oxward, use it for a week, and its RAM
 stays inside the phase 3 budget.
+
+---
+
+## Backlog
+
+Ideas that might be built later. They belong to no phase yet; when one is
+picked up, it moves into a phase (and its RAM budget) first.
+
+### Player info (from phase 2)
+
+- Recent form over the last 10 games in the queue instead of 5. This costs
+  twice the match requests: about 70 per champ select, close to a development
+  key's 100 per 2 minutes.
+- A bigger sample for the per-champion K/D/A. match-v5 can't filter by
+  champion, so it costs one request per match. For example, scan further back
+  for the locked champion at low priority once everything else has loaded.
+
+### Window (from phase 3)
+
+Phase 3 ships a narrow single column (about 380 px) that fits beside the
+League client. Other layouts, possibly as a setting:
+
+- Two team columns: allies left, enemies right, like the client (about
+  720 px). The enemy side stays mostly empty, since enemies are hidden
+  players and only show a champion.
+- A wide table: one row per ally with columns for position, champion,
+  player, rank, mastery, form and K/D/A (about 800 px). Compact and easy to
+  compare, but long Riot IDs get cut off.
+
+Other window ideas:
+
+- A CPU renderer instead of OpenGL: 6 MB instead of 25.6 MB in the phase 3
+  spike. `egui_software_backend` 0.0.3 was too young (it pins an older egui
+  and busy-loops on delayed repaints). The screens are plain egui, so only
+  the window setup would change.
+- Free the GPU memory (about 18 MB) while Oxward sits in the tray, by
+  closing the window and opening a new one on Show. Needs something to
+  handle the tray icon's messages while no window exists.
+- Fonts for Korean, Chinese and Japanese Riot IDs. egui's bundled fonts don't
+  cover them, and the Windows fonts that do are 4–20 MB each, so load one
+  only when a name needs it.
+- A second launch brings the running Oxward to the front (in phase 3 it
+  just exits).
+- Screen reader support (egui's AccessKit), left out in phase 3 for size.
