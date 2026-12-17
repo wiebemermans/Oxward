@@ -39,6 +39,12 @@
 .PARAMETER NoBuild
     Skip "cargo build --release" and measure the existing target/release/oxward.exe.
 
+.PARAMETER Arguments
+    One string of arguments for oxward.exe, for example to measure the window on a
+    replayed champ select instead of the waiting screen. Relative paths are resolved
+    from the repo root. With an absolute path, write -Arguments:"..." (with the
+    colon): otherwise pwsh -File reads "--replay C:..." as a parameter name.
+
 .EXAMPLE
     pwsh -NoProfile -File scripts/measure.ps1
 
@@ -48,6 +54,11 @@
     pwsh -NoProfile -File scripts/measure.ps1 -Seconds 300 -Interval 2 -NoBuild
 
     League open in the lobby: samples for 5 minutes every 2 seconds, using the binary already built.
+
+.EXAMPLE
+    pwsh -NoProfile -File scripts/measure.ps1 -NoBuild -Arguments "--replay crates/oxward-lcu/tests/fixtures/aram_mayhem.jsonl --demo"
+
+    The window on a replayed ARAM champ select with demo player data; League can stay closed.
 
 .EXAMPLE
     pwsh -NoProfile -File scripts/measure.ps1 -Seconds 8
@@ -62,7 +73,9 @@ param(
     [ValidateRange(0.1, 3600)]
     [double]$Interval = 1,
 
-    [switch]$NoBuild
+    [switch]$NoBuild,
+
+    [string]$Arguments = ''
 )
 
 Set-StrictMode -Version Latest
@@ -124,8 +137,19 @@ try {
     Write-Host "  stdout log: $outLog"
     Write-Host "  stderr log: $errLog"
 
-    $proc = Start-Process -FilePath $exePath -PassThru -NoNewWindow -WorkingDirectory $repoRoot `
-        -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+    $startArgs = @{
+        FilePath               = $exePath
+        PassThru               = $true
+        NoNewWindow            = $true
+        WorkingDirectory       = $repoRoot
+        RedirectStandardOutput = $outLog
+        RedirectStandardError  = $errLog
+    }
+    if ($Arguments) {
+        Write-Host "  arguments: $Arguments"
+        $startArgs.ArgumentList = $Arguments
+    }
+    $proc = Start-Process @startArgs
 
     Start-Sleep -Seconds $startupSeconds
 
@@ -196,6 +220,7 @@ try {
     $rows = @(
         [pscustomobject]@{ Metric = 'Date';                    Value = (Get-Date -Format 'yyyy-MM-dd') }
         [pscustomobject]@{ Metric = 'Oxward version';          Value = (Get-OxwardVersion) }
+        [pscustomobject]@{ Metric = 'Arguments';               Value = $(if ($Arguments) { $Arguments } else { '(none)' }) }
         [pscustomobject]@{ Metric = 'Window (s)';              Value = ('{0:N1}' -f $wall) }
         [pscustomobject]@{ Metric = 'Samples';                 Value = $n }
         [pscustomobject]@{ Metric = 'Logical processors';      Value = $cores }
