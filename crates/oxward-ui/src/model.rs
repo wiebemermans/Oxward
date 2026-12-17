@@ -17,6 +17,15 @@ pub struct Snapshot {
     pub demo: bool,
 }
 
+/// What the window asks the app shell to do. The window makes no calls
+/// itself; the shell decides what a command means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    /// Read the Riot API key (and server) from `.env` again, after the user
+    /// put a new one there.
+    ReloadKey,
+}
+
 /// Where a snapshot's data comes from.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Source {

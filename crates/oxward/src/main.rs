@@ -17,27 +17,35 @@ mod champion_cache;
 mod config;
 mod demo;
 mod paths;
+mod phase_log;
 mod replay;
 mod riot;
+mod settings_file;
 mod state;
 mod terminal;
 
 use std::fs::File;
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow};
-use oxward_ui::model::Snapshot;
-use oxward_ui::window::{self, Feed};
-use tracing::{error, info};
+use oxward_ui::model::{Command, Snapshot};
+use oxward_ui::settings::Settings;
+use oxward_ui::window::{self, Feed, Launch};
+use tokio::sync::mpsc::{self, UnboundedReceiver};
+use tracing::{error, info, warn};
 
 use args::Args;
 use config::Config;
+use phase_log::PhaseLog;
 use replay::{Replay, ReplayOptions};
 use terminal::Terminal;
 
 const LOG_FILE: &str = "oxward.log";
 const OLD_LOG_FILE: &str = "oxward.old.log";
+/// eframe's file for the window's position and size, next to the settings.
+const WINDOW_STATE_FILE: &str = "window.ron";
 
 fn main() -> ExitCode {
     let args = match read_args() {
@@ -102,11 +110,16 @@ fn source(args: &Args) -> Result<Source> {
 }
 
 /// Follows the client (or plays the recording), handing `publish` a
-/// snapshot after every change. Only returns when the client watcher stops.
-async fn feed(source: Source, publish: impl FnMut(Snapshot)) {
+/// snapshot after every change and acting on the window's `commands`. Only
+/// returns when the client watcher stops.
+async fn feed(source: Source, commands: UnboundedReceiver<Command>, publish: impl FnMut(Snapshot)) {
     match source {
-        Source::Live(config) => backend::run(&config, publish).await,
-        Source::Replay(replay) => match replay.play(publish).await {},
+        Source::Live(config) => backend::run(&config, commands, publish).await,
+        Source::Replay(replay) => {
+            // A recording has no key to reload and nothing else to ask of.
+            drop(commands);
+            match replay.play(publish).await {}
+        }
     }
 }
 
@@ -121,9 +134,11 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
 fn run_terminal(source: Source) -> Result<()> {
     info!("Press Ctrl+C to quit.");
     let mut terminal = Terminal::default();
+    // The terminal has no buttons, so nothing will ever send a command.
+    let (_, commands) = mpsc::unbounded_channel();
     runtime()?.block_on(async {
         tokio::select! {
-            () = feed(source, |snapshot| terminal.show(&snapshot)) => {}
+            () = feed(source, commands, |snapshot| terminal.show(&snapshot)) => {}
             _ = tokio::signal::ctrl_c() => info!("Bye."),
         }
     });
@@ -131,19 +146,53 @@ fn run_terminal(source: Source) -> Result<()> {
 }
 
 /// The window owns the main thread; the client and Riot tasks run on a
-/// thread of their own and publish snapshots to it. Closing the window ends
-/// the process, and that thread with it.
+/// thread of their own and publish snapshots to it, while the window sends
+/// back commands. Closing the window ends the process, and that thread with
+/// it.
 fn run_window(source: Source) -> Result<()> {
     let feed_to_window = Feed::default();
     let publisher = feed_to_window.clone();
+    let (command_sender, commands) = mpsc::unbounded_channel();
     let runtime = runtime()?;
     std::thread::Builder::new()
         .name("oxward-backend".to_owned())
         .spawn(move || {
-            runtime.block_on(feed(source, |snapshot| publisher.publish(snapshot)));
+            // The log file is the only trace of a session in a release build.
+            let mut phases = PhaseLog::default();
+            runtime.block_on(feed(source, commands, |snapshot| {
+                phases.log(&snapshot);
+                publisher.publish(snapshot);
+            }));
         })
         .context("could not start the background thread")?;
-    window::run(feed_to_window).map_err(|e| anyhow!("the window failed: {e}"))
+
+    let config_dir = paths::config_dir();
+    let settings_path = config_dir
+        .as_ref()
+        .map(|dir| dir.join(settings_file::FILE_NAME));
+    let launch = Launch {
+        settings: settings_path
+            .as_deref()
+            .map(settings_file::load)
+            .unwrap_or_default(),
+        window_state: config_dir.map(|dir| dir.join(WINDOW_STATE_FILE)),
+        // Fails only when the backend is gone, and then the window is too.
+        on_command: Box::new(move |command| {
+            let _ = command_sender.send(command);
+        }),
+        on_settings_changed: Box::new(move |settings| {
+            save_settings(settings_path.as_deref(), settings);
+        }),
+    };
+    window::run(feed_to_window, launch).map_err(|e| anyhow!("the window failed: {e}"))
+}
+
+/// Saves after a change. A failure only costs the change at the next start.
+fn save_settings(path: Option<&Path>, settings: &Settings) {
+    let Some(path) = path else { return };
+    if let Err(e) = settings_file::save(path, settings) {
+        warn!(path = %path.display(), "{e:#}");
+    }
 }
 
 /// Debug builds log to the console. Release builds have none, so they log

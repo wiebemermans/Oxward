@@ -1,13 +1,14 @@
 //! The terminal view: logs the phase and prints champ select, each only
 //! when it changed.
 
-use oxward_ui::model::{Client, Phase, Snapshot};
-use oxward_ui::{format, text};
-use tracing::info;
+use oxward_ui::model::Snapshot;
+use oxward_ui::text;
+
+use crate::phase_log::PhaseLog;
 
 #[derive(Default)]
 pub struct Terminal {
-    phase: Option<Phase>,
+    phases: PhaseLog,
     champ_select: String,
 }
 
@@ -20,16 +21,7 @@ impl Terminal {
 
     /// Logs a new phase, and returns the champ select text when it changed.
     fn changes(&mut self, snapshot: &Snapshot) -> Option<String> {
-        let phase = match &snapshot.client {
-            Client::Connected(phase) => phase.clone(),
-            Client::Waiting => None,
-        };
-        if phase != self.phase {
-            if let Some(phase) = &phase {
-                info!("Phase: {}", format::phase(phase));
-            }
-            self.phase = phase;
-        }
+        self.phases.log(snapshot);
 
         let Some(select) = &snapshot.champ_select else {
             self.champ_select.clear();
@@ -48,7 +40,7 @@ impl Terminal {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use oxward_ui::model::{ChampSelect, Timer};
+    use oxward_ui::model::{ChampSelect, Client, Phase, Timer};
 
     use super::*;
 

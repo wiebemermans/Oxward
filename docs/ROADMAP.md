@@ -104,14 +104,17 @@ Replace the terminal with a real window.
 - [x] Screens: waiting for client, lobby/queue, champ select (one narrow
       column of about 380 px, to fit beside the client), in game / post game
       placeholder
-- [ ] Settings screen
-- [ ] A "Reload key" button when the key is missing or rejected: it re-reads
+- [x] Settings screen: always on top, theme, start minimized, pop up at
+      champ select
+- [x] A "Reload key" button when the key is missing or rejected: it re-reads
       `.env` and restarts the lookups, without restarting Oxward
 - [ ] System tray: the close button hides to the tray, left click shows the
       window, right click offers Show / Quit. The window pops up (without
       taking focus) when champ select starts; a setting turns that off.
-      Start minimized, remember window position.
-- [ ] Settings persisted to `%APPDATA%\Oxward\settings.toml`
+      Start minimized.
+- [x] Remember window position and size (eframe's own, in
+      `%APPDATA%\Oxward\window.ron`; a monitor that's gone is handled)
+- [x] Settings persisted to `%APPDATA%\Oxward\settings.toml`
 - [x] Test aids: `--replay <recording>` plays a recorded session through the
       window without League running; `--demo` adds fake player data to a
       replay (never to a live client), marked as demo data on screen

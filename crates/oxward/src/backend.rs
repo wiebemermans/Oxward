@@ -12,7 +12,8 @@ use oxward_lcu::connection::{self, ConnectionEvent, Options};
 use oxward_lcu::events::{CHAMP_SELECT_SESSION, GAMEFLOW_PHASE};
 use oxward_lcu::lockfile::INSTALL_DIR_ENV;
 use oxward_lcu::{Credentials, Error, LcuClient};
-use oxward_ui::model::Snapshot;
+use oxward_ui::model::{Command, Snapshot};
+use tokio::sync::mpsc::UnboundedReceiver;
 use tracing::{debug, info, warn};
 
 use crate::champion_cache;
@@ -24,10 +25,15 @@ const POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// The client writes its lockfile before its API is ready to answer.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Reacts to the connection manager and the Riot lookups until the
-/// connection manager stops, handing `publish` a snapshot after each
-/// change.
-pub async fn run(config: &Config, mut publish: impl FnMut(Snapshot)) {
+/// Reacts to the connection manager, the Riot lookups and the window's
+/// `commands` until the connection manager stops, handing `publish` a
+/// snapshot after each change. Commands stop coming when their sender is
+/// dropped (the terminal has none); that doesn't end the loop.
+pub async fn run(
+    config: &Config,
+    commands: UnboundedReceiver<Command>,
+    mut publish: impl FnMut(Snapshot),
+) {
     let mut options = Options::new([GAMEFLOW_PHASE, CHAMP_SELECT_SESSION]);
     // The environment variable is already read; this adds `.env`.
     if let Some(dir) = config.get(INSTALL_DIR_ENV) {
@@ -42,6 +48,7 @@ pub async fn run(config: &Config, mut publish: impl FnMut(Snapshot)) {
     let mut loaded_for: Option<Credentials> = None;
     // The client of the current connection, to retry starting the Riot task.
     let mut lcu: Option<LcuClient> = None;
+    let mut commands = Some(commands);
 
     state.set_riot(riot.status());
     publish(state.snapshot());
@@ -81,9 +88,30 @@ pub async fn run(config: &Config, mut publish: impl FnMut(Snapshot)) {
                 Update::Unavailable(id) => state.player_unavailable(id),
                 Update::KeyRejected => {}
             },
+            command = next_command(&mut commands) => match command {
+                Command::ReloadKey => {
+                    riot.reload(&Config::load(), lcu.as_ref()).await;
+                    riot.want(state.wanted());
+                }
+            },
         }
         state.set_riot(riot.status());
         publish(state.snapshot());
+    }
+}
+
+/// The next command from the window. Waits forever once the window's
+/// sender is gone (or in the terminal, which has none), so it can sit in a
+/// `select!` without spinning on a closed channel.
+async fn next_command(commands: &mut Option<UnboundedReceiver<Command>>) -> Command {
+    loop {
+        let Some(receiver) = commands else {
+            return std::future::pending().await;
+        };
+        match receiver.recv().await {
+            Some(command) => return command,
+            None => *commands = None,
+        }
     }
 }
 
@@ -191,6 +219,65 @@ mod tests {
     use super::*;
 
     const LOCKFILE: &str = "LeagueClient:1:2:pw:https";
+
+    #[tokio::test]
+    async fn a_command_gets_a_fresh_snapshot_and_a_closed_channel_changes_nothing() {
+        use tokio::sync::mpsc::unbounded_channel;
+
+        // A League folder without a lockfile: no client, and no network.
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::parse(&format!("{INSTALL_DIR_ENV}={}", dir.path().display()));
+        let (command_sender, commands) = unbounded_channel();
+        let (snapshots, mut published) = unbounded_channel();
+        let backend = run(&config, commands, |snapshot| {
+            let _ = snapshots.send(snapshot);
+        });
+        let window = async {
+            let wait = Duration::from_secs(3);
+            let first = tokio::time::timeout(wait, published.recv()).await;
+            first.expect("a first snapshot");
+
+            command_sender.send(Command::ReloadKey).unwrap();
+            let after = tokio::time::timeout(wait, published.recv()).await;
+            after.expect("a snapshot after the command");
+
+            // The window's sender is gone. The backend carries on, quietly:
+            // it neither ends nor publishes in a loop.
+            drop(command_sender);
+            let quiet = Duration::from_millis(100);
+            assert!(tokio::time::timeout(quiet, published.recv()).await.is_err());
+        };
+        tokio::select! {
+            () = backend => panic!("the backend ended"),
+            () = window => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn waits_for_commands_and_stops_listening_when_the_sender_is_gone() {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let mut commands = Some(receiver);
+        sender.send(Command::ReloadKey).unwrap();
+        assert_eq!(next_command(&mut commands).await, Command::ReloadKey);
+
+        // Nothing sent: waits.
+        let wait = Duration::from_millis(20);
+        assert!(
+            tokio::time::timeout(wait, next_command(&mut commands))
+                .await
+                .is_err()
+        );
+
+        // The sender is gone: waits too (instead of returning at once, which
+        // would spin the loop), and lets go of the channel.
+        drop(sender);
+        assert!(
+            tokio::time::timeout(wait, next_command(&mut commands))
+                .await
+                .is_err()
+        );
+        assert!(commands.is_none());
+    }
 
     fn failing() -> std::future::Ready<oxward_lcu::Result<()>> {
         std::future::ready(Err(Error::LockfileFormat("not ready".into())))

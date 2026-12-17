@@ -3,13 +3,14 @@
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align, Color32, Layout, RichText, Ui};
+use eframe::egui::{self, Align, Layout, RichText, Ui};
 
 use crate::format;
 use crate::model::{
     Ally, ChampSelect, Client, Enemy, Lookup, Phase, PlayerStats, Position, Rank, RiotStatus,
     Snapshot, Source,
 };
+use crate::settings::{Settings, Theme};
 use crate::style;
 
 /// Width of the position column, which the lines under an ally line up
@@ -20,7 +21,7 @@ pub fn main(ui: &mut Ui, snapshot: &Snapshot, now: Instant) {
     if snapshot.demo {
         ui.label(
             RichText::new("Demo data: made-up ranks on a recording")
-                .color(style::DEMO)
+                .color(style::colors(ui).demo)
                 .small(),
         );
         ui.add_space(4.0);
@@ -158,7 +159,7 @@ fn ally_block(ui: &mut Ui, ally: &Ally, position_width: f32) {
                     None => ui.label(RichText::new("(hidden)").weak()),
                 };
                 if ally.me {
-                    ui.label(RichText::new("you").color(style::ACCENT).small());
+                    ui.label(RichText::new("you").color(style::colors(ui).accent).small());
                 }
             });
             lookup(ui, ally);
@@ -187,7 +188,7 @@ fn rank_and_mastery(ui: &mut Ui, stats: &PlayerStats) -> bool {
     ui.horizontal_wrapped(|ui| {
         match &stats.rank {
             Some(rank @ Rank::Ranked { tier, .. }) => {
-                ui.label(RichText::new(format::rank(rank)).color(style::tier(tier)));
+                ui.label(RichText::new(format::rank(rank)).color(style::tier(ui, tier)));
             }
             Some(Rank::Unranked) => {
                 ui.label(RichText::new("Unranked").weak());
@@ -215,13 +216,14 @@ fn form_and_games(ui: &mut Ui, ally: &Ally, stats: &PlayerStats) -> bool {
     if recent.is_empty() {
         return false;
     }
+    let colors = style::colors(ui);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
         for &win in recent {
             let (letter, color) = if win {
-                ("W", style::WIN)
+                ("W", colors.win)
             } else {
-                ("L", style::LOSS)
+                ("L", colors.loss)
             };
             ui.label(RichText::new(letter).color(color).strong());
         }
@@ -252,11 +254,22 @@ fn enemies(ui: &mut Ui, enemies: &[Enemy]) {
     });
 }
 
-pub fn status_bar(ui: &mut Ui, snapshot: &Snapshot) {
+/// What the user clicked in the status bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StatusClicks {
+    pub reload_key: bool,
+    pub settings: bool,
+}
+
+pub fn status_bar(ui: &mut Ui, snapshot: &Snapshot, settings_open: bool) -> StatusClicks {
+    let mut clicks = StatusClicks::default();
     ui.horizontal(|ui| {
+        // Tight, so the buttons fit beside the status in the narrowest window.
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let colors = style::colors(ui);
         let (color, text) = match &snapshot.client {
-            Client::Waiting => (style::OFFLINE, "No client"),
-            Client::Connected(_) => (style::CONNECTED, "Client"),
+            Client::Waiting => (colors.offline, "No client"),
+            Client::Connected(_) => (colors.win, "Client"),
         };
         let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
         ui.painter().circle_filled(rect.center(), 4.0, color);
@@ -267,20 +280,45 @@ pub fn status_bar(ui: &mut Ui, snapshot: &Snapshot) {
         if !hint.is_empty() {
             label.on_hover_text(hint);
         }
-        if let Source::Replay { name, finished } = &snapshot.source {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if offers_key_reload(snapshot) {
+            let button = egui::Button::new(RichText::new("Reload key").small()).small();
+            clicks.reload_key = ui
+                .add(button)
+                .on_hover_text("Read RIOT_API_KEY and OXWARD_PLATFORM from .env again")
+                .clicked();
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // Text, not a gear: the gear comes from the system emoji font, in
+            // its own colours, and fades on the light theme.
+            let button = egui::Button::new(RichText::new("Settings").small())
+                .small()
+                .selected(settings_open);
+            clicks.settings = ui.add(button).clicked();
+            if let Source::Replay { name, finished } = &snapshot.source {
                 let state = if *finished { "finished" } else { "replay" };
                 ui.add(
                     egui::Label::new(
                         RichText::new(format!("{name} ({state})"))
                             .small()
-                            .color(style::DEMO),
+                            .color(colors.demo),
                     )
                     .truncate(),
                 );
-            });
-        }
+            }
+        });
     });
+    clicks
+}
+
+/// The key (and server) can be reloaded when the lookups are off for a reason
+/// the user can fix in `.env`, on the live client. A recording plays without
+/// the Riot API, so reloading would do nothing there.
+fn offers_key_reload(snapshot: &Snapshot) -> bool {
+    matches!(
+        snapshot.riot,
+        RiotStatus::NoKey | RiotStatus::Rejected | RiotStatus::UnknownServer
+    ) && !snapshot.demo
+        && snapshot.source == Source::Live
 }
 
 fn riot_status(status: &RiotStatus, demo: bool) -> (String, &'static str) {
@@ -290,19 +328,44 @@ fn riot_status(status: &RiotStatus, demo: bool) -> (String, &'static str) {
     match status {
         RiotStatus::NoKey => (
             "Ranks off: no API key".to_owned(),
-            "Put a Riot API key in RIOT_API_KEY in .env (see .env.example).",
+            "Put a Riot API key in RIOT_API_KEY in .env (see .env.example), \
+             then press Reload key.",
         ),
         RiotStatus::Rejected => (
             "API key rejected".to_owned(),
-            "Development keys expire after 24 hours. Put a new key in .env and restart Oxward.",
+            "Development keys expire after 24 hours. Put a new key in .env, \
+             then press Reload key.",
         ),
         RiotStatus::Starting => ("Riot API starting".to_owned(), ""),
         RiotStatus::UnknownServer => (
             "Unknown server".to_owned(),
-            "Set OXWARD_PLATFORM in .env, for example euw1.",
+            "Set OXWARD_PLATFORM in .env, for example euw1, then press Reload key.",
         ),
         RiotStatus::On(server) => (format!("Riot API · {}", server.to_uppercase()), ""),
     }
+}
+
+/// The settings screen. Changes are made in `settings` as they are clicked;
+/// true when "Done" was pressed.
+pub fn settings(ui: &mut Ui, settings: &mut Settings) -> bool {
+    ui.heading("Settings");
+    ui.add_space(8.0);
+    ui.checkbox(&mut settings.always_on_top, "Always on top");
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label("Theme");
+        ui.radio_value(&mut settings.theme, Theme::Dark, "Dark");
+        ui.radio_value(&mut settings.theme, Theme::Light, "Light");
+        ui.radio_value(&mut settings.theme, Theme::System, "System");
+    });
+    ui.add_space(4.0);
+    ui.checkbox(&mut settings.start_minimized, "Start minimized to the tray");
+    ui.checkbox(
+        &mut settings.show_on_champ_select,
+        "Show the window when champ select starts",
+    );
+    ui.add_space(12.0);
+    ui.button("Done").clicked()
 }
 
 /// `TOP`, `JGL`, ... or nothing when no position is assigned.
@@ -333,7 +396,7 @@ fn weak_line(ui: &mut Ui, text: &str) {
 }
 
 fn dot(ui: &mut Ui) {
-    ui.label(RichText::new("·").color(Color32::GRAY));
+    ui.label(RichText::new("·").weak());
 }
 
 #[cfg(test)]
@@ -385,5 +448,33 @@ mod tests {
             "Demo data"
         );
         assert!(!riot_status(&RiotStatus::Rejected, false).1.is_empty());
+    }
+
+    #[test]
+    fn offers_to_reload_only_what_a_reload_can_fix() {
+        let live = |riot| Snapshot {
+            riot,
+            ..Snapshot::default()
+        };
+        assert!(offers_key_reload(&live(RiotStatus::NoKey)));
+        assert!(offers_key_reload(&live(RiotStatus::Rejected)));
+        assert!(offers_key_reload(&live(RiotStatus::UnknownServer)));
+        assert!(!offers_key_reload(&live(RiotStatus::Starting)));
+        assert!(!offers_key_reload(&live(RiotStatus::On("euw1".into()))));
+
+        // Nothing to reload when the data is made up or comes from a file.
+        let demo = Snapshot {
+            demo: true,
+            ..live(RiotStatus::NoKey)
+        };
+        assert!(!offers_key_reload(&demo));
+        let replay = Snapshot {
+            source: Source::Replay {
+                name: "a.jsonl".into(),
+                finished: false,
+            },
+            ..live(RiotStatus::NoKey)
+        };
+        assert!(!offers_key_reload(&replay));
     }
 }

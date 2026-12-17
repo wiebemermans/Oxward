@@ -12,6 +12,7 @@ oxward-riot = { version = "0.1.0", path = "../oxward-riot" }
 oxward-ui = { version = "0.1.0", path = "../oxward-ui" }
 serde_json = "1.0.157"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "time", "signal", "sync"] }
+toml = { version = "1.2.3", default-features = false, features = ["std", "serde", "parse", "display"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 
