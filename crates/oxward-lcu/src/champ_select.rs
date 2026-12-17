@@ -9,7 +9,6 @@
 //! and never tries to work out who they are: Riot's policy forbids that.
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 
 use serde::Deserialize;
 
@@ -129,99 +128,6 @@ impl Champions {
     }
 }
 
-impl Session {
-    /// A plain-text overview, used by the terminal version of Oxward.
-    pub fn render(&self, champions: &Champions) -> String {
-        self.render_with(champions, |_| None)
-    }
-
-    /// Like [`render`](Self::render), with an extra line under each ally
-    /// for which `extra` returns one (for example their rank).
-    pub fn render_with(
-        &self,
-        champions: &Champions,
-        extra: impl Fn(&Player) -> Option<String>,
-    ) -> String {
-        let mut out = String::new();
-        let seconds = self.timer.adjusted_time_left_in_phase.max(0) / 1000;
-        let _ = writeln!(out, "Champ select  [{}  {seconds}s left]", self.timer.phase);
-
-        let champ = |id: i64| match id {
-            id if id <= 0 => "-".to_owned(),
-            id => champions
-                .name(id)
-                .map_or_else(|| format!("#{id}"), str::to_owned),
-        };
-        let bans = |ids: &[i64]| {
-            let names: Vec<_> = ids
-                .iter()
-                .filter(|id| **id > 0)
-                .map(|id| champ(*id))
-                .collect();
-            if names.is_empty() {
-                "-".to_owned()
-            } else {
-                names.join(", ")
-            }
-        };
-
-        let _ = writeln!(out, "  Your team (bans: {})", bans(&self.bans.my_team_bans));
-        for p in &self.my_team {
-            let (id, locked) = p.shown_champion();
-            let you = if p.cell_id == self.local_player_cell_id {
-                " (you)"
-            } else {
-                ""
-            };
-            let state = if id <= 0 {
-                ""
-            } else if locked {
-                "  locked"
-            } else {
-                "  hovering"
-            };
-            let _ = writeln!(
-                out,
-                "    {:<8} {:<14} {}{you}{state}",
-                position(&p.assigned_position),
-                champ(id),
-                p.riot_id().unwrap_or_else(|| "(hidden)".to_owned()),
-            );
-            if let Some(line) = extra(p) {
-                // Lines up with the champion column.
-                let _ = writeln!(out, "             {line}");
-            }
-        }
-
-        let _ = writeln!(
-            out,
-            "  Enemy team (bans: {})",
-            bans(&self.bans.their_team_bans)
-        );
-        for p in &self.their_team {
-            let _ = writeln!(
-                out,
-                "    {:<8} {}",
-                position(&p.assigned_position),
-                champ(p.champion_id)
-            );
-        }
-        out
-    }
-}
-
-fn position(raw: &str) -> &str {
-    match raw {
-        "top" => "Top",
-        "jungle" => "Jungle",
-        "middle" => "Mid",
-        "bottom" => "Bot",
-        "utility" => "Support",
-        "" => "?",
-        other => other,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,32 +183,14 @@ mod tests {
     }
 
     #[test]
-    fn renders_extra_lines_under_allies() {
-        let text = sample().render_with(&Champions::default(), |p| {
-            p.lookup_allowed()
-                .then(|| format!("rank of {}", p.game_name))
-        });
-        let lines: Vec<&str> = text.lines().collect();
-        let me = lines.iter().position(|l| l.contains("Ferris#EUW")).unwrap();
-        assert_eq!(lines[me + 1], "             rank of Ferris", "{text}");
-        assert_eq!(text.matches("rank of").count(), 1, "{text}");
-    }
-
-    #[test]
-    fn renders_overview() {
+    fn champion_names_skip_invalid_ids() {
         let champs = Champions::from_pairs([
             (-1, "None".into()),
             (103, "Ahri".into()),
             (222, "Jinx".into()),
         ]);
-        let text = sample().render(&champs);
-        assert!(text.contains("BAN_PICK  23s left"), "{text}");
-        assert!(text.contains("bans: Jinx"), "{text}");
-        assert!(
-            text.contains("Ahri") && text.contains("(hidden)") && text.contains("hovering"),
-            "{text}"
-        );
-        assert!(text.contains("Ferris#EUW (you)  locked"), "{text}");
         assert_eq!(champs.len(), 2);
+        assert_eq!(champs.name(103), Some("Ahri"));
+        assert_eq!(champs.name(-1), None);
     }
 }

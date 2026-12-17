@@ -774,6 +774,7 @@ dependencies = [
  "anyhow",
  "oxward-lcu",
  "oxward-riot",
+ "oxward-ui",
  "serde_json",
  "tempfile",
  "tokio",

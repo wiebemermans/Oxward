@@ -10,6 +10,7 @@ use oxward_lcu::champ_select::Session;
 use oxward_lcu::region::RegionLocale;
 use oxward_riot::players::{PlayerInfo, PlayerLookup, RiotId};
 use oxward_riot::{ApiKey, Platform, RiotClient, Target};
+use oxward_ui::model::RiotStatus;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
@@ -71,6 +72,10 @@ pub struct Riot {
     /// Starting failed for a reason that may pass (the client didn't say
     /// which server it is on yet), so try again at the next champ select.
     retry: bool,
+    /// The client's server isn't one Oxward knows.
+    unknown_server: bool,
+    /// Riot refused the key.
+    rejected: bool,
 }
 
 impl Riot {
@@ -99,11 +104,23 @@ impl Riot {
             platform_override,
             task: None,
             retry: false,
+            unknown_server: false,
+            rejected: false,
         }
     }
 
-    pub fn enabled(&self) -> bool {
-        self.key.is_some()
+    pub fn status(&self) -> RiotStatus {
+        if self.rejected {
+            RiotStatus::Rejected
+        } else if self.key.is_none() {
+            RiotStatus::NoKey
+        } else if let Some(task) = &self.task {
+            RiotStatus::On(task.platform.to_string())
+        } else if self.unknown_server {
+            RiotStatus::UnknownServer
+        } else {
+            RiotStatus::Starting
+        }
     }
 
     /// True when [`connected`](Self::connected) should be tried again.
@@ -116,6 +133,7 @@ impl Riot {
     /// server.
     pub async fn connected(&mut self, client: &LcuClient) {
         self.retry = false;
+        self.unknown_server = false;
         let Some(key) = self.key.clone() else { return };
         let platform = match self.platform_override {
             Some(platform) => platform,
@@ -127,6 +145,7 @@ impl Riot {
                             "Unknown server {:?}; set {PLATFORM_VAR} (for example euw1).",
                             locale.region
                         );
+                        self.unknown_server = true;
                         return;
                     }
                 },
@@ -185,6 +204,7 @@ impl Riot {
                 Some(Update::KeyRejected) => {
                     self.key = None;
                     self.task = None;
+                    self.rejected = true;
                     return Update::KeyRejected;
                 }
                 Some(update) => return update,

@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use oxward_lcu::LcuEvent;
-use oxward_lcu::champ_select::{Champions, SESSION_PATH, Session};
+use oxward_lcu::champ_select::{SESSION_PATH, Session};
 use serde_json::Value;
 
 const GAMEFLOW_PHASE_PATH: &str = "/lol-gameflow/v1/gameflow-phase";
@@ -67,17 +67,14 @@ fn every_line_is_an_event_frame() {
 }
 
 #[test]
-fn champ_select_sessions_deserialize_and_render() {
-    let champions = Champions::default();
+fn champ_select_sessions_deserialize() {
     for path in recordings() {
         for (number, event) in events(&path) {
             if event.uri != SESSION_PATH || event.is_delete() {
                 continue;
             }
-            let session: Session = serde_json::from_value(event.data)
+            let _: Session = serde_json::from_value(event.data)
                 .unwrap_or_else(|e| panic!("{}:{number}: bad session: {e}", name(&path)));
-            // Rendering must cope with anything the client sent.
-            let _ = session.render(&champions);
         }
     }
 }
@@ -227,7 +224,6 @@ fn aram_mayhem_covers_a_whole_game() {
     assert_eq!(champ_select.first().unwrap().event_type, "Create");
     assert!(champ_select.last().unwrap().is_delete());
 
-    let champions = Champions::default();
     for event in champ_select.iter().filter(|e| !e.is_delete()) {
         let session: Session = serde_json::from_value(event.data.clone()).unwrap();
         assert_eq!((session.my_team.len(), session.their_team.len()), (5, 5));
@@ -244,7 +240,6 @@ fn aram_mayhem_covers_a_whole_game() {
             .find(|p| p.cell_id == session.local_player_cell_id)
             .expect("local player is on my team");
         assert!(me.riot_id().is_some_and(|id| id.starts_with("Player")));
-        assert!(session.render(&champions).contains("(you)"));
     }
 }
 
