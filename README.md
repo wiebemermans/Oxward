@@ -92,6 +92,14 @@ costs more: the graphics driver's share alone is most of the 25 MB. Each
 champion icon on screen adds 0.1–0.2 MB of driver memory, so a full champ
 select should come to about 34 MB.
 
+**Known limitation:** resizing the window by dragging its edge spikes the
+memory. On a 200 % screen the graphics driver keeps about 1 MB for every
+frame drawn at a new size, so a 20 s drag peaked at about 400 MB (the window
+resizes in 16-point steps; without them it was 640 MB). It is freed again
+about 20 s after letting go, and moving the window costs nothing. See the
+[roadmap backlog](docs/ROADMAP.md#memory-spike-while-resizing-the-window)
+for the numbers and the fix options.
+
 To measure yourself:
 
 ```powershell
