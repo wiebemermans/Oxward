@@ -300,7 +300,8 @@ window costs nothing, and nothing else in Oxward does this. CPU is about
 
 **Cause.** The graphics driver (OpenGL on the Intel Iris Xe, driver
 31.0.101.4644) keeps about 1.1–1.2 MB for every frame drawn at a new window
-size, and frees it on a timer some 20 s later, not when the GPU is done. On
+size, and frees it some 20 s later, probably on a timer rather than when
+the GPU is done (a hint from one run, see the `glFinish` stand-in below). On
 an integrated GPU the driver's memory counts as the process's private bytes.
 The cost follows the number of frames drawn at a new size, not the number of
 different sizes. In a fast drag the window grows 100–250 px per frame, far
