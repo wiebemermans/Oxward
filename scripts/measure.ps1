@@ -30,14 +30,40 @@
     Use a longer window for the lobby case so the average is meaningful (for example
     -Seconds 300).
 
+    To watch spikes over time (a hand test where the window is dragged or resized), add
+    -Csv <file>: every sample is then also appended to that file, one line each, so the
+    timestamps can be lined up with oxward.log (release builds log to
+    %LOCALAPPDATA%\Oxward\oxward.log, in UTC). Sample fast with -Interval 0.25. The WMI
+    query behind "private working set" takes about 150 ms, so add -NoPrivateWs for fast
+    sampling; its CSV column is then left empty.
+
+    Environment variables set in the calling shell reach oxward.exe (Start-Process passes
+    them on), for example RUST_LOG=oxward=info,oxward_ui=debug for the resize log.
+
 .PARAMETER Seconds
     How long to sample, in seconds. Default 60.
 
 .PARAMETER Interval
-    Seconds between samples. Default 1.
+    Seconds between samples, fractions allowed (0.1 to 3600; 0.25 samples four times a
+    second). Default 1.
 
 .PARAMETER NoBuild
     Skip "cargo build --release" and measure the existing target/release/oxward.exe.
+
+.PARAMETER Csv
+    Append every sample to this file as a CSV line, after a header row (written only when
+    the file is new or empty, so one file can collect several runs). Columns:
+    elapsed_s (since sampling began, 2 decimals), utc (ISO 8601, milliseconds),
+    working_set_mb, private_mb (PrivateMemorySize64), peak_private_mb
+    (PeakPagedMemorySize64, the peak commit the OS tracked itself, so it also catches
+    spikes between two samples), private_ws_mb (Task Manager's Memory; empty with
+    -NoPrivateWs) and cpu_s (total CPU time). Numbers use "." as the decimal separator
+    whatever the system language. A relative path is relative to the current directory.
+
+.PARAMETER NoPrivateWs
+    Skip the WMI query for the private working set (about 150 ms a sample), so that fast
+    intervals hold. The Private WS column of the CSV is left empty and the summary says
+    n/a.
 
 .PARAMETER Arguments
     One string of arguments for oxward.exe, for example to measure the window on a
@@ -64,6 +90,12 @@
     pwsh -NoProfile -File scripts/measure.ps1 -Seconds 8
 
     Quick smoke test of the script itself.
+
+.EXAMPLE
+    pwsh -NoProfile -File scripts/measure.ps1 -NoBuild -Seconds 60 -Interval 0.25 -NoPrivateWs -Csv baseline.csv -Arguments "--replay crates/oxward-lcu/tests/fixtures/aram_mayhem.jsonl --demo --speed 0.2"
+
+    A hand test: the replay window sampled four times a second into baseline.csv, while
+    you resize the window with the mouse.
 #>
 [CmdletBinding()]
 param(
@@ -75,7 +107,11 @@ param(
 
     [switch]$NoBuild,
 
-    [string]$Arguments = ''
+    [string]$Arguments = '',
+
+    [string]$Csv = '',
+
+    [switch]$NoPrivateWs
 )
 
 Set-StrictMode -Version Latest
@@ -111,10 +147,37 @@ function Get-OxwardVersion {
     return 'unknown'
 }
 
-$proc     = $null
-$exitCode = 0
+# Numbers in the CSV always use "." as the decimal separator, whatever the system language.
+function Format-Invariant([double]$Value, [string]$Format) {
+    return $Value.ToString($Format, [System.Globalization.CultureInfo]::InvariantCulture)
+}
+
+$csvHeader = 'elapsed_s,utc,working_set_mb,private_mb,peak_private_mb,private_ws_mb,cpu_s'
+
+$proc      = $null
+$csvWriter = $null
+$exitCode  = 0
 
 try {
+    # Opened first, so a bad path fails before a long build. The file is shared for reading,
+    # so it can be watched with Get-Content -Wait while the test runs.
+    if ($Csv) {
+        $csvPath = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($Csv)
+        $csvDir  = Split-Path -Parent $csvPath
+        if ($csvDir -and -not (Test-Path -LiteralPath $csvDir)) {
+            New-Item -ItemType Directory -Path $csvDir | Out-Null
+        }
+        $csvHasHeader = (Test-Path -LiteralPath $csvPath) -and ((Get-Item -LiteralPath $csvPath).Length -gt 0)
+        $csvStream = [System.IO.FileStream]::new($csvPath, [System.IO.FileMode]::Append,
+            [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
+        $csvWriter = [System.IO.StreamWriter]::new($csvStream, [System.Text.UTF8Encoding]::new($false))
+        $csvWriter.AutoFlush = $true
+        if (-not $csvHasHeader) {
+            $csvWriter.WriteLine($csvHeader)
+        }
+        Write-Host "Writing every sample to $csvPath"
+    }
+
     if (-not $NoBuild) {
         Write-Host "Building release binary: cargo build --release (in $repoRoot)"
         Push-Location $repoRoot
@@ -162,7 +225,10 @@ try {
     $clock      = [System.Diagnostics.Stopwatch]::StartNew()
     $intervalMs = [int][math]::Round($Interval * 1000)
     $exitedEarly = $false
-    $cim        = New-CimSession
+    $cim        = $null
+    if (-not $NoPrivateWs) {
+        $cim = New-CimSession
+    }
 
     while ($true) {
         $sampleStart = $clock.Elapsed.TotalMilliseconds
@@ -172,15 +238,38 @@ try {
             break
         }
 
-        $samples.Add([pscustomobject]@{
-            T    = $clock.Elapsed.TotalSeconds
-            WS   = $p.WorkingSet64
-            Priv = $p.PrivateMemorySize64
-            CPU  = $p.TotalProcessorTime.TotalSeconds
+        $sample = [pscustomobject]@{
+            T        = $clock.Elapsed.TotalSeconds
+            Utc      = [DateTime]::UtcNow
+            WS       = $p.WorkingSet64
+            Priv     = $p.PrivateMemorySize64
+            # The peak the OS tracked itself, so it catches spikes between two samples.
+            PeakPriv = $p.PeakPagedMemorySize64
+            CPU      = $p.TotalProcessorTime.TotalSeconds
+            PWS      = $null
+        }
+        if (-not $NoPrivateWs) {
             # Task Manager's "Memory" column. Read through WMI, whose class and
             # property names are not translated on non-English Windows.
-            PWS  = (Get-CimInstance -CimSession $cim Win32_PerfRawData_PerfProc_Process -Filter "IDProcess = $($proc.Id)").WorkingSetPrivate
-        })
+            $sample.PWS = (Get-CimInstance -CimSession $cim Win32_PerfRawData_PerfProc_Process -Filter "IDProcess = $($proc.Id)").WorkingSetPrivate
+        }
+        $samples.Add($sample)
+
+        if ($null -ne $csvWriter) {
+            $pwsField = ''
+            if ($null -ne $sample.PWS) {
+                $pwsField = Format-Invariant ($sample.PWS / 1MB) 'F1'
+            }
+            $csvWriter.WriteLine(@(
+                (Format-Invariant $sample.T 'F2')
+                $sample.Utc.ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [System.Globalization.CultureInfo]::InvariantCulture)
+                (Format-Invariant ($sample.WS / 1MB) 'F1')
+                (Format-Invariant ($sample.Priv / 1MB) 'F1')
+                (Format-Invariant ($sample.PeakPriv / 1MB) 'F1')
+                $pwsField
+                (Format-Invariant $sample.CPU 'F2')
+            ) -join ',')
+        }
 
         $elapsed = $clock.Elapsed.TotalSeconds
         Write-Progress -Activity 'Measuring oxward' `
@@ -190,7 +279,7 @@ try {
         if ($elapsed -ge $Seconds) {
             break
         }
-        # The WMI query takes ~150 ms; keep the interval steady anyway.
+        # The WMI query (unless -NoPrivateWs) takes ~150 ms; keep the interval steady anyway.
         $spent = $clock.Elapsed.TotalMilliseconds - $sampleStart
         Start-Sleep -Milliseconds ([math]::Max(0, [int]($intervalMs - $spent)))
     }
@@ -208,7 +297,11 @@ try {
     $peakWS    = ($samples | Measure-Object -Property WS -Maximum).Maximum
     $avgWS     = ($samples | Measure-Object -Property WS -Average).Average
     $peakPriv  = ($samples | Measure-Object -Property Priv -Maximum).Maximum
-    $peakPWS   = ($samples | Measure-Object -Property PWS -Maximum).Maximum
+    $peakOsPriv = ($samples | Measure-Object -Property PeakPriv -Maximum).Maximum
+    $peakPWSText = 'n/a (-NoPrivateWs)'
+    if (-not $NoPrivateWs) {
+        $peakPWSText = ('{0:N1}' -f ((($samples | Measure-Object -Property PWS -Maximum).Maximum) / 1MB))
+    }
     $cores     = [Environment]::ProcessorCount
     $wall      = $samples[$n - 1].T - $samples[0].T
     $cpuDelta  = $samples[$n - 1].CPU - $samples[0].CPU
@@ -224,12 +317,16 @@ try {
         [pscustomobject]@{ Metric = 'Window (s)';              Value = ('{0:N1}' -f $wall) }
         [pscustomobject]@{ Metric = 'Samples';                 Value = $n }
         [pscustomobject]@{ Metric = 'Logical processors';      Value = $cores }
-        [pscustomobject]@{ Metric = 'Peak private WS (MB)';    Value = ('{0:N1}' -f ($peakPWS / 1MB)) }
+        [pscustomobject]@{ Metric = 'Peak private WS (MB)';    Value = $peakPWSText }
         [pscustomobject]@{ Metric = 'Peak working set (MB)';   Value = ('{0:N1}' -f ($peakWS / 1MB)) }
         [pscustomobject]@{ Metric = 'Avg working set (MB)';    Value = ('{0:N1}' -f ($avgWS / 1MB)) }
         [pscustomobject]@{ Metric = 'Peak private mem (MB)';   Value = ('{0:N1}' -f ($peakPriv / 1MB)) }
+        [pscustomobject]@{ Metric = 'Peak private bytes, OS (MB)'; Value = ('{0:N1}' -f ($peakOsPriv / 1MB)) }
         [pscustomobject]@{ Metric = 'Avg CPU (%)';             Value = $cpuText }
     )
+    if ($Csv) {
+        $rows += [pscustomobject]@{ Metric = 'CSV';              Value = $csvPath }
+    }
 
     Write-Host ''
     Write-Host 'Oxward measurement (copy into README):'
@@ -242,6 +339,9 @@ catch {
 finally {
     if ((Test-Path variable:cim) -and $null -ne $cim) {
         Remove-CimSession $cim -ErrorAction SilentlyContinue
+    }
+    if ($null -ne $csvWriter) {
+        $csvWriter.Dispose()
     }
     if ($null -ne $proc) {
         Stop-Process -Id $proc.Id -ErrorAction SilentlyContinue
