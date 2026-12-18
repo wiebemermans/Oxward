@@ -9,13 +9,20 @@ repository.workspace = true
 anyhow = "1.0.105"
 oxward-lcu = { version = "0.1.0", path = "../oxward-lcu" }
 oxward-riot = { version = "0.1.0", path = "../oxward-riot" }
+oxward-ui = { version = "0.1.0", path = "../oxward-ui" }
+# Decodes the champion icons. No features to pick: it is the same crate the
+# window's text rendering already pulls in, so it adds nothing to the build.
+png = "0.18.1"
 serde_json = "1.0.157"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "time", "signal", "sync"] }
+toml = { version = "1.2.3", default-features = false, features = ["std", "serde", "parse", "display"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
+# `start_paused`, so the replay test doesn't wait in real time.
+tokio = { version = "1.54.2", features = ["test-util"] }
 wiremock = "0.6.5"
 
 [lints]

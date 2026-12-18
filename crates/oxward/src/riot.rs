@@ -10,6 +10,7 @@ use oxward_lcu::champ_select::Session;
 use oxward_lcu::region::RegionLocale;
 use oxward_riot::players::{PlayerInfo, PlayerLookup, RiotId};
 use oxward_riot::{ApiKey, Platform, RiotClient, Target};
+use oxward_ui::model::RiotStatus;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
@@ -42,11 +43,36 @@ impl Wanted {
     }
 }
 
+/// The key and the server override from the settings, saying what is wrong
+/// with them (nothing is secret in those messages).
+fn read_settings(config: &Config) -> (Option<ApiKey>, Option<Platform>) {
+    let raw_key = config.get(API_KEY_VAR);
+    let key = raw_key.as_deref().and_then(ApiKey::new);
+    match (&raw_key, &key) {
+        (None, _) => {
+            info!("No {API_KEY_VAR} set, so rank and mastery are off. See .env.example.");
+        }
+        (Some(_), None) => warn!(
+            "{API_KEY_VAR} can't be sent as a key (a stray quote or line break?), \
+             so rank and mastery are off."
+        ),
+        (Some(_), Some(_)) => {}
+    }
+    let platform_override = config.get(PLATFORM_VAR).and_then(|p| match p.parse() {
+        Ok(platform) => Some(platform),
+        Err(e) => {
+            warn!("{PLATFORM_VAR}: {e}. Using the client's server instead.");
+            None
+        }
+    });
+    (key, platform_override)
+}
+
 pub enum Update {
     Player(RiotId, Box<PlayerInfo>),
     /// This ally couldn't be looked up (not found, or the API failed).
     Unavailable(RiotId),
-    /// The key was refused; no more lookups until Oxward restarts.
+    /// The key was refused; no more lookups until the key is reloaded.
     KeyRejected,
 }
 
@@ -71,39 +97,58 @@ pub struct Riot {
     /// Starting failed for a reason that may pass (the client didn't say
     /// which server it is on yet), so try again at the next champ select.
     retry: bool,
+    /// The client's server isn't one Oxward knows.
+    unknown_server: bool,
+    /// Riot refused the key.
+    rejected: bool,
 }
 
 impl Riot {
     pub fn from_config(config: &Config) -> Self {
-        let raw_key = config.get(API_KEY_VAR);
-        let key = raw_key.as_deref().and_then(ApiKey::new);
-        match (&raw_key, &key) {
-            (None, _) => {
-                info!("No {API_KEY_VAR} set, so rank and mastery are off. See .env.example.");
-            }
-            (Some(_), None) => warn!(
-                "{API_KEY_VAR} can't be sent as a key (a stray quote or line break?), \
-                 so rank and mastery are off."
-            ),
-            (Some(_), Some(_)) => {}
-        }
-        let platform_override = config.get(PLATFORM_VAR).and_then(|p| match p.parse() {
-            Ok(platform) => Some(platform),
-            Err(e) => {
-                warn!("{PLATFORM_VAR}: {e}. Using the client's server instead.");
-                None
-            }
-        });
+        let (key, platform_override) = read_settings(config);
         Self {
             key,
             platform_override,
             task: None,
             retry: false,
+            unknown_server: false,
+            rejected: false,
         }
     }
 
-    pub fn enabled(&self) -> bool {
-        self.key.is_some()
+    /// Takes the key and server from `config` (read from `.env` again), and
+    /// starts over: the lookup task is dropped along with its caches, a
+    /// rejection is forgotten, and when `client` is the connected client the
+    /// lookups start again for its server. Without a client, they start at
+    /// the next connect.
+    pub async fn reload(&mut self, config: &Config, client: Option<&LcuClient>) {
+        let (key, platform_override) = read_settings(config);
+        if key.is_some() {
+            info!("Reloaded the Riot API key.");
+        }
+        self.key = key;
+        self.platform_override = platform_override;
+        self.task = None;
+        self.retry = false;
+        self.unknown_server = false;
+        self.rejected = false;
+        if let Some(client) = client {
+            self.connected(client).await;
+        }
+    }
+
+    pub fn status(&self) -> RiotStatus {
+        if self.rejected {
+            RiotStatus::Rejected
+        } else if self.key.is_none() {
+            RiotStatus::NoKey
+        } else if let Some(task) = &self.task {
+            RiotStatus::On(task.platform.to_string())
+        } else if self.unknown_server {
+            RiotStatus::UnknownServer
+        } else {
+            RiotStatus::Starting
+        }
     }
 
     /// True when [`connected`](Self::connected) should be tried again.
@@ -116,6 +161,7 @@ impl Riot {
     /// server.
     pub async fn connected(&mut self, client: &LcuClient) {
         self.retry = false;
+        self.unknown_server = false;
         let Some(key) = self.key.clone() else { return };
         let platform = match self.platform_override {
             Some(platform) => platform,
@@ -127,6 +173,7 @@ impl Riot {
                             "Unknown server {:?}; set {PLATFORM_VAR} (for example euw1).",
                             locale.region
                         );
+                        self.unknown_server = true;
                         return;
                     }
                 },
@@ -185,6 +232,7 @@ impl Riot {
                 Some(Update::KeyRejected) => {
                     self.key = None;
                     self.task = None;
+                    self.rejected = true;
                     return Update::KeyRejected;
                 }
                 Some(update) => return update,
@@ -281,7 +329,7 @@ async fn pass(
 }
 
 async fn reject(updates: &mpsc::Sender<Update>, error: &oxward_riot::Error) -> Pass {
-    warn!("{error}. Rank and mastery are off until Oxward restarts.");
+    warn!("{error}. Rank and mastery are off until the key is reloaded.");
     let _ = updates.send(Update::KeyRejected).await;
     Pass::Stop
 }
@@ -438,6 +486,85 @@ mod tests {
             wanted_tx.send(wanted(&[("Fast", "TAG2")])).unwrap();
             assert!(matches!(next(&mut updates).await, Update::KeyRejected));
             tokio::time::timeout(WAIT, task).await.unwrap().unwrap();
+        }
+    }
+
+    mod reload {
+        //! Reloading the key. No test here reaches the network: with a
+        //! server override the client is never asked anything, and the lookup
+        //! task only waits for somebody to be wanted.
+
+        use oxward_lcu::Credentials;
+
+        use super::*;
+
+        /// Riot as it is without a key. Built by hand, so a RIOT_API_KEY in
+        /// the environment of whoever runs the tests changes nothing.
+        fn without_key() -> Riot {
+            Riot {
+                key: None,
+                platform_override: None,
+                task: None,
+                retry: false,
+                unknown_server: false,
+                rejected: false,
+            }
+        }
+
+        fn client() -> LcuClient {
+            LcuClient::new(Credentials::parse("LeagueClient:1:2:pw:https").unwrap()).unwrap()
+        }
+
+        fn key_and_server() -> Config {
+            Config::parse("RIOT_API_KEY=RGAPI-test-key\nOXWARD_PLATFORM=euw1\n")
+        }
+
+        #[tokio::test]
+        async fn a_new_key_turns_the_lookups_on() {
+            let mut riot = without_key();
+            assert_eq!(riot.status(), RiotStatus::NoKey);
+
+            // With no client yet, the lookups wait for the connect.
+            riot.reload(&key_and_server(), None).await;
+            assert_eq!(riot.status(), RiotStatus::Starting);
+
+            riot.reload(&key_and_server(), Some(&client())).await;
+            assert!(matches!(riot.status(), RiotStatus::On(_)));
+        }
+
+        #[tokio::test]
+        async fn a_rejected_key_gets_another_try() {
+            let mut riot = without_key();
+            riot.rejected = true;
+            assert_eq!(riot.status(), RiotStatus::Rejected);
+
+            riot.reload(&key_and_server(), Some(&client())).await;
+            assert!(matches!(riot.status(), RiotStatus::On(_)));
+            assert!(!riot.rejected);
+        }
+
+        #[tokio::test]
+        async fn a_reload_starts_the_lookups_over() {
+            let mut riot = without_key();
+            riot.reload(&key_and_server(), Some(&client())).await;
+            let first = riot.task.as_ref().unwrap().wanted.clone();
+
+            riot.reload(&key_and_server(), Some(&client())).await;
+            // The old task is gone (once the runtime has dropped it), and a
+            // new one waits for somebody to want.
+            tokio::task::yield_now().await;
+            assert!(first.is_closed());
+            assert!(riot.task.is_some());
+        }
+
+        #[tokio::test]
+        async fn forgets_what_went_wrong_before() {
+            let mut riot = without_key();
+            riot.unknown_server = true;
+            riot.retry = true;
+            riot.reload(&key_and_server(), None).await;
+            assert_eq!(riot.status(), RiotStatus::Starting);
+            assert!(!riot.needs_retry());
         }
     }
 

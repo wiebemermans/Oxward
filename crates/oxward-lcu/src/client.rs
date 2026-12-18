@@ -34,6 +34,13 @@ impl LcuClient {
         parse(response).await
     }
 
+    /// `GET`s an LCU path and returns the body as it is, for files such as
+    /// the champion icons (`/lol-game-data/assets/...`) that aren't JSON.
+    pub async fn get_bytes(&self, path: &str) -> Result<Vec<u8>> {
+        let response = self.request(Method::GET, path, None::<&()>).await?;
+        Ok(response.bytes().await?.to_vec())
+    }
+
     /// `POST`s `body` as JSON to an LCU path and parses the JSON reply. Use
     /// `T = ()` for endpoints that reply with an empty body.
     pub async fn post<B: Serialize + ?Sized, T: DeserializeOwned>(

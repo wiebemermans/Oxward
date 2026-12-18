@@ -1,237 +1,261 @@
-//! Oxward, terminal version.
+//! Oxward: waits for the League Client, then shows the game phase and a
+//! live view of champ select, with rank, mastery and recent games for the
+//! allies the game shows by name. Reconnects on its own when the client
+//! restarts.
 //!
-//! Waits for the League Client, then prints the game phase and a live view of
-//! champ select, with rank, mastery and recent games for the allies the game
-//! shows by name. Reconnects on its own when the client restarts.
+//! The window is the default; `--terminal` prints instead. `--replay
+//! <file>` plays a recording without the client or the Riot API, and
+//! `--demo` adds made-up player data to it; see `--help`.
 
+// Release builds are window apps, without a console. Debug builds keep the
+// console for the logs and `--terminal`.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod args;
+mod backend;
+mod champion_cache;
 mod config;
+mod demo;
+mod icons;
+mod paths;
+mod phase_log;
+mod replay;
 mod riot;
-mod view;
+mod settings_file;
+mod single_instance;
+mod state;
+mod terminal;
 
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::fs::File;
+use std::path::Path;
+use std::process::ExitCode;
+use std::sync::Mutex;
 
-use anyhow::{Context, Result};
-use oxward_lcu::champ_select::{self, Champions, Session};
-use oxward_lcu::connection::{self, ConnectionEvent, Options};
-use oxward_lcu::events::{CHAMP_SELECT_SESSION, GAMEFLOW_PHASE};
-use oxward_lcu::lockfile::INSTALL_DIR_ENV;
-use oxward_lcu::{Credentials, Error, LcuClient};
-use tracing::{debug, info, warn};
+use anyhow::{Context, Result, anyhow};
+use oxward_ui::model::{Command, Snapshot};
+use oxward_ui::settings::Settings;
+use oxward_ui::window::{self, Feed, Launch};
+use tokio::sync::mpsc::{self, UnboundedReceiver};
+use tracing::{error, info, warn};
 
+use args::Args;
 use config::Config;
-use riot::{Riot, Update};
-use view::{GAMEFLOW_PHASE_PATH, View};
+use phase_log::PhaseLog;
+use replay::{Replay, ReplayOptions};
+use single_instance::Instance;
+use terminal::Terminal;
 
-const POLL_INTERVAL: Duration = Duration::from_secs(2);
-/// The client writes its lockfile before its API is ready to answer.
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
+const LOG_FILE: &str = "oxward.log";
+const OLD_LOG_FILE: &str = "oxward.old.log";
+const LOCK_FILE: &str = "oxward.lock";
+/// eframe's file for the window's position and size, next to the settings.
+const WINDOW_STATE_FILE: &str = "window.ron";
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "oxward=info,oxward_lcu=info".into()),
-        )
-        .with_target(false)
-        .init();
-
-    info!(
-        "Oxward {} started. Press Ctrl+C to quit.",
-        env!("CARGO_PKG_VERSION")
-    );
-    let config = Config::load();
-    tokio::select! {
-        () = run(&config) => {}
-        _ = tokio::signal::ctrl_c() => info!("Bye."),
+fn main() -> ExitCode {
+    let args = match read_args() {
+        Ok(args) => args,
+        Err(message) => {
+            eprintln!("oxward: {message}\n\n{}", args::USAGE);
+            return ExitCode::from(2);
+        }
+    };
+    if args.help {
+        println!("{}", args::USAGE);
+        return ExitCode::SUCCESS;
     }
+    // Before the log is opened, which starts it over: a second Oxward must
+    // leave the first one's log alone. Only the live window takes the lock,
+    // so a replay or the terminal view can run next to it, which development
+    // needs.
+    let mut lock_error = None;
+    let _only_instance = if args.terminal || args.replay.is_some() {
+        None
+    } else {
+        match paths::data_dir().map(|dir| single_instance::take(&dir.join(LOCK_FILE))) {
+            Some(Ok(Instance::Only(lock))) => Some(lock),
+            Some(Ok(Instance::Another)) => {
+                eprintln!("Oxward is already running. Look for its icon in the tray.");
+                return ExitCode::SUCCESS;
+            }
+            // Two windows are better than none: carry on, and say so once
+            // there is a log.
+            Some(Err(e)) => {
+                lock_error = Some(e);
+                None
+            }
+            None => None,
+        }
+    };
+    init_logging();
+    info!("Oxward {} started.", env!("CARGO_PKG_VERSION"));
+    if let Some(e) = lock_error {
+        warn!("Could not check for another Oxward: {e}");
+    }
+
+    let result = source(&args).and_then(|source| {
+        if args.terminal {
+            run_terminal(source)
+        } else {
+            run_window(source, args.minimized)
+        }
+    });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            error!("{e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn read_args() -> Result<Args, String> {
+    std::env::args_os()
+        .skip(1)
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|_| "arguments must be valid Unicode".to_owned())
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .and_then(args::parse)
+}
+
+/// What feeds the view.
+enum Source {
+    Live(Config),
+    Replay(Replay),
+}
+
+/// Reads the settings, or the recording. A recording that can't be read
+/// fails here, before any window opens.
+fn source(args: &Args) -> Result<Source> {
+    Ok(match &args.replay {
+        None => Source::Live(Config::load()),
+        Some(path) => Source::Replay(Replay::load(ReplayOptions {
+            path: path.clone(),
+            events_per_second: args.speed,
+            demo: args.demo,
+            champions: champion_cache::load_or_default(),
+        })?),
+    })
+}
+
+/// Follows the client (or plays the recording), handing `publish` a
+/// snapshot after every change and acting on the window's `commands`. Only
+/// returns when the client watcher stops.
+async fn feed(source: Source, commands: UnboundedReceiver<Command>, publish: impl FnMut(Snapshot)) {
+    match source {
+        Source::Live(config) => backend::run(&config, commands, publish).await,
+        Source::Replay(replay) => {
+            // A recording has no key to reload and nothing else to ask of.
+            drop(commands);
+            match replay.play(publish).await {}
+        }
+    }
+}
+
+/// The client and Riot tasks are light, so one thread runs them all.
+fn runtime() -> Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("could not start the async runtime")
+}
+
+fn run_terminal(source: Source) -> Result<()> {
+    info!("Press Ctrl+C to quit.");
+    let mut terminal = Terminal::default();
+    // The terminal has no buttons, so nothing will ever send a command.
+    let (_, commands) = mpsc::unbounded_channel();
+    runtime()?.block_on(async {
+        tokio::select! {
+            () = feed(source, commands, |snapshot| terminal.show(&snapshot)) => {}
+            _ = tokio::signal::ctrl_c() => info!("Bye."),
+        }
+    });
     Ok(())
 }
 
-/// Reacts to the connection manager and the Riot lookups until the
-/// connection manager stops.
-async fn run(config: &Config) {
-    let mut options = Options::new([GAMEFLOW_PHASE, CHAMP_SELECT_SESSION]);
-    // The environment variable is already read; this adds `.env`.
-    if let Some(dir) = config.get(INSTALL_DIR_ENV) {
-        options.install_dir = PathBuf::from(dir);
-    }
-    let install_dir = options.install_dir.clone();
-    let mut events = connection::watch(options);
-    let mut view = View::new(Champions::default());
-    let mut riot = Riot::from_config(config);
-    view.set_riot_enabled(riot.enabled());
-    // Which client the champion names were loaded from. Names only change
-    // with a patch, so a reconnect to the same client keeps them.
-    let mut loaded_for: Option<Credentials> = None;
-    // The client of the current connection, to retry starting the Riot task.
-    let mut lcu: Option<LcuClient> = None;
+/// The window owns the main thread; the client and Riot tasks run on a
+/// thread of their own and publish snapshots to it, while the window sends
+/// back commands. The window ends the process (and that thread with it) when
+/// it is closed for good: "Quit" in the tray, or the close button when there
+/// is no tray.
+fn run_window(source: Source, start_minimized: bool) -> Result<()> {
+    let feed_to_window = Feed::default();
+    let publisher = feed_to_window.clone();
+    let (command_sender, commands) = mpsc::unbounded_channel();
+    let runtime = runtime()?;
+    std::thread::Builder::new()
+        .name("oxward-backend".to_owned())
+        .spawn(move || {
+            // The log file is the only trace of a session in a release build.
+            let mut phases = PhaseLog::default();
+            runtime.block_on(feed(source, commands, |snapshot| {
+                phases.log(&snapshot);
+                publisher.publish(snapshot);
+            }));
+        })
+        .context("could not start the background thread")?;
 
-    loop {
-        let event = tokio::select! {
-            event = events.recv() => match event {
-                Some(event) => event,
-                None => return,
-            },
-            update = riot.next_update() => {
-                match update {
-                    Update::Player(id, info) => view.player_info(id, *info),
-                    Update::Unavailable(id) => view.player_unavailable(id),
-                    Update::KeyRejected => view.set_riot_enabled(false),
-                }
-                continue;
-            }
-        };
-        match event {
-            ConnectionEvent::Connected(client) => {
-                if loaded_for.as_ref() != Some(client.credentials()) {
-                    match load_champions(&install_dir, &client).await {
-                        Ok(Some(champions)) => {
-                            debug!("Loaded {} champions.", champions.len());
-                            view.set_champions(champions);
-                            loaded_for = Some(client.credentials().clone());
-                        }
-                        // The connection manager reports the disconnect next.
-                        Ok(None) => {
-                            debug!("The client closed before champion names loaded.");
-                            loaded_for = None;
-                        }
-                        Err(e) => {
-                            // Show `#id` instead of names, and try again at
-                            // the next connect.
-                            warn!("{e:#}. Champions will show as ids.");
-                            view.set_champions(Champions::default());
-                            loaded_for = None;
-                        }
-                    }
-                }
-                riot.connected(&client).await;
-                snapshot(&client, &mut view).await;
-                lcu = Some(client);
-            }
-            ConnectionEvent::Event(event) => view.handle(&event),
-            ConnectionEvent::Disconnected => {
-                info!("League client closed. Waiting for it to start again...");
-                view.reset();
-                lcu = None;
-            }
-        }
-        // Reading the server can fail while the client boots; try again
-        // once champ select starts.
-        if riot.needs_retry() && view.in_champ_select() {
-            if let Some(client) = &lcu {
-                riot.connected(client).await;
-            }
-        }
-        riot.want(view.wanted());
-    }
-}
-
-async fn load_champions(install_dir: &Path, client: &LcuClient) -> Result<Option<Champions>> {
-    wait_until_ready(install_dir, client.credentials(), || {
-        Champions::fetch(client)
-    })
-    .await
-    .context("could not load champion names from the client")
-}
-
-/// Shows the current phase and champ select, which the event stream only
-/// reports when they change.
-async fn snapshot(client: &LcuClient, view: &mut View) {
-    let phase: String = match client.get(GAMEFLOW_PHASE_PATH).await {
-        Ok(phase) => phase,
-        Err(e) => {
-            debug!("could not read the game phase: {e}");
-            return;
-        }
+    let config_dir = paths::config_dir();
+    let settings_path = config_dir
+        .as_ref()
+        .map(|dir| dir.join(settings_file::FILE_NAME));
+    let launch = Launch {
+        settings: settings_path
+            .as_deref()
+            .map(settings_file::load)
+            .unwrap_or_default(),
+        start_minimized,
+        window_state: config_dir.map(|dir| dir.join(WINDOW_STATE_FILE)),
+        // Fails only when the backend is gone, and then the window is too.
+        on_command: Box::new(move |command| {
+            let _ = command_sender.send(command);
+        }),
+        on_settings_changed: Box::new(move |settings| {
+            save_settings(settings_path.as_deref(), settings);
+        }),
     };
-    view.phase(&phase);
-    if phase == "ChampSelect" {
-        match client.get::<Session>(champ_select::SESSION_PATH).await {
-            Ok(session) => view.champ_select(session),
-            Err(e) => debug!("could not read champ select: {e}"),
+    window::run(feed_to_window, launch).map_err(|e| anyhow!("the window failed: {e}"))
+}
+
+/// Saves after a change. A failure only costs the change at the next start.
+fn save_settings(path: Option<&Path>, settings: &Settings) {
+    let Some(path) = path else { return };
+    if let Err(e) = settings_file::save(path, settings) {
+        warn!(path = %path.display(), "{e:#}");
+    }
+}
+
+/// Debug builds log to the console. Release builds have none, so they log
+/// to `%LOCALAPPDATA%\Oxward\oxward.log`, keeping the previous run's log as
+/// `oxward.old.log`. Panics are logged too, so a crash leaves a trace.
+fn init_logging() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "oxward=info,oxward_lcu=info".into());
+    let logger = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(false);
+    match log_file() {
+        Some(file) if !cfg!(debug_assertions) => {
+            logger.with_ansi(false).with_writer(Mutex::new(file)).init()
         }
+        _ => logger.init(),
     }
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        error!("{panic}");
+        default_hook(panic);
+    }));
 }
 
-/// Retries `request` while the freshly started client is still booting.
-/// Gives up early with `Ok(None)` once that client's lockfile is gone or
-/// replaced, instead of trying a closed client until the timeout.
-async fn wait_until_ready<T, F, Fut>(
-    install_dir: &Path,
-    credentials: &Credentials,
-    mut request: F,
-) -> Result<Option<T>>
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = oxward_lcu::Result<T>>,
-{
-    let deadline = tokio::time::Instant::now() + STARTUP_TIMEOUT;
-    loop {
-        match request().await {
-            Ok(value) => return Ok(Some(value)),
-            Err(_) if !still_running(install_dir, credentials) => return Ok(None),
-            Err(e) if tokio::time::Instant::now() < deadline => {
-                debug!("client not ready yet: {e}");
-                tokio::time::sleep(POLL_INTERVAL).await;
-            }
-            Err(e) => return Err(e.into()),
-        }
+fn log_file() -> Option<File> {
+    if cfg!(debug_assertions) {
+        return None;
     }
-}
-
-/// Is the client with these credentials still the one in the lockfile? A
-/// lockfile that can't be read right now (half written) counts as yes.
-fn still_running(install_dir: &Path, credentials: &Credentials) -> bool {
-    match Credentials::read_from(install_dir) {
-        Ok(current) => current == *credentials,
-        Err(Error::NotRunning(_)) => false,
-        Err(_) => true,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const LOCKFILE: &str = "LeagueClient:1:2:pw:https";
-
-    fn failing() -> std::future::Ready<oxward_lcu::Result<()>> {
-        std::future::ready(Err(Error::LockfileFormat("not ready".into())))
-    }
-
-    #[tokio::test]
-    async fn stops_waiting_when_the_lockfile_is_gone() {
-        let dir = tempfile::tempdir().unwrap();
-        let credentials = Credentials::parse(LOCKFILE).unwrap();
-        let result = wait_until_ready(dir.path(), &credentials, failing).await;
-        assert!(matches!(result, Ok(None)));
-    }
-
-    #[tokio::test]
-    async fn stops_waiting_when_another_client_started() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("lockfile"), "LeagueClient:9:3:other:https").unwrap();
-        let credentials = Credentials::parse(LOCKFILE).unwrap();
-        let result = wait_until_ready(dir.path(), &credentials, failing).await;
-        assert!(matches!(result, Ok(None)));
-    }
-
-    #[tokio::test]
-    async fn returns_the_value_once_the_client_answers() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("lockfile"), LOCKFILE).unwrap();
-        let credentials = Credentials::parse(LOCKFILE).unwrap();
-        let result = wait_until_ready(dir.path(), &credentials, || async { Ok(7) }).await;
-        assert_eq!(result.unwrap(), Some(7));
-    }
-
-    #[test]
-    fn a_half_written_lockfile_counts_as_running() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("lockfile"), "LeagueCli").unwrap();
-        let credentials = Credentials::parse(LOCKFILE).unwrap();
-        assert!(still_running(dir.path(), &credentials));
-    }
+    let dir = paths::data_dir()?;
+    std::fs::create_dir_all(&dir).ok()?;
+    // Best effort: a missing old log is fine.
+    let _ = std::fs::rename(dir.join(LOG_FILE), dir.join(OLD_LOG_FILE));
+    File::create(dir.join(LOG_FILE)).ok()
 }

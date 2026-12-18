@@ -1,0 +1,22 @@
+[package]
+name = "oxward-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+# OpenGL (glow) rather than wgpu: 25.6 MB against 260+ MB in the phase 3
+# spike. system_fonts finds Windows fonts for Riot IDs in scripts egui's own
+# fonts lack (Korean, Japanese, ...); they are memory-mapped, and it measured
+# no extra RAM. persistence remembers the window's position and size. No
+# accesskit for now, for size (see the backlog).
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "persistence", "system_fonts"] }
+serde = { version = "1.0.230", features = ["derive"] }
+# The tray icon, where closing the window sends it. No default features: the
+# only one is for Linux. Its menu comes from one more crate, muda.
+tray-icon = { version = "0.28.0", default-features = false }
+tracing = "0.1.45"
+
+[lints]
+workspace = true

@@ -679,12 +679,12 @@ mod redact {
             let mut at = 0;
             'scan: while at < text.len() {
                 let rest = &text[at..];
-                if let Some(inner) = rest.strip_prefix(MARK_OPEN) {
-                    if let Some(end) = inner.find(MARK_CLOSE) {
-                        out.push_str(&inner[..end]);
-                        at += MARK_OPEN.len_utf8() + end + MARK_CLOSE.len_utf8();
-                        continue;
-                    }
+                if let Some(inner) = rest.strip_prefix(MARK_OPEN)
+                    && let Some(end) = inner.find(MARK_CLOSE)
+                {
+                    out.push_str(&inner[..end]);
+                    at += MARK_OPEN.len_utf8() + end + MARK_CLOSE.len_utf8();
+                    continue;
                 }
                 for r in &self.replacements {
                     if matches_at(text, at, r) {

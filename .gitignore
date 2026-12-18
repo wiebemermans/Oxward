@@ -7,3 +7,6 @@
 
 # Claude Code agent worktrees.
 .claude/worktrees/
+
+# Subagent progress logs.
+.progress/
