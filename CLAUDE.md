@@ -76,3 +76,27 @@ Cargo workspace with `members = ["crates/*"]`. Shared package metadata sits unde
 - Use only the client's local API and Riot's official APIs. Never read game memory or inject into the game process (Vanguard blocks this, and Riot's policies forbid it). An overlay must be a separate window.
 - Never show information the game hides. Players who arrive without a name (the enemy team, anonymous champ select) are shown as `(hidden)`. Never try to de-anonymise them.
 - No features that make decisions for the player. No MMR calculators, no Augment or Arena item win rates, no TFT scouting during a game, no enemy cooldown tracking.
+
+## How to work with me
+
+- Reply in the language of my message (English or Dutch).
+- Balanced answers: the answer plus a brief explanation of the why.
+- Feedback on my code and ideas: direct but constructive. Point out flaws and better approaches.
+- Coding: plan first, then implement after I agree, with a compact explanation as you go.
+- Run tests after changes.
+- Ask before adding dependencies.
+- Coursework: if I don't say how I want it done, first explain the theory I need and give hints, not the full solution.
+
+## Git and writing
+
+- Commit per logical change with clear messages, unless I say otherwise.
+- Code comments, commit messages and READMEs in English unless I say otherwise.
+
+## Orchestrating subagents
+
+I use a top model as orchestrator and cheaper models as subagents that do the work.
+
+- Give each subagent a numbered plan up front.
+- Each subagent appends one line per milestone to `.progress/<name>.log` (step number plus what just finished), so I can follow along with `tail -f`.
+- Report the current step (e.g. 3/7), not a guessed percentage.
+- I also check `/tasks` to see what's running.
