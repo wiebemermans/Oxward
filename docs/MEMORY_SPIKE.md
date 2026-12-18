@@ -1,10 +1,11 @@
 # Open investigation: memory spikes while resizing the window
 
-**Status: cause found, not fixed.** Resizing the window with the mouse
-makes the private memory jump to 390–540 MB for a few seconds (see
-"Found" below). This note is the hand-off for whoever fixes it: once
-fixed, record the outcome in [ROADMAP.md](ROADMAP.md) (phase 3) and the
-README, and delete this file.
+**Status: cause found, not fixed.** Resizing the window, by mouse or by
+script, makes the private memory jump to hundreds of MB (390–540 MB in the
+hand tests) until it is freed 10 to 17 s after the last resize (see "Found"
+below). This note is the hand-off for whoever fixes it: once fixed, record
+the outcome in [ROADMAP.md](ROADMAP.md) (phase 3) and the README, and
+delete this file.
 
 ## What was seen
 
@@ -102,7 +103,7 @@ against 505 MB.
    - cap the font atlas
    - check whether eframe's `glow` path recreates the surface on every resize
 
-**Tried on 2026-12-17: scripted moves don't reproduce it.** A demo
+**Tried on 2026-12-17: a first scripted run showed no growth.** A demo
 replay (`--speed 0.25`, champ select on screen, no icons since replays have
 none) under a 5-per-second sampler. Its window was moved and resized from
 another process with `SetWindowPos` (no activation):
@@ -113,21 +114,27 @@ another process with `SetWindowPos` (no activation):
 - 40 resize steps there
 - 120 resize steps on the laptop
 
-Private bytes stayed at 45 MB throughout (peak 48 MB). CPU wasn't sampled,
-so it's unconfirmed that the window even redrew. That script moved the window with user32's
-`SetWindowPos`.
+Private bytes stayed at 45 MB throughout (peak 48 MB). That script's step
+sizes and timing weren't recorded, and CPU wasn't sampled, so it's
+unconfirmed that the window even redrew. A scripted resize with recorded
+steps did reproduce the spike the next day (see "Smoke test of these
+switches (2026-12-18)" below), so this run doesn't show that scripted
+resizes are harmless.
 
-That leaves two differences from the real session:
+At the time that left two differences from the real session:
 
 1. **A real mouse drag:** Windows' modal move/size loop
    (`WM_ENTERSIZEMOVE`), in which eframe keeps rendering, with the window
-   active and focused.
+   active and focused. Not needed after all: the later scripted resize
+   reproduced the spike without it. Only `OXWARD_RESIZE_STEP` still needs a
+   drag, because winit applies it in `WM_SIZING`.
 2. **Live mode:** icons, Riot lookups, client traffic. But the first burst
-   came in the lobby, before any of those.
+   came in the lobby, before any of those, and the tests below reproduce it
+   on a replay without them.
 
-Next: a short test where the user drags and resizes the replay window by
-hand while a sampler runs, with CPU sampled too; then the same in live mode
-with the League client open.
+What followed was a hand test: the user dragged and resized the replay
+window while a sampler ran, with CPU sampled too (next section). Not tried
+yet: the same in live mode with the League client open.
 
 ## Found: resizing the window with the mouse (2026-12-17)
 
@@ -150,18 +157,25 @@ these steps in order, with pauses between them:
   font atlas at 100 % next to the 200 % one.
 - **Everything is freed** within about 10 s of letting go.
 - **The size grows with how long the resize lasts.**
-- **Scripted `SetWindowPos` resizes don't reproduce it.** A mouse resize runs
-  Windows' modal size loop, where winit/eframe renders a frame at every new
-  size. Most likely the Intel OpenGL driver allocates new back buffers for
-  each size and destroys the old ones lazily, at 2× resolution on the 200 %
-  screen.
+- **A scripted `SetWindowPos` resize reproduces it too**, so no mouse is
+  needed. The first scripted run (2026-12-17, above) showed no growth, but
+  its steps and timing weren't recorded and CPU wasn't sampled, so it may not
+  have redrawn. A later run with recorded steps did reproduce it: see "Smoke
+  test of these switches (2026-12-18)". A drag and a scripted resize both make
+  winit/eframe render frames at every new size (59 frames for 30 sizes in the
+  scripted run). Most likely the Intel OpenGL driver allocates new back
+  buffers for each size and destroys the old ones lazily, at 2× resolution on
+  the 200 % screen.
 
 **Fix ideas, to try in this order:**
 
-1. Measure the same hand test with vsync off and on
-   (`NativeOptions::vsync`). Also try calling `glFinish` (or forcing an idle)
-   after a resize: check egui_glow's `Painter` and glutin's surface resize
-   (`GlutinWindowContext::resize`).
+1. Measure the same test (a hand drag, or `scripts/resize.ps1`) with vsync
+   off and on (`NativeOptions::vsync`). Also try calling `glFinish` (or
+   forcing an idle) after a resize: check egui_glow's `Painter` and glutin's
+   surface resize (`GlutinWindowContext::resize`). A single run with the
+   `OXWARD_GL_FINISH` stand-in peaked higher (615–673 MB, with its read-back
+   buffers counted in), which hints that the driver frees on a timer and not
+   when the GPU is done, so `glFinish` is unlikely to be the fix.
 2. Throttle redraws during a live resize: don't render faster than, say,
    every 50 ms while a `WM_SIZE` storm is going on. eframe offers no hook,
    but `App::logic` can see `ViewportInfo.inner_rect` changing, and the app
@@ -196,8 +210,230 @@ while (-not $p.HasExited -and $clock.Elapsed.TotalSeconds -lt 180) {
 Stop-Process -Id $p.Id
 ```
 
-Folding this into `scripts/measure.ps1` (a `-Csv` option) would be the tidy
-version.
+That sampler is now `scripts/measure.ps1 -Csv`, described in the next
+section.
+
+## Test switches and how to run the tests
+
+The release build now carries logging for resizes, and three temporary
+switches, so that one `cargo build --release` can run every test case. None of
+it fixes anything. The switches are environment variables, read once when the
+window opens (`crates/oxward-ui/src/test_switches.rs`, used in `window.rs`,
+every use marked "temporary"); take them out with the fix.
+
+### The sampler
+
+`scripts/measure.ps1 -Csv <file>` appends one line per sample to the file
+(a header row first, if the file is new): `elapsed_s`, `utc` (ISO 8601, to the
+millisecond, so it lines up with `oxward.log`), `working_set_mb`,
+`private_mb`, `peak_private_mb` (`PeakPagedMemorySize64`, the peak the OS
+tracked itself, so it also catches a spike between two samples),
+`private_ws_mb` and `cpu_s`. `-Interval 0.25` samples four times a second.
+`-NoPrivateWs` skips the WMI query for the private working set (about 150 ms),
+which fast sampling needs; that column stays empty. The summary at the end
+also shows the OS-tracked peak ("Peak private bytes, OS") and which
+`OXWARD_*` switches were set. The script still only stops the process it
+started, by its id.
+
+### The scripted resize
+
+`scripts/resize.ps1` resizes the window by script, so a case can run without
+a hand on the mouse. It finds the one running `oxward` process (or takes
+`-ProcessId`; with none or several it stops and says so), waits for its
+window, settles for 3 s, then grows the window with `SetWindowPos` in
+`-Steps` steps (30) of `-StepX` x `-StepY` pixels (6 x 4), `-DelayMs` (30)
+apart. It then goes back to the original size the same way, in reverse, so
+the size eframe saves in `window.ron` ends where it started and every run
+starts from the same size (`-NoShrink` skips going back; an interrupt with
+Ctrl+C still puts the size back). It prints the window size before, at the
+largest and after, and the UTC time of the first and last step, in the same
+form as the CSV's `utc` column, so the run lines up with the CSV and with
+`oxward.log`. It never starts or stops a process and touches only that one
+window. If the process or the window goes away, or the window doesn't end at
+its original size, it says so and exits non-zero.
+
+- The sizes are physical pixels of the whole window, frame included, so a bit
+  bigger than the inner size in `oxward.log`. The script switches itself to
+  per-monitor DPI awareness for the run. The throwaway helper of the smoke
+  test below didn't: as a DPI-unaware PowerShell it got every size scaled by
+  2 on the 200 % screen, so its "+6 x +4" steps were +12 x +8 physical
+  pixels (the log shows it: 1076 x 1217 to 1436 x 1457 is 30 steps of
+  12 x 8). To repeat that exact test, use `-StepX 12 -StepY 8`.
+- This is a scripted resize, not a mouse drag: no modal size loop and no
+  `WM_SIZING`. It reproduces the spike anyway (see the smoke test), but
+  `OXWARD_RESIZE_STEP` doesn't apply to it, so that case still needs a hand
+  drag.
+
+### The logging
+
+`RUST_LOG=oxward=info,oxward_ui=debug` turns on everything below. Setting
+`RUST_LOG` replaces the default filter, so keep the `oxward=info` part. (The
+default, `oxward=info,oxward_lcu=info`, already shows `oxward_ui` at info
+level: a target filter matches by prefix, so `oxward=` covers `oxward_ui`,
+`oxward_lcu` and `oxward_riot`. `oxward=debug` would work too, but it also
+turns on the client and Riot crates' debug output.)
+
+| Level | Line | Means |
+| --- | --- | --- |
+| info | `Test switches on (...): ...` or `none on` | Once at start-up: which switches this run had. |
+| info | `Resize burst over: 59 frames, 30 sizes, 1.4 s, 1076x1217 -> 1436x1457 px at 2 px/pt` | One line per burst of size changes, 0.5 s after the last one. Frames painted from the first change to the last, how many different sizes the window got, how long it took, the size before and after, and `pixels_per_point`. |
+| debug | `Window starts at WxH px at S px/pt (frame N)` | The first frame. |
+| debug | `Resize burst starts, now ...`, `Resize to ...` | Every change of size or of `pixels_per_point`, with the number of the painted frame. |
+| debug | `Font atlas is WxH px (frame N)` | egui's glyph texture, when its size changes. |
+| debug | `Resize steps of N points sent at S px/pt.` | `OXWARD_RESIZE_STEP` took effect. |
+
+A frame is one `ui()` call. While a burst goes on, the window asks for one
+more frame 0.7 s after each, so that something is there to close the burst
+with after the mouse is let go. When nothing is being resized it asks for
+nothing, and the idle CPU stays at 0.
+
+### The switches
+
+| Variable | Does |
+| --- | --- |
+| `OXWARD_RESIZE_STEP=<points>` (unset or 0: off) | The window can only be resized in whole steps of this many points (16 points are 32 pixels at 200 %), so a drag makes far fewer different sizes. Sent as `ViewportCommand::ResizeIncrements` in the first pass, and again when `pixels_per_point` changes. winit applies it only while Windows sizes the window (`WM_SIZING`), so it takes effect for a mouse drag, not for `SetWindowPos`. |
+| `OXWARD_GL_FINISH=1` | After a frame in which the size changed, the driver is made to finish all its drawing. See below. |
+| `OXWARD_VSYNC=0` | Swaps don't wait for the display (`NativeOptions::glow_options.vsync = false`; the default is on). |
+
+`OXWARD_GL_FINISH` is a stand-in for `glFinish`, not the call itself: the
+workspace has `unsafe_code = "forbid"`, which a crate can't lift, and glow's
+`finish` is `unsafe`. Instead the window asks for a screenshot
+(`Context::request_screenshot`). eframe then reads the frame back with
+`glReadPixels` after painting and before the swap, and a read-back can't return
+before the driver has drawn everything. Things to know when comparing numbers:
+
+- The screenshot is applied after the frame that asked for it, so the read-back
+  happens in the next frame. That frame is asked for by the command itself, so
+  a drag paints about one extra frame per size (the log's frame count goes up).
+  It has the same size, asks for nothing, and so nothing loops.
+- Each read-back allocates two buffers of width x height x 4 bytes (about
+  12 MB each for 1800 x 1700 pixels) and drops them at once. The peak
+  includes those, so a higher peak with this switch isn't proof by itself that
+  finishing the work makes things worse. Look at how the curve falls after the
+  mouse is let go, too.
+
+### Running the cases
+
+Build once, and clear the switches and set the log filter in each PowerShell
+window you test from (run everything from the repo root):
+
+```powershell
+cargo build --release
+Remove-Item Env:OXWARD_RESIZE_STEP, Env:OXWARD_GL_FINISH, Env:OXWARD_VSYNC -ErrorAction SilentlyContinue
+$env:RUST_LOG = 'oxward=info,oxward_ui=debug'
+```
+
+Then one block per case. Each starts the replay window, samples it for 60 s
+four times a second, and files the CSV and the log under `target\spike\` (git
+ignores `target`). A release build logs to `%LOCALAPPDATA%\Oxward\oxward.log`,
+not to the console, and every start moves the previous log to `oxward.old.log`,
+so each block copies the log away when the run is over.
+
+**By hand, while a run goes (60 s):** wait for the window (about 2 s), leave it alone
+for about 10 s, then grab a corner and drag for about 20 s on the 200 % laptop
+screen, big and small movements, slow and fast, and let go. Leave the window
+alone for the rest: the interesting part is how long the memory takes to come
+back. Do each case the same way, and the baseline twice to see how much a
+case varies. The window opens at the size it was left at (`window.ron`, saved
+while it runs), so a run starts where the last one ended; the log's
+`from -> to` says what each drag covered.
+
+**By script instead:** start a block's `measure.ps1` command in one
+PowerShell window and, as soon as the window is up (about 2 s), run
+`scripts/resize.ps1` in a second one, from the repo root. For example, the
+baseline:
+
+```powershell
+# window 1
+pwsh -NoProfile -File scripts/measure.ps1 -NoBuild -Seconds 60 -Interval 0.25 -NoPrivateWs -Csv target\spike\resize.csv -Arguments "--replay crates/oxward-lcu/tests/fixtures/aram_mayhem.jsonl --demo --speed 0.2"
+Copy-Item "$env:LOCALAPPDATA\Oxward\oxward.log" target\spike\resize.log   # when the run is over
+
+# window 2, once the window is up
+pwsh -NoProfile -File scripts/resize.ps1
+```
+
+The script settles for 3 s, resizes for about 3 s and puts the size back, so
+the rest of the 60 s shows how the memory comes back. Set the switches in
+window 1, as the blocks do; window 2 needs none. This works for the baseline
+and for the `OXWARD_GL_FINISH` and `OXWARD_VSYNC` cases. Case 2, the resize
+steps, needs the hand drag.
+
+```powershell
+# 1. Baseline: no switches
+pwsh -NoProfile -File scripts/measure.ps1 -NoBuild -Seconds 60 -Interval 0.25 -NoPrivateWs -Csv target\spike\baseline.csv -Arguments "--replay crates/oxward-lcu/tests/fixtures/aram_mayhem.jsonl --demo --speed 0.2"
+Copy-Item "$env:LOCALAPPDATA\Oxward\oxward.log" target\spike\baseline.log
+```
+
+```powershell
+# 2. Resize steps of 16 points (needs the hand drag)
+$env:OXWARD_RESIZE_STEP = '16'
+pwsh -NoProfile -File scripts/measure.ps1 -NoBuild -Seconds 60 -Interval 0.25 -NoPrivateWs -Csv target\spike\step16.csv -Arguments "--replay crates/oxward-lcu/tests/fixtures/aram_mayhem.jsonl --demo --speed 0.2"
+Copy-Item "$env:LOCALAPPDATA\Oxward\oxward.log" target\spike\step16.log
+Remove-Item Env:OXWARD_RESIZE_STEP
+```
+
+```powershell
+# 3. The glFinish stand-in
+$env:OXWARD_GL_FINISH = '1'
+pwsh -NoProfile -File scripts/measure.ps1 -NoBuild -Seconds 60 -Interval 0.25 -NoPrivateWs -Csv target\spike\glfinish.csv -Arguments "--replay crates/oxward-lcu/tests/fixtures/aram_mayhem.jsonl --demo --speed 0.2"
+Copy-Item "$env:LOCALAPPDATA\Oxward\oxward.log" target\spike\glfinish.log
+Remove-Item Env:OXWARD_GL_FINISH
+```
+
+```powershell
+# 4. Vsync off
+$env:OXWARD_VSYNC = '0'
+pwsh -NoProfile -File scripts/measure.ps1 -NoBuild -Seconds 60 -Interval 0.25 -NoPrivateWs -Csv target\spike\vsync0.csv -Arguments "--replay crates/oxward-lcu/tests/fixtures/aram_mayhem.jsonl --demo --speed 0.2"
+Copy-Item "$env:LOCALAPPDATA\Oxward\oxward.log" target\spike\vsync0.log
+Remove-Item Env:OXWARD_VSYNC
+```
+
+Clear the switches between runs, as the blocks do (`Remove-Item Env:...`):
+a variable left set carries into the next run, because the script starts
+Oxward with the environment of your shell. The table the script prints ends
+with a "Test switches (env)" row, and the log's first lines say the same, so a
+run that had the wrong ones shows.
+
+To read a run:
+
+```powershell
+Import-Csv target\spike\baseline.csv | Measure-Object private_mb -Maximum   # peak, sampled
+Select-String 'Resize burst over' target\spike\baseline.log                 # one line per drag
+```
+
+The peak private bytes by the OS and the CPU are in the table the script
+prints. Compare, per case: the peak, how fast the curve falls after the
+mouse is let go, and in the log the frames and sizes per burst (`frames`
+against `sizes`) and `from -> to`.
+
+### Smoke test of these switches (2026-12-18)
+
+Without a mouse: the window of a replay was resized by another process with
+`SetWindowPos`, 30 steps of +6 x +4 pixels 30 ms apart, from outside, on the
+200 % laptop screen. (The helper was a DPI-unaware PowerShell, so Windows
+scaled its sizes by 2: the steps were +12 x +8 physical pixels, see "The
+scripted resize".) That reproduced the spike this time, on this build and on
+the commit before it (so not through the logging): private bytes went from
+46 MB to 241 MB (window 1076 x 1217 to 1436 x 1457 pixels), stayed near that
+for about 9 s, and were back at 45 MB 17 s after the last resize. They fell
+in steps (239, 166, 66, 45 MB) with hardly any CPU used in between.
+The log said `59 frames, 30 sizes`: two frames per size. The font atlas stayed
+16384 x 32 pixels. The next run, which opened at the larger window the first
+one had left (1436 x 1457), went on to 1796 x 1697 and peaked at 325 MB.
+That is one run of each, so treat the numbers as a smoke test. It differs from
+the first scripted run above, which showed no growth (its steps and timing
+weren't recorded, so why isn't known). It means a scripted resize can compare
+the cases without a hand on the mouse, except `OXWARD_RESIZE_STEP`, which
+`SetWindowPos` doesn't go through.
+
+`scripts/resize.ps1` was then checked against a replay under `measure.ps1`
+(same day, one run each). With its defaults (30 steps of
++6 x +4 physical pixels, and back), private bytes went from 47 MB to 227 MB
+(the OS-tracked peak agreed), stayed near 220 MB and were back at 45 MB about
+15 s after the last step; the log said `119 frames, 31 sizes`. With
+`-StepX 12 -StepY 8`, the size of the first smoke test, the peak was 250 MB and
+the memory was back about 14 s after the last step. Both runs ended at the
+window's original size, and `window.ron` was unchanged.
 
 ## Machine
 
@@ -243,7 +479,8 @@ No League game is needed for most of this.
    a `-Csv <file>` option that writes every sample (time, working set,
    private bytes, private working set, CPU). Then the timestamps line up with
    the `Phase: ...` lines in `oxward.log`. Also report peak private bytes
-   (`PeakPagedMemorySize64`), not only peak working set.
+   (`PeakPagedMemorySize64`), not only peak working set. Done: see "Test
+   switches and how to run the tests".
 2. **Try the triggers on a replay** (no League needed), watching private bytes:
    - `--replay crates/oxward-lcu/tests/fixtures/aram_mayhem.jsonl --demo`,
      and a replay with Korean/Japanese Riot IDs (to build one, copy a recording
@@ -271,6 +508,7 @@ No League game is needed for most of this.
 - `crates/oxward-ui/src/style.rs`: fonts and text sizes.
 - `crates/oxward-ui/Cargo.toml`: eframe features (`glow`, `default_fonts`,
   `system_fonts`, `persistence`).
-- `scripts/measure.ps1`: the sampler to extend.
+- `scripts/measure.ps1`: the sampler (`-Csv`).
+- `scripts/resize.ps1`: the scripted resize (`SetWindowPos`, steps and back).
 - `docs/ROADMAP.md`, phase 3: the measured numbers and the 40 MB budget.
   Phase 3's "Done when" is waiting on this.
