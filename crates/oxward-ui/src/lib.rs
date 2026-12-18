@@ -10,6 +10,7 @@
 pub mod format;
 mod icon;
 pub mod model;
+mod resize_watch;
 mod screens;
 pub mod settings;
 mod style;

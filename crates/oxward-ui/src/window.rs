@@ -14,13 +14,24 @@ use std::time::Instant;
 
 use eframe::egui::viewport::WindowLevel;
 use eframe::egui::{self, ViewportCommand};
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crate::model::{Command, Snapshot};
+use crate::resize_watch::{self, ResizeWatch};
 use crate::settings::Settings;
 use crate::textures::{Pictures, Textures};
 use crate::tray::Tray;
 use crate::{icon, screens, style};
+
+/// The window can only be resized in whole steps of this many points (32
+/// pixels at 200 %). The graphics driver keeps about 1 MB for every frame
+/// drawn at a new size and only frees it some 20 s after the drag, so private
+/// memory spikes while the window is resized. Steps merge the sizes of a slow
+/// drag into fewer frames and cut the peak of a 20 s test drag by 38 % (642 to
+/// 397 MB); a fast drag still draws nearly every frame at a new size, so the
+/// spike stays. It is a known limitation: see the backlog item "Memory spike
+/// while resizing the window" in docs/ROADMAP.md.
+const RESIZE_STEP: f32 = 16.0;
 
 /// The latest snapshot, shared between the thread that builds snapshots and
 /// the window.
@@ -115,6 +126,8 @@ pub fn run(feed: Feed, launch: Launch) -> eframe::Result {
                 hidden: false,
                 quitting: false,
                 in_champ_select: false,
+                resize: ResizeWatch::default(),
+                steps_sent_at: None,
             }))
         }),
     )
@@ -176,6 +189,10 @@ struct App {
     quitting: bool,
     /// Whether the last snapshot had a champ select, to see one begin.
     in_champ_select: bool,
+    /// What happens to the window's size, for the log (see `resize_watch`).
+    resize: ResizeWatch,
+    /// The `pixels_per_point` at which [`RESIZE_STEP`] was last sent.
+    steps_sent_at: Option<f32>,
 }
 
 impl App {
@@ -227,6 +244,48 @@ impl App {
         }
         (self.on_settings_changed)(&self.settings);
     }
+
+    /// Makes the window resize in whole steps of [`RESIZE_STEP`] (winit does
+    /// it while Windows sizes the window). egui-winit turns the points into
+    /// pixels at the scale of the moment it applies them, so this is sent in
+    /// the first pass and again whenever the scale changes (the window moved
+    /// to another monitor).
+    fn send_resize_steps(&mut self, ctx: &egui::Context) {
+        let scale = ctx.pixels_per_point();
+        if self.steps_sent_at == Some(scale) {
+            return;
+        }
+        self.steps_sent_at = Some(scale);
+        ctx.send_viewport_cmd(ViewportCommand::ResizeIncrements(Some(egui::vec2(
+            RESIZE_STEP,
+            RESIZE_STEP,
+        ))));
+        debug!("Resize steps of {RESIZE_STEP} points sent at {scale} px/pt.");
+    }
+
+    /// Logs what happens to the window's size and the font atlas, as a
+    /// permanent diagnostic for the resize memory spike (see [`RESIZE_STEP`]):
+    /// every change at debug level, and one line at info level when a run of
+    /// changes (dragging a corner) is over. Frames are only asked for while
+    /// such a run goes on, to close it after the user lets go: an idle window
+    /// stays idle.
+    fn watch_resize(&mut self, ctx: &egui::Context, now: Instant) {
+        let scale = ctx.pixels_per_point();
+        // `None` while minimized.
+        if let Some(inner) = ctx.input(|i| i.viewport().inner_rect) {
+            let pixels = inner.size() * scale;
+            let size = [pixels.x.round() as u32, pixels.y.round() as u32];
+            let report = self.resize.frame(now, size, scale);
+            report.log();
+        }
+        if self.resize.burst_going() {
+            ctx.request_repaint_after(resize_watch::CLOSE_AFTER);
+        }
+        if tracing::enabled!(tracing::Level::DEBUG) {
+            let atlas = ctx.fonts(|fonts| fonts.font_image_resolution());
+            self.resize.log_font_atlas(atlas);
+        }
+    }
 }
 
 impl eframe::App for App {
@@ -239,6 +298,7 @@ impl eframe::App for App {
         if std::mem::take(&mut self.first_pass) && self.start_hidden {
             self.hide(ctx);
         }
+        self.send_resize_steps(ctx);
 
         if self.requests.quit.swap(false, Ordering::Relaxed) {
             self.quitting = true;
@@ -307,6 +367,7 @@ impl eframe::App for App {
         if let Some(wait) = screens::next_tick(&snapshot, now) {
             ui.ctx().request_repaint_after(wait);
         }
+        self.watch_resize(ui.ctx(), now);
     }
 
     /// The window's own position and size are kept (see [`Launch`]); egui's
