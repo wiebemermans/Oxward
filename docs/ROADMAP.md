@@ -180,13 +180,58 @@ Information during the game, from the game's own local
 [Live Client Data API](https://developer.riotgames.com/docs/lol#game-client-api)
 (`https://127.0.0.1:2999`).
 
-- [ ] `crates/oxward-lcu` (or a sibling crate) gains a Live Client Data client
+- [x] `crates/oxward-lcu` gains a Live Client Data client (`live`), and the
+      recorder records it with every identity replaced
+- [x] Ground work for the panel: champion aliases, item icons, all icons on one
+      texture
+- [ ] **Next, needs a person: play and record two games** (see below). The panel
+      is built on these recordings, so it waits for them.
 - [ ] Panel: players with their rank / mastery from phase 2, items, level,
       score, only as far as the in-game scoreboard shows them
 - [ ] Switches automatically when the game phase is `InProgress`
 
 **Not allowed:** enemy cooldown timers, jungle timers, anything the game
 doesn't show you.
+
+### To do: record two games
+
+Start the recorder in the repo folder before queueing, play, and stop it with
+Ctrl+C once back in the lobby. `target/` is ignored by git, so nothing can be
+committed before it is checked (but `cargo clean` deletes it).
+
+- [ ] A normal game with other people, name hiding off. Draft is best, because
+      then the players have positions.
+- [ ] A game with "Hide other players' names" on in the League settings. An ARAM
+      is fine. Note what the Tab scoreboard shows instead of the names, and
+      whether your own name is still there.
+
+```powershell
+New-Item -ItemType Directory -Force target/recordings   # once
+# Game 1
+cargo run -p oxward-lcu --example record -- target/recordings/normal.jsonl
+# Game 2, names hidden
+cargo run -p oxward-lcu --example record -- target/recordings/hidden_names.jsonl
+```
+
+What the recorder may say:
+
+- `game API, 40 s into the game: 10 players`: the certificate works.
+- `certificate problem`: keep playing, and during the game run this in a second
+  terminal. Keep the certificate part and the recorder's error line.
+
+  ```powershell
+  "" | & "C:\Program Files\Git\usr\bin\openssl.exe" s_client -connect 127.0.0.1:2999 -showcerts
+  ```
+
+- `survived redaction`: it stopped before writing anything private. Note the
+  field name it gives, never the value.
+- Over 300 KB: fine, it can be trimmed afterwards.
+
+The recordings settle three open questions: whether the game's certificate
+accepts `127.0.0.1`, which fields hold champion names when names are hidden (the
+rule in `live::Player::name_visible`), and what the API answers during the
+loading screen. Check both files for leaks before moving them to
+`crates/oxward-lcu/tests/fixtures/`.
 
 ## Phase 5: Builds, runes and item sets
 
