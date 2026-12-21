@@ -15,6 +15,7 @@ mod client;
 pub mod connection;
 mod error;
 pub mod events;
+pub mod items;
 pub mod live;
 pub mod lockfile;
 pub mod region;

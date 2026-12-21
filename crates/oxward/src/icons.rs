@@ -1,30 +1,41 @@
-//! Icons, fetched from the League client as a background task so
-//! champ select never waits for them. The window gets ready pixels and makes
-//! no calls of its own.
+//! Champion and item icons, fetched from the League client as a background
+//! task so the screen never waits for them. The window gets ready pixels and
+//! makes no calls of its own.
 //!
 //! The backend says which pictures are on screen over a `watch` channel,
 //! together with the client to ask; the icons come back over an `mpsc`
 //! channel, one per picture. The client serves them from its own game data
 //! (`/lol-game-data/assets`), so no internet request is involved.
+//!
+//! A champion's icon has a path that follows from its id. An item's doesn't,
+//! so the first item wanted loads the client's item list for the paths.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
-use oxward_lcu::{Credentials, LcuClient};
+use oxward_lcu::{Credentials, LcuClient, items};
 use oxward_ui::model::{Icon, Picture};
 use png::{BitDepth, ColorType, Transformations};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tracing::debug;
 
-/// The side the icons are kept at. The window draws them at about 24 points;
-/// 48 pixels cover a display scaled to 200%.
-const ICON_SIZE: u32 = 48;
+/// The side champion icons are kept at. The window draws them at about 24
+/// points; 48 pixels cover a display scaled to 200%.
+const CHAMPION_ICON_SIZE: u32 = 48;
 
-/// A larger picture is not a champion icon (they are 120 or so), and its
-/// pixels would take megabytes to decode.
+/// The same for item icons, which are drawn at about 16 points.
+const ITEM_ICON_SIZE: u32 = 32;
+
+/// The client's item list is large (some 680 KB) but local. A client that
+/// takes longer than this is hanging.
+const ITEM_LIST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A larger picture is not an icon (champions' are 120 or so, items' 64), and
+/// its pixels would take megabytes to decode.
 const MAX_SOURCE_SIDE: u32 = 1024;
 
 /// What the decoder may allocate besides the pixels, such as text chunks.
@@ -96,34 +107,87 @@ impl Icons {
     }
 }
 
+/// What is known about where the current client keeps its item icons.
+enum ItemPaths {
+    /// Not asked for yet.
+    NotLoaded,
+    /// Item id to icon path.
+    Loaded(HashMap<i64, String>),
+    /// The list didn't load; not asked again until failures are forgotten.
+    Failed,
+}
+
 /// Fetches what is wanted, one icon at a time (they are small and local).
-/// When the wanted set changes, the fetch under way is dropped and a new pass
-/// starts; that is safe because nothing is recorded until a fetch is done.
+/// When the wanted set changes, the icon fetch under way is dropped and a new
+/// pass starts; that is safe because nothing is recorded until a fetch is done.
 async fn run(mut wanted: watch::Receiver<Wanted>, arrived: mpsc::Sender<(Picture, Icon)>) {
     // Sent to the backend, which keeps them for the whole run: icons change
-    // with a patch, and a new champion's icon is a new id.
+    // with a patch, and a new champion's or item's icon is a new id.
     let mut sent: HashSet<Picture> = HashSet::new();
     // What this client could not give (no such icon, or it was busy or
     // closing), so it isn't asked again in a loop.
     let mut failed: HashSet<Picture> = HashSet::new();
-    let mut failed_for: Option<Credentials> = None;
+    let mut item_paths = ItemPaths::NotLoaded;
+    // The client `failed` and `item_paths` belong to.
+    let mut asked: Option<Credentials> = None;
 
     'wanted: loop {
         let current = wanted.borrow_and_update().clone();
-        // Another client, or no champ select any more: ask again next time.
+        // Another client, or nothing on screen any more: ask again next time.
+        // The item list itself stays good for as long as the client does.
         let credentials = current.client.as_ref().map(LcuClient::credentials);
-        if credentials != failed_for.as_ref() || current.pictures.is_empty() {
+        let other_client = credentials != asked.as_ref();
+        if other_client || current.pictures.is_empty() {
             failed.clear();
-            failed_for = credentials.cloned();
+            if other_client || matches!(item_paths, ItemPaths::Failed) {
+                item_paths = ItemPaths::NotLoaded;
+            }
+            asked = credentials.cloned();
         }
         if let Some(client) = &current.client {
-            let missing: Vec<Picture> = current
+            let mut missing: Vec<Picture> = current
                 .pictures
                 .iter()
                 .copied()
                 .filter(|picture| !sent.contains(picture) && !failed.contains(picture))
                 .collect();
+            // Champions first, so that they never wait for the item list.
+            missing.sort_by_key(|picture| matches!(picture, Picture::Item(_)));
             for picture in missing {
+                let (path, size) = match picture {
+                    Picture::Champion(id) => (
+                        format!("/lol-game-data/assets/v1/champion-icons/{id}.png"),
+                        CHAMPION_ICON_SIZE,
+                    ),
+                    Picture::Item(id) => match &item_paths {
+                        ItemPaths::NotLoaded => {
+                            // Not dropped when the wanted set changes: in a
+                            // game that can be every few seconds, and a load
+                            // that starts over each time might never finish.
+                            item_paths = match load_item_paths(client).await {
+                                Ok(paths) => ItemPaths::Loaded(paths),
+                                Err(e) => {
+                                    debug!("no item icons: {e:#}");
+                                    ItemPaths::Failed
+                                }
+                            };
+                            // The set may have changed meanwhile.
+                            continue 'wanted;
+                        }
+                        ItemPaths::Failed => {
+                            failed.insert(picture);
+                            continue;
+                        }
+                        ItemPaths::Loaded(paths) => match paths.get(&id) {
+                            Some(path) => (path.clone(), ITEM_ICON_SIZE),
+                            None => {
+                                debug!("no icon for {picture:?}: not in the item list");
+                                failed.insert(picture);
+                                continue;
+                            }
+                        },
+                    },
+                };
                 let fetched = tokio::select! {
                     changed = wanted.changed() => {
                         if changed.is_err() {
@@ -131,7 +195,7 @@ async fn run(mut wanted: watch::Receiver<Wanted>, arrived: mpsc::Sender<(Picture
                         }
                         continue 'wanted;
                     }
-                    fetched = fetch(client, picture) => fetched,
+                    fetched = fetch(client, &path, size) => fetched,
                 };
                 match fetched {
                     Ok(icon) => {
@@ -153,20 +217,23 @@ async fn run(mut wanted: watch::Receiver<Wanted>, arrived: mpsc::Sender<(Picture
     }
 }
 
+async fn load_item_paths(client: &LcuClient) -> Result<HashMap<i64, String>> {
+    tokio::time::timeout(ITEM_LIST_TIMEOUT, items::icon_paths(client))
+        .await
+        .context("the item list took too long")?
+        .context("the item list didn't load")
+}
+
 /// Asks the client for one icon and makes it ready to draw. The decoding is
 /// a fraction of a millisecond, so it runs right here.
-async fn fetch(client: &LcuClient, picture: Picture) -> Result<Icon> {
-    let path = match picture {
-        Picture::Champion(id) => format!("/lol-game-data/assets/v1/champion-icons/{id}.png"),
-        Picture::Item(_) => bail!("item icons are not fetched yet"),
-    };
-    let bytes = client.get_bytes(&path).await?;
-    decode(&bytes)
+async fn fetch(client: &LcuClient, path: &str, size: u32) -> Result<Icon> {
+    let bytes = client.get_bytes(path).await?;
+    decode(&bytes, size)
 }
 
 /// Decodes a PNG of any colour type into square RGBA pixels, shrunk to
-/// [`ICON_SIZE`] (smaller pictures are kept as they are).
-fn decode(png_bytes: &[u8]) -> Result<Icon> {
+/// `target` a side (smaller pictures are kept as they are).
+fn decode(png_bytes: &[u8], target: u32) -> Result<Icon> {
     let limits = png::Limits {
         bytes: DECODER_BYTES,
     };
@@ -185,8 +252,8 @@ fn decode(png_bytes: &[u8]) -> Result<Icon> {
     let rgba = to_rgba(&pixels[..frame.buffer_size()], frame.color_type)?;
 
     let side = width as usize;
-    let (size, rgba) = if width > ICON_SIZE {
-        (ICON_SIZE, shrink(&rgba, side, ICON_SIZE as usize))
+    let (size, rgba) = if width > target {
+        (target, shrink(&rgba, side, target as usize))
     } else {
         (width, rgba)
     };
@@ -268,14 +335,14 @@ fn to_byte(value: f32) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
+    use oxward_lcu::items::ITEMS_PATH;
+    use serde_json::{Value, json};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
 
-    use Picture::Champion;
+    use Picture::{Champion, Item};
 
     /// A PNG of `side` x `side` pixels in the given colour type and depth.
     fn png_of(
@@ -312,7 +379,7 @@ mod tests {
             None,
             &[10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120],
         );
-        let icon = decode(&bytes).unwrap();
+        let icon = decode(&bytes, CHAMPION_ICON_SIZE).unwrap();
         assert_eq!(icon.size, 2);
         assert_eq!(
             &icon.rgba[..],
@@ -325,10 +392,16 @@ mod tests {
     #[test]
     fn decodes_every_colour_type_to_rgba() {
         let rgba = png_of(1, ColorType::Rgba, BitDepth::Eight, None, &[1, 2, 3, 128]);
-        assert_eq!(&decode(&rgba).unwrap().rgba[..], [1, 2, 3, 128]);
+        assert_eq!(
+            &decode(&rgba, CHAMPION_ICON_SIZE).unwrap().rgba[..],
+            [1, 2, 3, 128]
+        );
 
         let grey = png_of(1, ColorType::Grayscale, BitDepth::Eight, None, &[77]);
-        assert_eq!(&decode(&grey).unwrap().rgba[..], [77, 77, 77, 255]);
+        assert_eq!(
+            &decode(&grey, CHAMPION_ICON_SIZE).unwrap().rgba[..],
+            [77, 77, 77, 255]
+        );
 
         let grey_alpha = png_of(
             1,
@@ -337,7 +410,10 @@ mod tests {
             None,
             &[77, 9],
         );
-        assert_eq!(&decode(&grey_alpha).unwrap().rgba[..], [77, 77, 77, 9]);
+        assert_eq!(
+            &decode(&grey_alpha, CHAMPION_ICON_SIZE).unwrap().rgba[..],
+            [77, 77, 77, 9]
+        );
 
         // 16 bits a sample: the high byte is kept.
         let wide = png_of(
@@ -347,7 +423,10 @@ mod tests {
             None,
             &[0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc],
         );
-        assert_eq!(&decode(&wide).unwrap().rgba[..], [0x12, 0x56, 0x9a, 255]);
+        assert_eq!(
+            &decode(&wide, CHAMPION_ICON_SIZE).unwrap().rgba[..],
+            [0x12, 0x56, 0x9a, 255]
+        );
 
         // A 2-bit palette: indexes 0 and 3 of four colours.
         let palette = vec![255, 0, 0, 0, 255, 0, 0, 0, 255, 9, 8, 7];
@@ -360,7 +439,7 @@ mod tests {
             &[0b0011_0000, 0b1100_0000],
         );
         assert_eq!(
-            &decode(&indexed).unwrap().rgba[..],
+            &decode(&indexed, CHAMPION_ICON_SIZE).unwrap().rgba[..],
             [
                 255, 0, 0, 255, 9, 8, 7, 255, //
                 9, 8, 7, 255, 255, 0, 0, 255
@@ -370,9 +449,12 @@ mod tests {
 
     #[test]
     fn shrinks_a_large_icon_to_the_icon_size() {
-        let icon = decode(&rgb_png(120, [200, 100, 50])).unwrap();
-        assert_eq!(icon.size, ICON_SIZE);
-        assert_eq!(icon.rgba.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
+        let icon = decode(&rgb_png(120, [200, 100, 50]), CHAMPION_ICON_SIZE).unwrap();
+        assert_eq!(icon.size, CHAMPION_ICON_SIZE);
+        assert_eq!(
+            icon.rgba.len(),
+            (CHAMPION_ICON_SIZE * CHAMPION_ICON_SIZE * 4) as usize
+        );
         // An even picture stays even: every pixel is the same colour.
         assert!(icon.rgba.chunks(4).all(|p| p == [200, 100, 50, 255]));
     }
@@ -386,7 +468,7 @@ mod tests {
         let mut writer = encoder.write_header().unwrap();
         writer.write_image_data(&[0; 8]).unwrap();
         writer.finish().unwrap();
-        let e = decode(&wide).unwrap_err();
+        let e = decode(&wide, CHAMPION_ICON_SIZE).unwrap_err();
         assert!(format!("{e:#}").contains("not square"), "{e:#}");
 
         let big = png_of(
@@ -396,14 +478,14 @@ mod tests {
             None,
             &vec![0; ((MAX_SOURCE_SIDE + 1) * (MAX_SOURCE_SIDE + 1)) as usize],
         );
-        let e = decode(&big).unwrap_err();
+        let e = decode(&big, CHAMPION_ICON_SIZE).unwrap_err();
         assert!(format!("{e:#}").contains("too large"), "{e:#}");
 
-        assert!(decode(b"definitely not a PNG").is_err());
-        assert!(decode(&[]).is_err());
+        assert!(decode(b"definitely not a PNG", CHAMPION_ICON_SIZE).is_err());
+        assert!(decode(&[], CHAMPION_ICON_SIZE).is_err());
         // Cut off in the middle of the pixels.
         let cut = rgb_png(8, [1, 2, 3]);
-        assert!(decode(&cut[..cut.len() - 20]).is_err());
+        assert!(decode(&cut[..cut.len() - 20], CHAMPION_ICON_SIZE).is_err());
     }
 
     /// Opaque grey pixels as RGBA.
@@ -504,7 +586,7 @@ mod tests {
             vec![Champion(266), Champion(999), Champion(103)],
         );
         let (first, icon) = icon_arrives(&mut icons).await;
-        assert_eq!((first, icon.size), (Champion(266), ICON_SIZE));
+        assert_eq!((first, icon.size), (Champion(266), CHAMPION_ICON_SIZE));
         assert_eq!(icon_arrives(&mut icons).await.0, Champion(103));
         nothing_arrives(&mut icons).await;
 
@@ -570,5 +652,162 @@ mod tests {
         changes.borrow_and_update();
         icons.want(None, vec![Champion(1)]);
         assert!(!changes.has_changed().unwrap());
+    }
+
+    fn item_icon_path(id: i64) -> String {
+        format!("/lol-game-data/assets/ASSETS/Items/Icons2D/{id}_Icon.png")
+    }
+
+    /// The item list as the client shapes it, with fields Oxward ignores.
+    fn item_list(ids: &[i64]) -> ResponseTemplate {
+        let entries: Vec<Value> = ids
+            .iter()
+            .map(|&id| json!({"id": id, "name": "Boots", "iconPath": item_icon_path(id)}))
+            .collect();
+        ResponseTemplate::new(200).set_body_json(entries)
+    }
+
+    /// Serves `body` at `at`, and checks that it is asked for `times`.
+    async fn serve(server: &MockServer, at: &str, body: ResponseTemplate, times: u64) {
+        Mock::given(method("GET"))
+            .and(path(at))
+            .respond_with(body)
+            .expect(times)
+            .mount(server)
+            .await;
+    }
+
+    fn image(side: u32) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_bytes(rgb_png(side, [10, 20, 30]))
+    }
+
+    #[tokio::test]
+    async fn item_icons_are_kept_smaller_than_champion_icons() {
+        let server = MockServer::start().await;
+        serve(&server, ITEMS_PATH, item_list(&[1001]), 1).await;
+        serve(&server, &item_icon_path(1001), image(64), 1).await;
+        serve(&server, &icon_path(266), image(120), 1).await;
+        let client = client_for(&server);
+        let mut icons = Icons::start();
+
+        icons.want(Some(&client), vec![Item(1001), Champion(266)]);
+        // The champion goes first: it doesn't need the item list.
+        let (first, icon) = icon_arrives(&mut icons).await;
+        assert_eq!((first, icon.size), (Champion(266), CHAMPION_ICON_SIZE));
+        let (second, icon) = icon_arrives(&mut icons).await;
+        assert_eq!((second, icon.size), (Item(1001), ITEM_ICON_SIZE));
+        assert_eq!(
+            icon.rgba.len(),
+            (ITEM_ICON_SIZE * ITEM_ICON_SIZE * 4) as usize
+        );
+    }
+
+    #[tokio::test]
+    async fn the_item_list_is_asked_once_a_client() {
+        let first = MockServer::start().await;
+        serve(&first, ITEMS_PATH, item_list(&[1, 2, 3]), 1).await;
+        for id in [1, 2, 3] {
+            serve(&first, &item_icon_path(id), image(64), 1).await;
+        }
+        let second = MockServer::start().await;
+        serve(&second, ITEMS_PATH, item_list(&[4]), 1).await;
+        serve(&second, &item_icon_path(4), image(64), 1).await;
+        let mut icons = Icons::start();
+
+        let client = client_for(&first);
+        icons.want(Some(&client), vec![Item(1), Item(2)]);
+        assert_eq!(icon_arrives(&mut icons).await.0, Item(1));
+        assert_eq!(icon_arrives(&mut icons).await.0, Item(2));
+        // Nothing wanted in between doesn't drop a list that loaded.
+        icons.want(Some(&client), vec![]);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        icons.want(Some(&client), vec![Item(3)]);
+        assert_eq!(icon_arrives(&mut icons).await.0, Item(3));
+
+        icons.want(Some(&client_for(&second)), vec![Item(4)]);
+        assert_eq!(icon_arrives(&mut icons).await.0, Item(4));
+    }
+
+    #[tokio::test]
+    async fn a_failed_item_list_is_asked_again_only_after_nothing_was_wanted() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(ITEMS_PATH))
+            .respond_with(ResponseTemplate::new(500))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        serve(&server, ITEMS_PATH, item_list(&[1, 2, 3]), 1).await;
+        serve(&server, &item_icon_path(1), image(64), 1).await;
+        serve(&server, &icon_path(5), image(48), 1).await;
+        serve(&server, &icon_path(6), image(48), 1).await;
+        let client = client_for(&server);
+        let mut icons = Icons::start();
+
+        icons.want(Some(&client), vec![Item(1), Item(2), Champion(5)]);
+        assert_eq!(icon_arrives(&mut icons).await.0, Champion(5));
+        nothing_arrives(&mut icons).await;
+        // Other items, and another champion: the list is left alone.
+        icons.want(Some(&client), vec![Item(3), Champion(6)]);
+        assert_eq!(icon_arrives(&mut icons).await.0, Champion(6));
+        nothing_arrives(&mut icons).await;
+
+        icons.want(Some(&client), vec![]);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        icons.want(Some(&client), vec![Item(1)]);
+        assert_eq!(icon_arrives(&mut icons).await.0, Item(1));
+    }
+
+    #[tokio::test]
+    async fn an_unknown_item_and_a_path_outside_the_assets_are_not_requested() {
+        let server = MockServer::start().await;
+        let list = json!([
+            {"id": 1, "iconPath": "/lol-summoner/v1/current-summoner"},
+            {"id": 2, "iconPath": null},
+            {"name": "no id"},
+            {"id": 3, "iconPath": item_icon_path(3)},
+        ]);
+        let list = ResponseTemplate::new(200).set_body_json(list);
+        serve(&server, ITEMS_PATH, list, 1).await;
+        serve(&server, &item_icon_path(3), image(64), 1).await;
+        let client = client_for(&server);
+        let mut icons = Icons::start();
+
+        icons.want(Some(&client), vec![Item(9), Item(1), Item(2), Item(3)]);
+        assert_eq!(icon_arrives(&mut icons).await.0, Item(3));
+        nothing_arrives(&mut icons).await;
+        // The list and the one good icon, nothing else.
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn champions_alone_never_load_the_item_list() {
+        let server = MockServer::start().await;
+        serve(&server, ITEMS_PATH, item_list(&[1]), 0).await;
+        serve(&server, &icon_path(5), image(48), 1).await;
+        let client = client_for(&server);
+        let mut icons = Icons::start();
+
+        icons.want(Some(&client), vec![Champion(5)]);
+        assert_eq!(icon_arrives(&mut icons).await.0, Champion(5));
+        nothing_arrives(&mut icons).await;
+    }
+
+    #[tokio::test]
+    async fn a_changed_set_does_not_drop_the_item_list_load() {
+        let server = MockServer::start().await;
+        let slow = item_list(&[1, 2]).set_delay(Duration::from_millis(200));
+        serve(&server, ITEMS_PATH, slow, 1).await;
+        serve(&server, &item_icon_path(2), image(64), 1).await;
+        let client = client_for(&server);
+        let mut icons = Icons::start();
+
+        icons.want(Some(&client), vec![Item(1)]);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // Item 1 is gone from the screen before the list is in.
+        icons.want(Some(&client), vec![Item(2)]);
+        assert_eq!(icon_arrives(&mut icons).await.0, Item(2));
+        nothing_arrives(&mut icons).await;
     }
 }
