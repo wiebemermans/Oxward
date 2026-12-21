@@ -91,7 +91,7 @@ pub async fn run(
                 Update::Unavailable(id) => state.player_unavailable(id),
                 Update::KeyRejected => {}
             },
-            (id, icon) = icons.next() => state.icon(id, icon),
+            (picture, icon) = icons.next() => state.icon(picture, icon),
             command = next_command(&mut commands) => match command {
                 Command::ReloadKey => {
                     riot.reload(&Config::load(), lcu.as_ref()).await;

@@ -12,7 +12,7 @@ use oxward_riot::league::{FLEX_QUEUE_ID, LeagueEntry, RANKED_FLEX};
 use oxward_riot::players::{PlayerInfo, RiotId};
 use oxward_ui::model::{
     Ally, ChampSelect, Champion, ChampionStats, Client, Enemy, Icon, Lookup, Mastery, Phase,
-    PlayerStats, Position, Rank, RiotStatus, Snapshot, Source, Timer,
+    Picture, PlayerStats, Position, Rank, RiotStatus, Snapshot, Source, Timer,
 };
 use tracing::debug;
 
@@ -30,10 +30,10 @@ pub struct State {
     /// lookup failed.
     players: HashMap<RiotId, Option<PlayerInfo>>,
     riot: RiotStatus,
-    /// Champion icons fetched so far, kept for the whole run. Behind an
+    /// Icons fetched so far, kept for the whole run. Behind an
     /// `Arc` so a snapshot is one pointer clone; adding an icon copies the
     /// map (of pointers to pixels) only while a snapshot still holds it.
-    icons: Arc<HashMap<i64, Icon>>,
+    icons: Arc<HashMap<Picture, Icon>>,
     source: Source,
     demo: bool,
 }
@@ -62,9 +62,9 @@ impl State {
         self.riot = riot;
     }
 
-    /// A champion's icon arrived.
-    pub fn icon(&mut self, id: i64, icon: Icon) {
-        Arc::make_mut(&mut self.icons).insert(id, icon);
+    /// An icon arrived.
+    pub fn icon(&mut self, picture: Picture, icon: Icon) {
+        Arc::make_mut(&mut self.icons).insert(picture, icon);
     }
 
     /// Live client or a replay; views label what isn't live.
@@ -171,9 +171,9 @@ impl State {
             .unwrap_or_default()
     }
 
-    /// The champions the screen shows, to fetch icons for: the allies' (hovered
+    /// The icons the screen shows, in the order to fetch them: the allies' (hovered
     /// or locked) first, then the locked enemies, then the bans. Each once.
-    pub fn wanted_icons(&self) -> Vec<i64> {
+    pub fn wanted_icons(&self) -> Vec<Picture> {
         let Some((session, _)) = &self.session else {
             return Vec::new();
         };
@@ -185,14 +185,15 @@ impl State {
             .iter()
             .chain(&session.bans.their_team_bans)
             .copied();
-        let mut ids = Vec::new();
+        let mut pictures = Vec::new();
         // 0 and -1 mean "no champion", the same test as `champion` below.
         for id in allies.chain(enemies).chain(bans).filter(|id| *id > 0) {
-            if !ids.contains(&id) {
-                ids.push(id);
+            let picture = Picture::Champion(id);
+            if !pictures.contains(&picture) {
+                pictures.push(picture);
             }
         }
-        ids
+        pictures
     }
 
     fn end_champ_select(&mut self) {
@@ -545,16 +546,20 @@ mod tests {
         }
     }
 
+    fn champions(ids: &[i64]) -> Vec<Picture> {
+        ids.iter().copied().map(Picture::Champion).collect()
+    }
+
     #[test]
     fn wants_icons_for_what_the_screen_shows_and_nothing_else() {
         let session: Session = serde_json::from_str(SESSION_JSON).unwrap();
         let mut state = State::new(Champions::default());
-        assert_eq!(state.wanted_icons(), Vec::<i64>::new());
+        assert_eq!(state.wanted_icons(), []);
 
         state.champ_select(session);
         // The allies' (locked 266, hovered 64), then the enemy's 86, then the
         // bans; the empty ban (0) and the unpicked slots are left out.
-        assert_eq!(state.wanted_icons(), [266, 64, 86, 238, 157]);
+        assert_eq!(state.wanted_icons(), champions(&[266, 64, 86, 238, 157]));
 
         // A champion shown twice is wanted once.
         state.champ_select(
@@ -564,10 +569,10 @@ mod tests {
             )
             .unwrap(),
         );
-        assert_eq!(state.wanted_icons(), [5]);
+        assert_eq!(state.wanted_icons(), champions(&[5]));
 
         state.disconnected();
-        assert_eq!(state.wanted_icons(), Vec::<i64>::new());
+        assert_eq!(state.wanted_icons(), []);
     }
 
     #[test]
@@ -576,10 +581,10 @@ mod tests {
         let before = state.snapshot();
         assert!(before.icons.is_empty());
 
-        state.icon(266, icon(2));
+        state.icon(Picture::Champion(266), icon(2));
         // A snapshot already handed out keeps what it had.
         assert!(before.icons.is_empty());
-        assert_eq!(state.snapshot().icons[&266], icon(2));
+        assert_eq!(state.snapshot().icons[&Picture::Champion(266)], icon(2));
 
         // Icons outlive the client and the champ select.
         state.connected();

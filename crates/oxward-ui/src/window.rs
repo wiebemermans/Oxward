@@ -177,7 +177,7 @@ struct App {
     /// Alive for as long as the icon should be; `None` if it could not be made.
     tray: Option<Tray>,
     requests: Arc<Requests>,
-    /// Champion icons uploaded so far.
+    /// Icons uploaded so far.
     textures: Textures,
     /// Until the first pass, when `start_hidden` is acted on.
     first_pass: bool,

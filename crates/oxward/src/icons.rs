@@ -1,10 +1,10 @@
-//! Champion icons, fetched from the League client as a background task so
+//! Icons, fetched from the League client as a background task so
 //! champ select never waits for them. The window gets ready pixels and makes
 //! no calls of its own.
 //!
-//! The backend says which champions are on screen over a `watch` channel,
+//! The backend says which pictures are on screen over a `watch` channel,
 //! together with the client to ask; the icons come back over an `mpsc`
-//! channel, one per champion. The client serves them from its own game data
+//! channel, one per picture. The client serves them from its own game data
 //! (`/lol-game-data/assets`), so no internet request is involved.
 
 use std::collections::HashSet;
@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
 use oxward_lcu::{Credentials, LcuClient};
-use oxward_ui::model::Icon;
+use oxward_ui::model::{Icon, Picture};
 use png::{BitDepth, ColorType, Transformations};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -35,15 +35,15 @@ const DECODER_BYTES: usize = 8 << 20;
 struct Wanted {
     /// `None` while no client is running.
     client: Option<LcuClient>,
-    /// Champion ids, the ones to show first first.
-    ids: Vec<i64>,
+    /// The ones to show first first.
+    pictures: Vec<Picture>,
 }
 
 /// The icon side of the app: asks for the icons that are wanted and hands
 /// back each one once it is decoded.
 pub struct Icons {
     wanted: watch::Sender<Wanted>,
-    arrived: mpsc::Receiver<(i64, Icon)>,
+    arrived: mpsc::Receiver<(Picture, Icon)>,
     handle: JoinHandle<()>,
 }
 
@@ -66,28 +66,28 @@ impl Icons {
         }
     }
 
-    /// Asks for the icons of these champions from `client`; those already
+    /// Asks for these icons from `client`; those already
     /// fetched are skipped. Repeating the same request is free.
-    pub fn want(&self, client: Option<&LcuClient>, ids: Vec<i64>) {
+    pub fn want(&self, client: Option<&LcuClient>, pictures: Vec<Picture>) {
         self.wanted.send_if_modified(|current| {
             // The same credentials are the same client, even when a dropped
             // socket made the connection manager hand over a new `LcuClient`.
             let same_client = current.client.as_ref().map(LcuClient::credentials)
                 == client.map(LcuClient::credentials);
-            let same = same_client && current.ids == ids;
+            let same = same_client && current.pictures == pictures;
             if !same {
                 *current = Wanted {
                     client: client.cloned(),
-                    ids,
+                    pictures,
                 };
             }
             !same
         });
     }
 
-    /// The next icon, with its champion id. Waits forever when there is
+    /// The next icon, with what it shows. Waits forever when there is
     /// none, so it can sit in a `select!`.
-    pub async fn next(&mut self) -> (i64, Icon) {
+    pub async fn next(&mut self) -> (Picture, Icon) {
         match self.arrived.recv().await {
             Some(icon) => icon,
             // The task ended, which it only does when this side is gone.
@@ -99,31 +99,31 @@ impl Icons {
 /// Fetches what is wanted, one icon at a time (they are small and local).
 /// When the wanted set changes, the fetch under way is dropped and a new pass
 /// starts; that is safe because nothing is recorded until a fetch is done.
-async fn run(mut wanted: watch::Receiver<Wanted>, arrived: mpsc::Sender<(i64, Icon)>) {
+async fn run(mut wanted: watch::Receiver<Wanted>, arrived: mpsc::Sender<(Picture, Icon)>) {
     // Sent to the backend, which keeps them for the whole run: icons change
     // with a patch, and a new champion's icon is a new id.
-    let mut sent: HashSet<i64> = HashSet::new();
+    let mut sent: HashSet<Picture> = HashSet::new();
     // What this client could not give (no such icon, or it was busy or
     // closing), so it isn't asked again in a loop.
-    let mut failed: HashSet<i64> = HashSet::new();
+    let mut failed: HashSet<Picture> = HashSet::new();
     let mut failed_for: Option<Credentials> = None;
 
     'wanted: loop {
         let current = wanted.borrow_and_update().clone();
         // Another client, or no champ select any more: ask again next time.
         let credentials = current.client.as_ref().map(LcuClient::credentials);
-        if credentials != failed_for.as_ref() || current.ids.is_empty() {
+        if credentials != failed_for.as_ref() || current.pictures.is_empty() {
             failed.clear();
             failed_for = credentials.cloned();
         }
         if let Some(client) = &current.client {
-            let missing: Vec<i64> = current
-                .ids
+            let missing: Vec<Picture> = current
+                .pictures
                 .iter()
                 .copied()
-                .filter(|id| !sent.contains(id) && !failed.contains(id))
+                .filter(|picture| !sent.contains(picture) && !failed.contains(picture))
                 .collect();
-            for id in missing {
+            for picture in missing {
                 let fetched = tokio::select! {
                     changed = wanted.changed() => {
                         if changed.is_err() {
@@ -131,18 +131,18 @@ async fn run(mut wanted: watch::Receiver<Wanted>, arrived: mpsc::Sender<(i64, Ic
                         }
                         continue 'wanted;
                     }
-                    fetched = fetch(client, id) => fetched,
+                    fetched = fetch(client, picture) => fetched,
                 };
                 match fetched {
                     Ok(icon) => {
-                        if arrived.send((id, icon)).await.is_err() {
+                        if arrived.send((picture, icon)).await.is_err() {
                             return;
                         }
-                        sent.insert(id);
+                        sent.insert(picture);
                     }
                     Err(e) => {
-                        debug!("no icon for champion {id}: {e:#}");
-                        failed.insert(id);
+                        debug!("no icon for {picture:?}: {e:#}");
+                        failed.insert(picture);
                     }
                 }
             }
@@ -153,10 +153,13 @@ async fn run(mut wanted: watch::Receiver<Wanted>, arrived: mpsc::Sender<(i64, Ic
     }
 }
 
-/// Asks the client for one champion's icon and makes it ready to draw. The
-/// decoding is a fraction of a millisecond, so it runs right here.
-async fn fetch(client: &LcuClient, id: i64) -> Result<Icon> {
-    let path = format!("/lol-game-data/assets/v1/champion-icons/{id}.png");
+/// Asks the client for one icon and makes it ready to draw. The decoding is
+/// a fraction of a millisecond, so it runs right here.
+async fn fetch(client: &LcuClient, picture: Picture) -> Result<Icon> {
+    let path = match picture {
+        Picture::Champion(id) => format!("/lol-game-data/assets/v1/champion-icons/{id}.png"),
+        Picture::Item(_) => bail!("item icons are not fetched yet"),
+    };
     let bytes = client.get_bytes(&path).await?;
     decode(&bytes)
 }
@@ -271,6 +274,8 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
+
+    use Picture::Champion;
 
     /// A PNG of `side` x `side` pixels in the given colour type and depth.
     fn png_of(
@@ -456,7 +461,7 @@ mod tests {
         LcuClient::new(credentials).unwrap()
     }
 
-    async fn icon_arrives(icons: &mut Icons) -> (i64, Icon) {
+    async fn icon_arrives(icons: &mut Icons) -> (Picture, Icon) {
         tokio::time::timeout(Duration::from_secs(5), icons.next())
             .await
             .expect("an icon")
@@ -494,16 +499,25 @@ mod tests {
         let mut icons = Icons::start();
 
         // The broken one in the middle doesn't hold up the next one.
-        icons.want(Some(&client), vec![266, 999, 103]);
+        icons.want(
+            Some(&client),
+            vec![Champion(266), Champion(999), Champion(103)],
+        );
         let (first, icon) = icon_arrives(&mut icons).await;
-        assert_eq!((first, icon.size), (266, ICON_SIZE));
-        assert_eq!(icon_arrives(&mut icons).await.0, 103);
+        assert_eq!((first, icon.size), (Champion(266), ICON_SIZE));
+        assert_eq!(icon_arrives(&mut icons).await.0, Champion(103));
         nothing_arrives(&mut icons).await;
 
         // The same request again, and a new request that includes the same
         // champions: nothing is fetched twice, the failure included.
-        icons.want(Some(&client), vec![266, 999, 103]);
-        icons.want(Some(&client), vec![103, 999, 266]);
+        icons.want(
+            Some(&client),
+            vec![Champion(266), Champion(999), Champion(103)],
+        );
+        icons.want(
+            Some(&client),
+            vec![Champion(103), Champion(999), Champion(266)],
+        );
         nothing_arrives(&mut icons).await;
         // `server` checks the request counts when it is dropped.
     }
@@ -528,20 +542,20 @@ mod tests {
         let client = client_for(&server);
         let mut icons = Icons::start();
 
-        icons.want(Some(&client), vec![7]);
+        icons.want(Some(&client), vec![Champion(7)]);
         nothing_arrives(&mut icons).await;
         // Nothing is wanted between two champ selects; the task needs a
         // moment to notice, or the two requests merge into one.
         icons.want(Some(&client), vec![]);
         tokio::time::sleep(Duration::from_millis(50)).await;
-        icons.want(Some(&client), vec![7]);
-        assert_eq!(icon_arrives(&mut icons).await.0, 7);
+        icons.want(Some(&client), vec![Champion(7)]);
+        assert_eq!(icon_arrives(&mut icons).await.0, Champion(7));
     }
 
     #[tokio::test]
     async fn nothing_is_fetched_without_a_client() {
         let mut icons = Icons::start();
-        icons.want(None, vec![1, 2, 3]);
+        icons.want(None, vec![Champion(1), Champion(2), Champion(3)]);
         nothing_arrives(&mut icons).await;
     }
 
@@ -551,10 +565,10 @@ mod tests {
         let mut changes = icons.wanted.subscribe();
         icons.want(None, vec![]);
         assert!(!changes.has_changed().unwrap());
-        icons.want(None, vec![1]);
+        icons.want(None, vec![Champion(1)]);
         assert!(changes.has_changed().unwrap());
         changes.borrow_and_update();
-        icons.want(None, vec![1]);
+        icons.want(None, vec![Champion(1)]);
         assert!(!changes.has_changed().unwrap());
     }
 }

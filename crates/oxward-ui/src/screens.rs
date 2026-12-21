@@ -124,10 +124,11 @@ fn champ_select(ui: &mut Ui, select: &ChampSelect, pictures: &mut Pictures, now:
                 POSITION_WIDTH
             };
             // Like the position column: only there when some ally has an icon.
-            let icon_column = select
-                .allies
-                .iter()
-                .any(|a| a.champion.as_ref().is_some_and(|c| pictures.has(c.id)));
+            let icon_column = select.allies.iter().any(|a| {
+                a.champion
+                    .as_ref()
+                    .is_some_and(|c| pictures.has(c.picture()))
+            });
             for ally in &select.allies {
                 ally_block(ui, ally, width, icon_column, pictures);
                 ui.add_space(8.0);
@@ -176,7 +177,7 @@ fn icon_row(ui: &mut Ui, pictures: &mut Pictures, champions: &[Champion]) {
 /// as names, so a line never mixes the two. `None` is a slot with no
 /// champion yet.
 fn show_as_icons(pictures: &Pictures, slots: &[Option<&Champion>]) -> bool {
-    slots.iter().any(Option::is_some) && slots.iter().flatten().all(|c| pictures.has(c.id))
+    slots.iter().any(Option::is_some) && slots.iter().flatten().all(|c| pictures.has(c.picture()))
 }
 
 /// A champion's icon, `size` points square, with the name as hover text.
@@ -188,7 +189,7 @@ fn champion_icon(
     size: f32,
     tint: Color32,
 ) -> bool {
-    let Some(image) = pictures.image(ui.ctx(), champion.id, size) else {
+    let Some(image) = pictures.image(ui.ctx(), champion.picture(), size) else {
         return false;
     };
     ui.add(image.corner_radius(3.0).tint(tint))
@@ -530,7 +531,7 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
 
-    use crate::model::{ChampSelect, Icon, Timer};
+    use crate::model::{ChampSelect, Icon, Picture, Timer};
     use crate::textures::Textures;
 
     use super::*;
@@ -542,6 +543,13 @@ mod tests {
         }
     }
 
+    /// Icons for these champions.
+    fn icons(ids: &[i64]) -> HashMap<Picture, Icon> {
+        ids.iter()
+            .map(|id| (Picture::Champion(*id), icon()))
+            .collect()
+    }
+
     fn icon() -> Icon {
         Icon {
             size: 2,
@@ -551,7 +559,7 @@ mod tests {
 
     #[test]
     fn a_line_is_drawn_as_icons_only_when_every_champion_has_one() {
-        let icons = HashMap::from([(1, icon()), (2, icon())]);
+        let icons = icons(&[1, 2]);
         let mut textures = Textures::default();
         let pictures = Pictures::new(&mut textures, &icons);
         let (a, b, without) = (champion(1), champion(2), champion(3));
@@ -599,7 +607,7 @@ mod tests {
         };
         let ctx = egui::Context::default();
         let mut textures = Textures::default();
-        let frame = |icons: &HashMap<i64, Icon>, textures: &mut Textures| {
+        let frame = |icons: &HashMap<Picture, Icon>, textures: &mut Textures| {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -617,7 +625,7 @@ mod tests {
         assert_eq!(textures.uploaded(), 0);
         // Icons for some champions: those are uploaded, once, however often
         // they are drawn. Champion 3 has none, so its line stays names.
-        let icons = HashMap::from([(1, icon()), (2, icon())]);
+        let icons = icons(&[1, 2]);
         frame(&icons, &mut textures);
         frame(&icons, &mut textures);
         assert_eq!(textures.uploaded(), 2);

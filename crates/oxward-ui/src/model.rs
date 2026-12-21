@@ -18,14 +18,24 @@ pub struct Snapshot {
     /// True only while showing made-up player data, so a view can label it.
     /// Demo data never mixes with live data (see `--demo`).
     pub demo: bool,
-    /// Champion icons by champion id, for the ones fetched so far. One shared
-    /// map rather than a field on every [`Champion`]: the icons arrive later
-    /// than the names, and each snapshot only clones this pointer.
-    pub icons: Arc<HashMap<i64, Icon>>,
+    /// The icons fetched so far. One shared map rather than a field on every
+    /// [`Champion`]: the icons arrive later than the names, and each snapshot
+    /// only clones this pointer.
+    pub icons: Arc<HashMap<Picture, Icon>>,
 }
 
-/// A champion's icon as ready pixels, so the window makes no calls and no
-/// decoding of its own.
+/// What an icon shows. Champions and items have ids of their own, and the
+/// two overlap (champion 1001 could exist one day; item 1001 does).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Picture {
+    /// A champion, by its id.
+    Champion(i64),
+    /// An item, by its id.
+    Item(i64),
+}
+
+/// An icon as ready pixels, so the window makes no calls and no decoding of
+/// its own.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Icon {
     /// Width and height in pixels; icons are square.
@@ -148,6 +158,13 @@ pub struct Champion {
     pub id: i64,
     /// From the client's champion list, or `#id` when it isn't there.
     pub name: String,
+}
+
+impl Champion {
+    /// The key of this champion's icon in [`Snapshot::icons`].
+    pub fn picture(&self) -> Picture {
+        Picture::Champion(self.id)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
