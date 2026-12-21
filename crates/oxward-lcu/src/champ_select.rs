@@ -94,42 +94,115 @@ pub struct Bans {
     pub their_team_bans: Vec<i64>,
 }
 
-/// Champion id → name, read from the client's own game data, so it always
-/// matches the installed patch and needs no internet request.
-#[derive(Clone, Debug, Default)]
-pub struct Champions(HashMap<i64, String>);
+/// One entry of the client's `champion-summary.json`. Only the fields Oxward
+/// uses are kept, and `alias` may be missing in files saved by older versions.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct ChampionSummary {
+    pub id: i64,
+    pub name: String,
+    /// The internal name the game's API uses, such as `MonkeyKing`.
+    #[serde(default)]
+    pub alias: String,
+}
 
-#[derive(Deserialize)]
-struct ChampionSummary {
-    id: i64,
+#[derive(Clone, Debug, Default)]
+struct ChampionEntry {
     name: String,
+    alias: String,
+}
+
+/// Champion id → name and alias, read from the client's own game data, so it
+/// always matches the installed patch and needs no internet request. The game's
+/// API names champions by alias (in any letter case), so there is also an
+/// alias → id lookup.
+#[derive(Clone, Debug, Default)]
+pub struct Champions {
+    entries: HashMap<i64, ChampionEntry>,
+    /// Lower-cased alias → id. If two champions share an alias, the lowest id wins.
+    ids_by_alias: HashMap<String, i64>,
 }
 
 impl Champions {
     pub async fn fetch(client: &LcuClient) -> Result<Self> {
         let list: Vec<ChampionSummary> = client.get(CHAMPION_SUMMARY_PATH).await?;
-        Ok(Self::from_pairs(list.into_iter().map(|c| (c.id, c.name))))
+        Ok(Self::from_summaries(list))
     }
 
+    /// Builds the lookups from the client's entries. Ids of 0 or below are
+    /// placeholders such as `-1` for "none", so they are skipped.
+    pub fn from_summaries(summaries: impl IntoIterator<Item = ChampionSummary>) -> Self {
+        let entries: HashMap<i64, ChampionEntry> = summaries
+            .into_iter()
+            .filter(|c| c.id > 0)
+            .map(|c| {
+                (
+                    c.id,
+                    ChampionEntry {
+                        name: c.name,
+                        alias: c.alias,
+                    },
+                )
+            })
+            .collect();
+        // Built from the final map, not the input, so the result doesn't depend
+        // on the order of the input and a repeated id can't leave a stale alias.
+        let mut ids_by_alias: HashMap<String, i64> = HashMap::new();
+        for (id, entry) in &entries {
+            if !entry.alias.is_empty() {
+                ids_by_alias
+                    .entry(entry.alias.to_lowercase())
+                    .and_modify(|best| *best = (*best).min(*id))
+                    .or_insert(*id);
+            }
+        }
+        Self {
+            entries,
+            ids_by_alias,
+        }
+    }
+
+    /// Builds the lookups from `(id, name)` pairs, without aliases.
     pub fn from_pairs(pairs: impl IntoIterator<Item = (i64, String)>) -> Self {
-        Self(pairs.into_iter().filter(|(id, _)| *id > 0).collect())
+        Self::from_summaries(pairs.into_iter().map(|(id, name)| ChampionSummary {
+            id,
+            name,
+            alias: String::new(),
+        }))
     }
 
     pub fn name(&self, id: i64) -> Option<&str> {
-        self.0.get(&id).map(String::as_str)
+        self.entries.get(&id).map(|e| e.name.as_str())
+    }
+
+    /// The internal name (`MonkeyKing`), or `None` when unknown or not saved.
+    pub fn alias(&self, id: i64) -> Option<&str> {
+        self.entries
+            .get(&id)
+            .map(|e| e.alias.as_str())
+            .filter(|alias| !alias.is_empty())
+    }
+
+    /// The champion id for an alias, ignoring letter case.
+    pub fn id_by_alias(&self, alias: &str) -> Option<i64> {
+        if alias.is_empty() {
+            return None;
+        }
+        self.ids_by_alias.get(&alias.to_lowercase()).copied()
     }
 
     /// Every known champion as `(id, name)`, in no particular order.
     pub fn iter(&self) -> impl Iterator<Item = (i64, &str)> {
-        self.0.iter().map(|(id, name)| (*id, name.as_str()))
+        self.entries
+            .iter()
+            .map(|(id, entry)| (*id, entry.name.as_str()))
     }
 
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.entries.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.entries.is_empty()
     }
 }
 
@@ -206,5 +279,77 @@ mod tests {
         pairs.sort_unstable();
         assert_eq!(pairs, [(103, "Ahri"), (222, "Jinx")]);
         assert_eq!(Champions::default().iter().count(), 0);
+    }
+
+    fn summary(id: i64, name: &str, alias: &str) -> ChampionSummary {
+        ChampionSummary {
+            id,
+            name: name.into(),
+            alias: alias.into(),
+        }
+    }
+
+    #[test]
+    fn finds_champions_by_alias_in_any_letter_case() {
+        let champs = Champions::from_summaries([
+            summary(62, "Wukong", "MonkeyKing"),
+            summary(9, "Fiddlesticks", "FiddleSticks"),
+            summary(999, "Jade Annie", "Jade_Annie"),
+        ]);
+        assert_eq!(champs.id_by_alias("MonkeyKing"), Some(62));
+        assert_eq!(champs.id_by_alias("monkeyking"), Some(62));
+        assert_eq!(champs.id_by_alias("Fiddlesticks"), Some(9));
+        assert_eq!(champs.id_by_alias("FiddleSticks"), Some(9));
+        assert_eq!(champs.id_by_alias("Jade_Annie"), Some(999));
+        assert_eq!(champs.alias(62), Some("MonkeyKing"));
+        assert_eq!(champs.name(62), Some("Wukong"));
+    }
+
+    #[test]
+    fn unknown_and_empty_aliases_are_not_found() {
+        let champs = Champions::from_summaries([
+            summary(62, "Wukong", "MonkeyKing"),
+            summary(-1, "None", "None"),
+            summary(7, "Nameless", ""),
+        ]);
+        assert_eq!(champs.id_by_alias("Nobody"), None);
+        assert_eq!(champs.id_by_alias(""), None);
+        // Skipped with its id, so its alias is not found either.
+        assert_eq!(champs.id_by_alias("None"), None);
+        assert_eq!(champs.alias(-1), None);
+        // No alias saved for this one.
+        assert_eq!(champs.alias(7), None);
+        assert_eq!(champs.name(7), Some("Nameless"));
+        assert_eq!(champs.len(), 2);
+    }
+
+    #[test]
+    fn shared_alias_resolves_to_the_lowest_id_in_either_order() {
+        let a = summary(30, "Alpha", "Shared");
+        let b = summary(5, "Beta", "shared");
+        for input in [vec![a.clone(), b.clone()], vec![b, a]] {
+            let champs = Champions::from_summaries(input);
+            assert_eq!(champs.id_by_alias("SHARED"), Some(5));
+            assert_eq!(champs.id_by_alias("shared"), Some(5));
+        }
+    }
+
+    #[test]
+    fn pairs_have_no_aliases() {
+        let champs = Champions::from_pairs([(103, "Ahri".into())]);
+        assert_eq!(champs.alias(103), None);
+        assert_eq!(champs.id_by_alias("Ahri"), None);
+    }
+
+    #[test]
+    fn champion_summary_reads_with_or_without_an_alias() {
+        let old: ChampionSummary = serde_json::from_str(r#"{"id": 1, "name": "Annie"}"#).unwrap();
+        assert_eq!(old, summary(1, "Annie", ""));
+        // Fields Oxward doesn't use are ignored.
+        let new: ChampionSummary = serde_json::from_str(
+            r#"{"id": 62, "name": "Wukong", "alias": "MonkeyKing", "roles": ["fighter"], "squarePortraitPath": "/x.png"}"#,
+        )
+        .unwrap();
+        assert_eq!(new, summary(62, "Wukong", "MonkeyKing"));
     }
 }
