@@ -9,11 +9,14 @@ use std::path::{Path, PathBuf};
 
 use oxward_lcu::LcuEvent;
 use oxward_lcu::champ_select::{SESSION_PATH, Session};
-use serde_json::Value;
+use oxward_lcu::live::{ACTIVE_PLAYER_NAME_PATH, PLAYER_LIST_PATH, Player};
+use serde_json::{Map, Value};
 
 const GAMEFLOW_PHASE_PATH: &str = "/lol-gameflow/v1/gameflow-phase";
 /// A recording bigger than this is hard to review and bloats the repository.
 const MAX_BYTES: u64 = 300 * 1024;
+/// The recorder's stand-ins for numeric ids stay below this.
+const MAX_FAKE_ID: u64 = 1_000_000;
 
 fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -110,6 +113,53 @@ fn recordings_are_small() {
     }
 }
 
+/// `prefix` followed by digits only.
+fn is_stand_in(text: &str, prefix: &str) -> bool {
+    text.strip_prefix(prefix)
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn is_tag(tag: &str) -> bool {
+    tag.is_empty() || is_stand_in(tag, "TAG")
+}
+
+/// A name, or a whole Riot ID, as the recorder leaves it. In streamer mode the
+/// game puts champion names where names belong, and the recorder keeps those:
+/// `champions` are the ones allowed here.
+fn is_redacted_name(text: &str, champions: &[String]) -> bool {
+    let (name, tag) = text.rsplit_once('#').unwrap_or((text, ""));
+    let champion = champions.contains(&name.trim().to_lowercase());
+    (name.is_empty() || is_stand_in(name, "Player") || champion) && is_tag(tag)
+}
+
+/// The champion's name and key of a player row, lowercase.
+fn row_champions(row: &Map<String, Value>) -> Vec<String> {
+    let name = row.get("championName").and_then(Value::as_str);
+    let key = row
+        .get("rawChampionName")
+        .and_then(Value::as_str)
+        .and_then(|raw| raw.strip_prefix("game_character_displayname_"));
+    [name, key]
+        .into_iter()
+        .flatten()
+        .map(|champion| champion.trim().to_lowercase())
+        .filter(|champion| !champion.is_empty())
+        .collect()
+}
+
+/// An id is a small number, maybe as a string, or the stand-in for a word.
+fn is_fake_id(value: &Value) -> bool {
+    let small = |id: Option<u64>| id.is_some_and(|id| id < MAX_FAKE_ID);
+    match value {
+        Value::Number(n) => small(n.as_u64()),
+        Value::String(text) => {
+            text.is_empty() || is_stand_in(text, "id-") || small(text.parse().ok())
+        }
+        Value::Array(items) => items.iter().all(is_fake_id),
+        _ => true,
+    }
+}
+
 /// Finds identity fields that were not replaced by the recorder. Reports the
 /// field's path, never its value.
 fn privacy_problems(value: &Value, path: &mut Vec<String>, found: &mut Vec<String>) {
@@ -122,19 +172,29 @@ fn privacy_problems(value: &Value, path: &mut Vec<String>, found: &mut Vec<Strin
             }
         }
         Value::Object(map) => {
+            let champions = row_champions(map);
             for (key, child) in map {
                 path.push(key.clone());
-                let expected = match key.as_str() {
-                    "gameName" | "summonerName" => Some("Player"),
-                    "puuid" | "obfuscatedPuuid" => Some("puuid-"),
-                    _ => None,
-                };
                 // Empty (a hidden player) is fine, anything else must be a
                 // stand-in.
-                let leaked = match (expected, child) {
-                    (Some(prefix), Value::String(text)) => {
-                        !text.is_empty() && !text.starts_with(prefix)
+                let text = child.as_str().filter(|text| !text.is_empty());
+                let leaked = match key.as_str() {
+                    // Items, runes and spells have a `displayName` too.
+                    "displayName" if map.contains_key("rawDisplayName") => false,
+                    "gameName"
+                    | "summonerName"
+                    | "riotIdGameName"
+                    | "riotId"
+                    | "internalName"
+                    | "summonerInternalName"
+                    | "displayName" => text.is_some_and(|text| !is_redacted_name(text, &champions)),
+                    "tagLine" | "riotIdTagLine" | "riotIdTagline" => {
+                        text.is_some_and(|text| !is_tag(text))
                     }
+                    "puuid" | "obfuscatedPuuid" => {
+                        text.is_some_and(|text| !is_stand_in(text, "puuid-"))
+                    }
+                    "summonerId" | "accountId" | "playerId" | "dodgeIds" => !is_fake_id(child),
                     _ => false,
                 };
                 if leaked {
@@ -148,22 +208,56 @@ fn privacy_problems(value: &Value, path: &mut Vec<String>, found: &mut Vec<Strin
     }
 }
 
+/// The problems of a whole recording, each with its line number.
+///
+/// The active player's name is a bare string, so it is checked here, against
+/// the champions of every player list in the recording.
+fn recording_problems(frames: &[(usize, Value)]) -> Vec<(usize, String)> {
+    let champions: Vec<String> = frames
+        .iter()
+        .filter(|(_, frame)| frame[2]["uri"] == PLAYER_LIST_PATH)
+        .filter_map(|(_, frame)| frame[2]["data"].as_array())
+        .flatten()
+        .filter_map(Value::as_object)
+        .flat_map(row_champions)
+        .collect();
+    let mut problems = Vec::new();
+    for (number, frame) in frames {
+        let mut found = Vec::new();
+        privacy_problems(frame, &mut Vec::new(), &mut found);
+        if frame[2]["uri"] == ACTIVE_PLAYER_NAME_PATH {
+            let fine = match &frame[2]["data"] {
+                Value::Null => true,
+                Value::String(name) => name.is_empty() || is_redacted_name(name, &champions),
+                _ => false,
+            };
+            if !fine {
+                found.push("2.data".to_owned());
+            }
+        }
+        problems.extend(found.into_iter().map(|path| (*number, path)));
+    }
+    problems
+}
+
 #[test]
 fn recordings_hold_no_real_identities() {
     for path in recordings() {
-        for (number, line) in lines(&path) {
-            let frame: Value = serde_json::from_str(&line)
-                .unwrap_or_else(|e| panic!("{}:{number} is not JSON: {e}", name(&path)));
-            let mut found = Vec::new();
-            privacy_problems(&frame, &mut Vec::new(), &mut found);
-            assert!(
-                found.is_empty(),
-                "{}:{number}: not redacted (expected Player<n> names and puuid-<n> ids): {}. \
-                 Do NOT commit this file; record it again with the recorder.",
-                name(&path),
-                found.join(", ")
-            );
-        }
+        let frames: Vec<(usize, Value)> = lines(&path)
+            .into_iter()
+            .map(|(number, line)| {
+                let frame = serde_json::from_str(&line)
+                    .unwrap_or_else(|e| panic!("{}:{number} is not JSON: {e}", name(&path)));
+                (number, frame)
+            })
+            .collect();
+        let problems = recording_problems(&frames);
+        assert!(
+            problems.is_empty(),
+            "{}: not redacted (line, field): {problems:?}. Do NOT commit this file; record it \
+             again with the recorder.",
+            name(&path),
+        );
     }
 }
 
@@ -189,6 +283,85 @@ fn the_privacy_guard_catches_real_looking_values() {
     assert_eq!(check(r#"{"summonerName":"Bob"}"#), ["summonerName"]);
     assert_eq!(check(r#"{"x":{"puuid":"3f2a-91bc"}}"#), ["x.puuid"]);
     assert_eq!(check(r#"{"obfuscatedPuuid":"abc"}"#), ["obfuscatedPuuid"]);
+
+    for key in [
+        "gameName",
+        "summonerName",
+        "riotIdGameName",
+        "riotId",
+        "internalName",
+        "summonerInternalName",
+        "displayName",
+    ] {
+        for good in ["", "Player1", "Player12#TAG3", "Player1#", "#TAG1"] {
+            let json = format!(r#"{{"{key}":"{good}"}}"#);
+            assert!(check(&json).is_empty(), "{json}");
+        }
+        for bad in ["Alice", "PlayerOne", "Player", "Player1#EUW", "Alice#TAG1"] {
+            let json = format!(r#"{{"{key}":"{bad}"}}"#);
+            assert_eq!(check(&json), [key], "{json}");
+        }
+    }
+    for key in ["tagLine", "riotIdTagLine", "riotIdTagline"] {
+        assert!(check(&format!(r#"{{"{key}":"TAG2"}}"#)).is_empty());
+        assert_eq!(check(&format!(r#"{{"{key}":"EUW"}}"#)), [key]);
+    }
+    assert!(check(r#"{"puuid":"puuid-12"}"#).is_empty());
+    assert_eq!(check(r#"{"puuid":"puuid-abc"}"#), ["puuid"]);
+    for key in ["summonerId", "accountId", "playerId", "dodgeIds"] {
+        assert!(check(&format!(r#"{{"{key}":1001}}"#)).is_empty());
+        assert!(check(&format!(r#"{{"{key}":"1001"}}"#)).is_empty());
+        assert_eq!(check(&format!(r#"{{"{key}":2345678901}}"#)), [key]);
+        assert_eq!(check(&format!(r#"{{"{key}":"2345678901"}}"#)), [key]);
+    }
+    assert_eq!(check(r#"{"dodgeIds":[1001,2345678901]}"#), ["dodgeIds"]);
+
+    // An item's name is not a player's.
+    assert!(check(r#"{"displayName":"Boots","rawDisplayName":"Item_1001_Name"}"#).is_empty());
+    // Streamer mode: the champion of the same row may stand in for the name.
+    let row = r#""championName":"Wukong",
+        "rawChampionName":"game_character_displayname_MonkeyKing""#;
+    for good in ["Wukong", " wukong#TAG1", "MonkeyKing#TAG1"] {
+        assert!(check(&format!(r#"{{{row},"riotId":"{good}"}}"#)).is_empty());
+    }
+    for bad in ["Ahri", "Wukong#EUW"] {
+        let json = format!(r#"{{{row},"riotId":"{bad}"}}"#);
+        assert_eq!(check(&json), ["riotId"], "{json}");
+    }
+    let other_row = format!(r#"[{{{row}}},{{"championName":"Ahri","riotId":"Wukong"}}]"#);
+    assert_eq!(check(&other_row), ["1.riotId"]);
+}
+
+#[test]
+fn the_privacy_guard_checks_the_active_player_name() {
+    let frame = |uri: &str, data: Value| serde_json::json!([8, "x", {"uri": uri, "data": data}]);
+    let list = serde_json::json!([{"championName": "Ahri"}]);
+    let check = |name: Value| {
+        recording_problems(&[
+            (1, frame(PLAYER_LIST_PATH, list.clone())),
+            (2, frame(ACTIVE_PLAYER_NAME_PATH, name)),
+        ])
+    };
+    for good in ["", "Player1", "Player1#TAG1", "Ahri", "ahri#TAG2"] {
+        assert!(check(good.into()).is_empty(), "{good}");
+    }
+    for bad in ["Alice", "Alice#TAG1", "Garen", "Player1#EUW"] {
+        assert_eq!(check(bad.into()), [(2, "2.data".to_owned())], "{bad}");
+    }
+    assert_eq!(check(serde_json::json!({"a": "Alice"})).len(), 1);
+}
+
+#[test]
+fn recorded_player_lists_deserialize() {
+    for path in recordings() {
+        for (number, event) in events(&path) {
+            if event.uri != PLAYER_LIST_PATH || event.is_delete() {
+                continue;
+            }
+            let _: Vec<Player> = serde_json::from_value(event.data)
+                .unwrap_or_else(|e| panic!("{}:{number}: bad player list: {e}", name(&path)));
+        }
+    }
 }
 
 /// An ARAM Mayhem game recorded from queue to post-game: the whole gameflow,
