@@ -177,7 +177,7 @@ struct App {
     /// Alive for as long as the icon should be; `None` if it could not be made.
     tray: Option<Tray>,
     requests: Arc<Requests>,
-    /// Icons uploaded so far.
+    /// The icons on the graphics card.
     textures: Textures,
     /// Until the first pass, when `start_hidden` is acted on.
     first_pass: bool,
@@ -346,8 +346,8 @@ impl eframe::App for App {
             }
         });
 
-        // Textures that nothing drew this frame (a champ select that ended,
-        // or the settings page) are freed.
+        // A frame that drew no icon (a champ select that ended, or the
+        // settings page) frees their texture.
         self.textures.end_frame();
 
         if clicks.reload_key {
