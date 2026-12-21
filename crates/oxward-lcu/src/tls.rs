@@ -1,6 +1,7 @@
-//! TLS setup shared by the REST client and the event stream.
+//! TLS setup shared by the REST client, the event stream and the game's local
+//! API.
 //!
-//! The LCU's certificate is issued by Riot's own private root, which is not in
+//! Their certificates are issued by Riot's own private root, which is not in
 //! any OS trust store. Instead of switching certificate checks off, we trust
 //! exactly that one root and nothing else.
 
@@ -19,11 +20,16 @@ use crate::Result;
 /// is trusted by being pinned here, not by its own signature.
 const RIOT_ROOT_PEM: &[u8] = include_bytes!("../certs/riotgames.pem");
 
-/// Builds the one TLS connector used for every connection to the client.
+/// Builds the one TLS connector used for every connection to the client and
+/// the game.
 ///
 /// It trusts only Riot's root. With `disable_built_in_roots`, the Windows
 /// (Schannel) backend validates against the given roots and then requires
 /// that root to be in the final certificate chain.
+///
+/// The host name check is confirmed for the League Client only. Which names
+/// the game's certificate on port 2999 lists is undocumented and still
+/// unchecked.
 pub(crate) fn connector() -> Result<TlsConnector> {
     let riot_root = Certificate::from_pem(RIOT_ROOT_PEM)?;
     Ok(TlsConnector::builder()

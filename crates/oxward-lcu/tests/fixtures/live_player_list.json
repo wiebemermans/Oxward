@@ -1,0 +1,528 @@
+[
+  {
+    "championName": "Aatrox",
+    "isBot": false,
+    "isDead": false,
+    "items": [
+      {
+        "canUse": false,
+        "consumable": false,
+        "count": 1,
+        "displayName": "Doran's Blade",
+        "itemID": 1055,
+        "price": 450,
+        "rawDescription": "GeneratedTip_Item_1055_Description",
+        "rawDisplayName": "Item_1055_Name",
+        "slot": 0
+      },
+      {
+        "canUse": true,
+        "consumable": true,
+        "count": 2,
+        "displayName": "Health Potion",
+        "itemID": 2003,
+        "price": 50,
+        "rawDescription": "GeneratedTip_Item_2003_Description",
+        "rawDisplayName": "Item_2003_Name",
+        "slot": 1
+      },
+      {
+        "canUse": false,
+        "consumable": false,
+        "count": 1,
+        "displayName": "Stealth Ward",
+        "itemID": 3340,
+        "price": 0,
+        "rawDescription": "GeneratedTip_Item_3340_Description",
+        "rawDisplayName": "Item_3340_Name",
+        "slot": 6
+      }
+    ],
+    "level": 1,
+    "position": "TOP",
+    "rawChampionName": "game_character_displayname_Aatrox",
+    "rawSkinName": "game_character_skin_displayname_Aatrox_0",
+    "respawnTimer": 0.0,
+    "riotId": "Player1#TAG1",
+    "riotIdGameName": "Player1",
+    "riotIdTagLine": "TAG1",
+    "runes": {
+      "keystone": {
+        "displayName": "Conqueror",
+        "id": 8010
+      },
+      "primaryRuneTree": {
+        "displayName": "Precision",
+        "id": 8000
+      },
+      "secondaryRuneTree": {
+        "displayName": "Resolve",
+        "id": 8400
+      }
+    },
+    "scores": {
+      "assists": 1,
+      "creepScore": 10,
+      "deaths": 1,
+      "kills": 1,
+      "wardScore": 1.5
+    },
+    "skinID": 0,
+    "summonerName": "Player1#TAG1",
+    "summonerSpells": {
+      "summonerSpellOne": {
+        "displayName": "Flash",
+        "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerFlash_DisplayName"
+      },
+      "summonerSpellTwo": {
+        "displayName": "Ignite",
+        "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerDot_DisplayName"
+      }
+    },
+    "team": "ORDER"
+  },
+  {
+    "championName": "Wukong",
+    "isBot": false,
+    "isDead": true,
+    "items": [
+      {
+        "canUse": false,
+        "consumable": false,
+        "count": 1,
+        "displayName": "Oracle Lens",
+        "itemID": 3364,
+        "price": 0,
+        "rawDescription": "GeneratedTip_Item_3364_Description",
+        "rawDisplayName": "Item_3364_Name",
+        "slot": 6
+      }
+    ],
+    "level": 2,
+    "position": "JUNGLE",
+    "rawChampionName": "game_character_displayname_MonkeyKing",
+    "rawSkinName": "game_character_skin_displayname_MonkeyKing_0",
+    "respawnTimer": 14.5,
+    "riotId": "Player2#TAG2",
+    "riotIdGameName": "Player2",
+    "riotIdTagLine": "TAG2",
+    "runes": {
+      "keystone": {
+        "displayName": "Conqueror",
+        "id": 8010
+      },
+      "primaryRuneTree": {
+        "displayName": "Precision",
+        "id": 8000
+      },
+      "secondaryRuneTree": {
+        "displayName": "Resolve",
+        "id": 8400
+      }
+    },
+    "scores": {
+      "assists": 2,
+      "creepScore": 20,
+      "deaths": 2,
+      "kills": 2,
+      "wardScore": 1.5
+    },
+    "skinID": 0,
+    "summonerName": "Player2#TAG2",
+    "summonerSpells": {
+      "summonerSpellOne": {
+        "displayName": "Flash",
+        "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerFlash_DisplayName"
+      },
+      "summonerSpellTwo": {
+        "displayName": "Ignite",
+        "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerDot_DisplayName"
+      }
+    },
+    "team": "ORDER"
+  },
+  {
+    "championName": "Ahri",
+    "isBot": false,
+    "isDead": false,
+    "items": [],
+    "level": 3,
+    "position": "MIDDLE",
+    "rawChampionName": "game_character_displayname_Ahri",
+    "rawSkinName": "game_character_skin_displayname_Ahri_0",
+    "respawnTimer": 0.0,
+    "riotId": "Player3#TAG3",
+    "riotIdGameName": "Player3",
+    "riotIdTagLine": "TAG3",
+    "runes": {
+      "keystone": {
+        "displayName": "Conqueror",
+        "id": 8010
+      },
+      "primaryRuneTree": {
+        "displayName": "Precision",
+        "id": 8000
+      },
+      "secondaryRuneTree": {
+        "displayName": "Resolve",
+        "id": 8400
+      }
+    },
+    "scores": {
+      "assists": 3,
+      "creepScore": 30,
+      "deaths": 0,
+      "kills": 3,
+      "wardScore": 1.5
+    },
+    "skinID": 0,
+    "summonerName": "Player3#TAG3",
+    "summonerSpells": {
+      "summonerSpellOne": {
+        "displayName": "Flash",
+        "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerFlash_DisplayName"
+      },
+      "summonerSpellTwo": {
+        "displayName": "Ignite",
+        "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerDot_DisplayName"
+      }
+    },
+    "team": "ORDER"
+  },
+  {
+    "championName": "Jinx",
+    "isBot": false,
+    "isDead": false,
+    "items": [],
+    "level": 4,
+    "position": "BOTTOM",
+    "rawChampionName": "game_character_displayname_Jinx",
+    "rawSkinName": "game_character_skin_displayname_Jinx_0",
+    "respawnTimer": 0.0,
+    "riotId": "Player4#TAG4",
+    "riotIdGameName": "Player4",
+    "riotIdTagLine": "TAG4",
+    "runes": {
+      "keystone": {
+        "displayName": "Conqueror",
+        "id": 8010
+      },
+      "primaryRuneTree": {
+        "displayName": "Precision",
+        "id": 8000
+      },
+      "secondaryRuneTree": {
+        "displayName": "Resolve",
+        "id": 8400
+      }
+    },
+    "scores": {
+      "assists": 0,
+      "creepScore": 40,
+      "deaths": 1,
+      "kills": 4,
+      "wardScore": 1.5
+    },
+    "skinID": 0,
+    "summonerName": "Player4#TAG4",
+    "summonerSpells": {
+      "summonerSpellOne": {
+        "displayName": "Flash",
+        "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerFlash_DisplayName"
+      },
+      "summonerSpellTwo": {
+        "displayName": "Ignite",
+        "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerDot_DisplayName"
+      }
+    },
+    "team": "ORDER"
+  },
+  {
+    "championName": "Thresh",
+    "isBot": false,
+    "isDead": false,
+    "items": [],
+    "level": 5,
+    "position": "UTILITY",
+    "rawChampionName": "game_character_displayname_Thresh",
+    "rawSkinName": "game_character_skin_displayname_Thresh_0",
+    "respawnTimer": 0.0,
+    "riotId": "Player5#TAG5",
+    "riotIdGameName": "Player5",
+    "riotIdTagLine": "TAG5",
+    "runes": {
+      "keystone": {
+        "displayName": "Conqueror",
+        "id": 8010
+      },
+      "primaryRuneTree": {
+        "displayName": "Precision",
+        "id": 8000
+      },
+      "secondaryRuneTree": {
+        "displayName": "Resolve",
+        "id": 8400
+      }
+    },
+    "scores": {
+      "assists": 1,
+      "creepScore": 50,
+      "deaths": 2,
+      "kills": 0,
+      "wardScore": 1.5
+    },
+    "skinID": 0,
+    "summonerName": "Player5#TAG5",
+    "summonerSpells": {
+      "summonerSpellOne": {
+        "displayName": "Flash",
+        "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerFlash_DisplayName"
+      },
+      "summonerSpellTwo": {
+        "displayName": "Ignite",
+        "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerDot_DisplayName"
+      }
+    },
+    "team": "ORDER"
+  },
+  {
+    "championName": "Garen",
+    "isBot": false,
+    "isDead": false,
+    "items": [],
+    "level": 6,
+    "position": "TOP",
+    "rawChampionName": "game_character_displayname_Garen",
+    "rawSkinName": "game_character_skin_displayname_Garen_0",
+    "respawnTimer": 0.0,
+    "riotId": "Player6#TAG6",
+    "riotIdGameName": "Player6",
+    "riotIdTagLine": "TAG6",
+    "runes": {
+      "keystone": {
+        "displayName": "Conqueror",
+        "id": 8010
+      },
+      "primaryRuneTree": {
+        "displayName": "Precision",
+        "id": 8000
+      },
+      "secondaryRuneTree": {
+        "displayName": "Resolve",
+        "id": 8400
+      }
+    },
+    "scores": {
+      "assists": 2,
+      "creepScore": 60,
+      "deaths": 0,
+      "kills": 1,
+      "wardScore": 1.5
+    },
+    "skinID": 0,
+    "summonerName": "Player6#TAG6",
+    "summonerSpells": {
+      "summonerSpellOne": {
+        "displayName": "Flash",
+        "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerFlash_DisplayName"
+      },
+      "summonerSpellTwo": {
+        "displayName": "Ignite",
+        "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerDot_DisplayName"
+      }
+    },
+    "team": "CHAOS"
+  },
+  {
+    "championName": "Lee Sin",
+    "isBot": false,
+    "isDead": false,
+    "items": [],
+    "level": 7,
+    "position": "JUNGLE",
+    "rawChampionName": "game_character_displayname_LeeSin",
+    "rawSkinName": "game_character_skin_displayname_LeeSin_0",
+    "respawnTimer": 0.0,
+    "riotId": "Player7#TAG7",
+    "riotIdGameName": "Player7",
+    "riotIdTagLine": "TAG7",
+    "runes": {
+      "keystone": {
+        "displayName": "Conqueror",
+        "id": 8010
+      },
+      "primaryRuneTree": {
+        "displayName": "Precision",
+        "id": 8000
+      },
+      "secondaryRuneTree": {
+        "displayName": "Resolve",
+        "id": 8400
+      }
+    },
+    "scores": {
+      "assists": 3,
+      "creepScore": 70,
+      "deaths": 1,
+      "kills": 2,
+      "wardScore": 1.5
+    },
+    "skinID": 0,
+    "summonerName": "Player7#TAG7",
+    "summonerSpells": {
+      "summonerSpellOne": {
+        "displayName": "Flash",
+        "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerFlash_DisplayName"
+      },
+      "summonerSpellTwo": {
+        "displayName": "Ignite",
+        "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerDot_DisplayName"
+      }
+    },
+    "team": "CHAOS"
+  },
+  {
+    "championName": "Annie",
+    "isBot": true,
+    "isDead": false,
+    "items": [],
+    "level": 8,
+    "position": "MIDDLE",
+    "rawChampionName": "game_character_displayname_Annie",
+    "rawSkinName": "game_character_skin_displayname_Annie_0",
+    "respawnTimer": 0.0,
+    "riotId": "Annie Bot",
+    "riotIdGameName": "Annie Bot",
+    "riotIdTagLine": "",
+    "runes": {
+      "keystone": {
+        "displayName": "Conqueror",
+        "id": 8010
+      },
+      "primaryRuneTree": {
+        "displayName": "Precision",
+        "id": 8000
+      },
+      "secondaryRuneTree": {
+        "displayName": "Resolve",
+        "id": 8400
+      }
+    },
+    "scores": {
+      "assists": 0,
+      "creepScore": 80,
+      "deaths": 2,
+      "kills": 3,
+      "wardScore": 1.5
+    },
+    "skinID": 0,
+    "summonerName": "Annie Bot",
+    "summonerSpells": {
+      "summonerSpellOne": {
+        "displayName": "Flash",
+        "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerFlash_DisplayName"
+      },
+      "summonerSpellTwo": {
+        "displayName": "Ignite",
+        "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerDot_DisplayName"
+      }
+    },
+    "team": "CHAOS"
+  },
+  {
+    "championName": "Caitlyn",
+    "isBot": false,
+    "isDead": false,
+    "items": [],
+    "level": 9,
+    "position": "BOTTOM",
+    "rawChampionName": "game_character_displayname_Caitlyn",
+    "rawSkinName": "game_character_skin_displayname_Caitlyn_0",
+    "respawnTimer": 0.0,
+    "riotId": "",
+    "riotIdGameName": "",
+    "riotIdTagLine": "",
+    "runes": {
+      "keystone": {
+        "displayName": "Conqueror",
+        "id": 8010
+      },
+      "primaryRuneTree": {
+        "displayName": "Precision",
+        "id": 8000
+      },
+      "secondaryRuneTree": {
+        "displayName": "Resolve",
+        "id": 8400
+      }
+    },
+    "scores": {
+      "assists": 1,
+      "creepScore": 90,
+      "deaths": 0,
+      "kills": 4,
+      "wardScore": 1.5
+    },
+    "skinID": 0,
+    "summonerName": "",
+    "summonerSpells": {
+      "summonerSpellOne": {
+        "displayName": "Flash",
+        "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerFlash_DisplayName"
+      },
+      "summonerSpellTwo": {
+        "displayName": "Ignite",
+        "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerDot_DisplayName"
+      }
+    },
+    "team": "CHAOS"
+  },
+  {
+    "championName": "Lux",
+    "isBot": false,
+    "isDead": false,
+    "items": [],
+    "level": 10,
+    "position": "UTILITY",
+    "rawChampionName": "game_character_displayname_Lux",
+    "rawSkinName": "game_character_skin_displayname_Lux_0",
+    "respawnTimer": 0.0,
+    "riotId": "Lux#TAG10",
+    "riotIdGameName": "Lux",
+    "riotIdTagLine": "TAG10",
+    "runes": {
+      "keystone": {
+        "displayName": "Conqueror",
+        "id": 8010
+      },
+      "primaryRuneTree": {
+        "displayName": "Precision",
+        "id": 8000
+      },
+      "secondaryRuneTree": {
+        "displayName": "Resolve",
+        "id": 8400
+      }
+    },
+    "scores": {
+      "assists": 2,
+      "creepScore": 100,
+      "deaths": 1,
+      "kills": 0,
+      "wardScore": 1.5
+    },
+    "skinID": 0,
+    "summonerName": "Lux#TAG10",
+    "summonerSpells": {
+      "summonerSpellOne": {
+        "displayName": "Flash",
+        "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerFlash_DisplayName"
+      },
+      "summonerSpellTwo": {
+        "displayName": "Ignite",
+        "rawDisplayName": "GeneratedTip_SummonerSpell_SummonerDot_DisplayName"
+      }
+    },
+    "team": "CHAOS"
+  }
+]

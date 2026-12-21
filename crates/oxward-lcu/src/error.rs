@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use tokio_tungstenite::tungstenite::error::TlsError;
+
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
@@ -22,7 +24,7 @@ pub enum Error {
     #[error("HTTP request failed: {0}")]
     Http(#[from] reqwest::Error),
 
-    #[error("LCU returned {status} for {path}")]
+    #[error("{path} returned {status}")]
     Status {
         path: String,
         status: reqwest::StatusCode,
@@ -33,4 +35,32 @@ pub enum Error {
 
     #[error("invalid JSON: {0}")]
     Json(#[from] serde_json::Error),
+}
+
+impl Error {
+    /// Whether a TLS handshake or certificate check failed. A refused
+    /// connection, a timeout or an HTTP status is not one: those can mean a
+    /// server that is still starting, this means something is broken.
+    pub fn is_certificate_problem(&self) -> bool {
+        let mut next: Option<&(dyn std::error::Error + 'static)> = Some(self);
+        while let Some(error) = next {
+            // The WebSocket library boxes the `native_tls::Error` and doesn't
+            // report it as a `source()`.
+            if error.is::<native_tls::Error>()
+                || matches!(error.downcast_ref(), Some(TlsError::Native(_)))
+            {
+                return true;
+            }
+            // The `source()` of a custom `io::Error` skips the error it wraps,
+            // so look inside it first.
+            next = match error
+                .downcast_ref::<std::io::Error>()
+                .and_then(std::io::Error::get_ref)
+            {
+                Some(inner) => Some(inner),
+                None => error.source(),
+            };
+        }
+        false
+    }
 }

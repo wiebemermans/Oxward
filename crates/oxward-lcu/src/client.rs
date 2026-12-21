@@ -85,21 +85,25 @@ impl LcuClient {
         if let Some(body) = body {
             request = request.json(body);
         }
-        let response = request.send().await?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(Error::Status {
-                path: path.to_owned(),
-                status,
-            });
-        }
-        Ok(response)
+        check_status(request.send().await?, path)
     }
+}
+
+/// Turns a non-2xx reply into [`Error::Status`].
+pub(crate) fn check_status(response: reqwest::Response, path: &str) -> Result<reqwest::Response> {
+    let status = response.status();
+    if !status.is_success() {
+        return Err(Error::Status {
+            path: path.to_owned(),
+            status,
+        });
+    }
+    Ok(response)
 }
 
 /// Parses a JSON reply. An empty body (such as a `204`) reads as `null`, so
 /// `()` and `Option<_>` work as reply types.
-async fn parse<T: DeserializeOwned>(response: reqwest::Response) -> Result<T> {
+pub(crate) async fn parse<T: DeserializeOwned>(response: reqwest::Response) -> Result<T> {
     let bytes = response.bytes().await?;
     let json: &[u8] = if bytes.is_empty() { b"null" } else { &bytes };
     Ok(serde_json::from_slice(json)?)
