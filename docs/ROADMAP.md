@@ -199,7 +199,7 @@ Start the recorder in the repo folder before queueing, play, and stop it with
 Ctrl+C once back in the lobby. `target/` is ignored by git, so nothing can be
 committed before it is checked (but `cargo clean` deletes it).
 
-- [ ] A normal game with other people, name hiding off. Draft is best, because
+- [x] A normal game with other people, name hiding off. Draft is best, because
       then the players have positions.
 - [ ] A game with "Hide other players' names" on in the League settings. An ARAM
       is fine. Note what the Tab scoreboard shows instead of the names, and
