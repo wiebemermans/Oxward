@@ -1,0 +1,64 @@
+# Recording a game
+
+The recorder writes what the League client and the game's own API say to a
+file, with every player's identity replaced. The recordings are test fixtures,
+and the live panel is built on them.
+
+## How to
+
+Start it in the repo folder before queueing, play, and stop it with Ctrl+C
+once back in the lobby.
+
+```powershell
+New-Item -ItemType Directory -Force target/recordings   # once
+cargo run -p oxward-lcu --example record -- target/recordings/<name>.jsonl
+```
+
+`target/` is ignored by git, so nothing is committed by accident, but
+`cargo clean` deletes it.
+
+For a game with hidden names, turn on "Hide other players' names" in the
+League settings first. `HidePlayerNames=1` in `Config\game.cfg`, in the League
+folder, says that it is on.
+
+## What it may say
+
+- `game API, 11 s into the game: 10 players`: all is well. "No connection" and
+  "HTTP status 404" before that are normal while the game loads.
+- `certificate problem`: keep playing and keep the error line. During the game,
+  this shows the certificate:
+
+  ```powershell
+  "" | & "C:\Program Files\Git\usr\bin\openssl.exe" s_client -connect 127.0.0.1:2999 -showcerts
+  ```
+
+- `survived redaction`: it stopped before writing something private. Report
+  the field's name, never its value.
+- Over 300 KB: fine, trim it afterwards. Queue and lobby switches and small
+  champ select steps can go; keep the phases and all player lists.
+
+## Before committing one
+
+1. Look for your own name, tag and ids in it.
+2. Bring it under 300 KB.
+3. Move it to `crates/oxward-lcu/tests/fixtures/` and run
+   `cargo test -p oxward-lcu --test replay`, which checks both.
+
+## What the recordings showed
+
+From two normal drafts on 2026-12-22:
+
+- **Certificate:** the game's lists `localhost` and `127.0.0.1` and comes from
+  Riot's own root, so the pinned connector works.
+- **Loading:** the game API refuses connections, then answers 404. The first
+  player list came 11 to 16 s after the phase became `InProgress`, with
+  everyone at level 1 and without items. It may still have been the loading
+  screen, so a list doesn't prove that the game has started.
+- **Order:** the local player comes first in the first list. Later lists go by
+  team and position, so the panel must sort for itself.
+- **CS** was a multiple of 10 for everyone in the last list of both games, so
+  it seems to be rounded and won't match the scoreboard.
+- **Bans:** in champ select, the client's `bans` lists stayed empty. The bans
+  were only in `actions`, as completed `ban` entries.
+- **Still open:** what the API puts in place of a name when names are hidden.
+  `live::Player::name_visible` assumes the champion's name.

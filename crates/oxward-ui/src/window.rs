@@ -29,8 +29,7 @@ use crate::{icon, screens, style};
 /// memory spikes while the window is resized. Steps merge the sizes of a slow
 /// drag into fewer frames and cut the peak of a 20 s test drag by 38 % (642 to
 /// 397 MB); a fast drag still draws nearly every frame at a new size, so the
-/// spike stays. It is a known limitation: see the backlog item "Memory spike
-/// while resizing the window" in docs/ROADMAP.md.
+/// spike stays. It is a known limitation: see docs/resize-spike.md.
 const RESIZE_STEP: f32 = 16.0;
 
 /// The latest snapshot, shared between the thread that builds snapshots and

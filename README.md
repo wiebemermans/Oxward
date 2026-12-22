@@ -98,8 +98,7 @@ memory. On a 200 % screen the graphics driver keeps about 1 MB for every
 frame drawn at a new size, so a 20 s drag peaked at about 400 MB (the window
 resizes in 16-point steps; without them it was 640 MB). It is freed again
 about 20 s after letting go, and moving the window costs nothing. See the
-[roadmap backlog](docs/ROADMAP.md#memory-spike-while-resizing-the-window)
-for the numbers and the fix options.
+[resize page](docs/resize-spike.md) for the numbers and the fix options.
 
 To measure yourself:
 
@@ -119,8 +118,8 @@ Augment or Arena item win rates, and in TFT no scouting during a game.
 
 ## Roadmap
 
-In short below; see [docs/ROADMAP.md](docs/ROADMAP.md) for the phases, their
-RAM budgets and the open decisions.
+In short below; see [docs/ROADMAP.md](docs/ROADMAP.md) for the phases, the RAM
+budget and the open decisions.
 
 - [x] Find the client, follow game phase and champ select
 - [x] Riot API: rank, mastery and recent form of the players in your game
