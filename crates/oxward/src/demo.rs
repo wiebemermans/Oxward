@@ -5,14 +5,14 @@
 //! The data is a pure function of the Riot ID (and the champion), so a
 //! replay looks the same every time. It is generated to cover every look a
 //! view has to style: unranked players, flex-only ranks, apex tiers,
-//! champions never played, form with and without games on the shown
-//! champion, and lookups that fail.
+//! champions never played, few and many games on the shown champion, and
+//! lookups that fail.
 
 use std::collections::HashMap;
 
 use oxward_riot::league::{LeagueEntry, RANKED_FLEX, RANKED_SOLO};
 use oxward_riot::mastery::ChampionMastery;
-use oxward_riot::players::{GameResult, PlayerInfo, RECENT_GAMES, RiotId};
+use oxward_riot::players::{FORM_GAMES, GameResult, PlayerInfo, RECENT_GAMES, RiotId};
 
 use crate::state::State;
 
@@ -54,8 +54,8 @@ pub struct Demo {
 
 impl Demo {
     /// Call after every event. An ally first seen now shows `loading...`;
-    /// the next call gives rank and mastery, the one after that also recent
-    /// games. One ally in six fails instead. Only the allies the game shows
+    /// the next call gives rank and mastery, the one after that also their
+    /// form, and the one after that the older games. One ally in six fails instead. Only the allies the game shows
     /// by name are filled in.
     pub fn apply(&mut self, state: &mut State) {
         let allies = state.wanted_champions();
@@ -75,7 +75,12 @@ impl Demo {
                 0 => {}
                 _ if fails(&id) => state.player_unavailable(id),
                 _ => {
-                    let info = info(&id, &shown, champion, stage >= 2);
+                    let games = match stage {
+                        1 => None,
+                        2 => Some(FORM_GAMES),
+                        _ => Some(RECENT_GAMES),
+                    };
+                    let info = info(&id, &shown, champion, games);
                     state.player_info(id, info);
                 }
             }
@@ -84,9 +89,9 @@ impl Demo {
 }
 
 /// What the lookup would return for `id`: mastery on every champion in
-/// `shown`, and, when `with_recent`, recent games including ones on
-/// `champion` (0 for none).
-fn info(id: &RiotId, shown: &[i64], champion: i64, with_recent: bool) -> PlayerInfo {
+/// `shown`, and the last `games` games, if any, with some on `champion` (0
+/// for none).
+fn info(id: &RiotId, shown: &[i64], champion: i64, games: Option<u32>) -> PlayerInfo {
     PlayerInfo {
         ranks: Some(ranks(id)),
         masteries: shown
@@ -94,7 +99,11 @@ fn info(id: &RiotId, shown: &[i64], champion: i64, with_recent: bool) -> PlayerI
             .filter_map(|&shown| mastery(id, shown))
             .map(|m| (m.champion_id, m))
             .collect(),
-        recent: with_recent.then(|| recent_games(id, champion)),
+        recent: games.map(|count| {
+            let mut games = recent_games(id, champion);
+            games.truncate(count as usize);
+            games
+        }),
     }
 }
 
@@ -148,23 +157,25 @@ fn mastery(id: &RiotId, champion: i64) -> Option<ChampionMastery> {
     })
 }
 
-/// The last [`RECENT_GAMES`] games, newest first: one or two on `champion`
+/// The last [`RECENT_GAMES`] games, newest first: one to nine on `champion`
 /// (if there is one), the rest on others. Only the champions change with
 /// `champion`; each game's result stays as it was, like a real history.
 fn recent_games(id: &RiotId, champion: i64) -> Vec<GameResult> {
     let total = RECENT_GAMES;
     let mut picks = Rng::new(seed(id), RECENT);
-    let on_champion = if champion > 0 { 1 + picks.below(2) } else { 0 };
+    let on_champion = if champion > 0 { 1 + picks.below(9) } else { 0 };
     let first = picks.below(total);
-    // A different game from the first, so two games really are two.
-    let second = (first + 1 + picks.below(total - 1)) % total;
+    // A step without a factor in common with 15 visits every game once, so
+    // nine games really are nine.
+    let step = picks.pick(&[1, 2, 4, 7]);
+    let on_shown: Vec<u32> = (0..on_champion)
+        .map(|n| (first + n * step) % total)
+        .collect();
     (0..total)
         .map(|game| {
             let mut rng = Rng::new(seed(id), RECENT | ((u64::from(game) + 1) << 8));
             let other = rng.below(OTHER_CHAMPIONS.len() as u32) as usize;
-            let on_shown =
-                on_champion > 0 && (game == first || (on_champion == 2 && game == second));
-            let champion_id = if on_shown {
+            let champion_id = if on_shown.contains(&game) {
                 champion
             } else if OTHER_CHAMPIONS[other] == champion {
                 // The next one along when it is the shown champion itself.
@@ -280,21 +291,23 @@ mod tests {
     #[test]
     fn the_same_id_gets_the_same_data() {
         for n in 0..20 {
-            let a = info(&id(n), &[103, 64], 103, true);
-            assert_eq!(a, info(&id(n), &[103, 64], 103, true));
+            let a = info(&id(n), &[103, 64], 103, Some(RECENT_GAMES));
+            assert_eq!(a, info(&id(n), &[103, 64], 103, Some(RECENT_GAMES)));
         }
         // Case doesn't matter, as in the game.
         let shouted = RiotId::new("PLAYER7", "tag1");
         assert_eq!(
-            info(&id(7), &[103], 103, true),
-            info(&shouted, &[103], 103, true)
+            info(&id(7), &[103], 103, Some(RECENT_GAMES)),
+            info(&shouted, &[103], 103, Some(RECENT_GAMES))
         );
         assert_eq!(fails(&id(7)), fails(&shouted));
     }
 
     #[test]
     fn different_ids_get_different_data() {
-        let infos: Vec<PlayerInfo> = (0..10).map(|n| info(&id(n), &[103], 103, true)).collect();
+        let infos: Vec<PlayerInfo> = (0..10)
+            .map(|n| info(&id(n), &[103], 103, Some(RECENT_GAMES)))
+            .collect();
         assert!(infos.iter().any(|other| *other != infos[0]));
     }
 
@@ -302,7 +315,7 @@ mod tests {
     fn the_data_covers_every_look() {
         let players = 400;
         let infos: Vec<PlayerInfo> = (0..players)
-            .map(|n| info(&id(n), &[103], 103, true))
+            .map(|n| info(&id(n), &[103], 103, Some(RECENT_GAMES)))
             .collect();
         let entries_of = |p: &PlayerInfo| p.ranks.clone().unwrap();
         let has = |p: &PlayerInfo, queue: &str| entries_of(p).iter().any(|e| e.queue_type == queue);
@@ -356,13 +369,15 @@ mod tests {
     }
 
     #[test]
-    fn recent_games_are_five_with_some_on_the_shown_champion() {
-        for n in 0..100 {
+    fn recent_games_have_some_on_the_shown_champion() {
+        let mut counts = HashSet::new();
+        for n in 0..200 {
             let games = recent_games(&id(n), 103);
-            assert_eq!(games.len(), 5);
-            let on_ahri = games.iter().filter(|g| g.champion_id == 103).count();
-            assert!((1..=2).contains(&on_ahri), "{n}: {games:?}");
+            assert_eq!(games.len(), 15);
+            counts.insert(games.iter().filter(|g| g.champion_id == 103).count());
         }
+        // Both too few for a win rate and enough for one.
+        assert_eq!(counts, (1..=9).collect());
         // A new hover changes the champions, not how the games went.
         let results = |champion| {
             recent_games(&id(3), champion)
@@ -372,7 +387,10 @@ mod tests {
         };
         assert_eq!(results(103), results(64));
         assert_eq!(results(103), results(0));
-        let wins = |n: usize| recent_games(&id(n), 103).iter().filter(|g| g.win).count();
+        let wins = |n: usize| {
+            let games = recent_games(&id(n), 103);
+            games.iter().take(5).filter(|g| g.win).count()
+        };
         assert!((0..100).any(|n| wins(n) == 0 || wins(n) == 5), "streaks");
         assert!((0..100).any(|n| (1..5).contains(&wins(n))), "mixed");
     }
@@ -399,7 +417,15 @@ mod tests {
             panic!("done");
         };
         assert_eq!(stats.recent.as_ref().map(Vec::len), Some(5));
-        assert!(stats.on_champion.is_some(), "games on the shown champion");
+
+        // The older games add to the champion, not to the form.
+        demo.apply(&mut state);
+        let Lookup::Done(stats) = &allies(&state)[0].lookup else {
+            panic!("done");
+        };
+        assert_eq!(stats.recent.as_ref().map(Vec::len), Some(5));
+        let on_champion = stats.on_champion.expect("games on the shown champion");
+        assert_eq!(on_champion.out_of, 15);
         // Once complete, it stays that way.
         let complete = allies(&state);
         demo.apply(&mut state);

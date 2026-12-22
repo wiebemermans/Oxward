@@ -86,10 +86,23 @@ pub fn form(recent: &[bool]) -> String {
         .collect()
 }
 
-/// `Ahri 2 games 6.5/3.0/8.0`.
+/// Below this many games a win rate says more about luck than about the
+/// player, so the wins and losses are shown instead.
+const MIN_GAMES_FOR_RATE: u32 = 5;
+
+/// `Ahri 9 games 56% 6.5/3.0/8.0`.
 pub fn champion_stats(champion: &str, stats: &ChampionStats) -> String {
-    let games = if stats.games == 1 { "game" } else { "games" };
-    format!("{champion} {} {games} {}", stats.games, kda(stats))
+    format!("{champion} {} {}", record(stats), kda(stats))
+}
+
+/// `9 games 56%`, or `2W 1L` for a few games.
+pub fn record(stats: &ChampionStats) -> String {
+    let ChampionStats { games, wins, .. } = *stats;
+    if games < MIN_GAMES_FOR_RATE {
+        return format!("{wins}W {}L", games.saturating_sub(wins));
+    }
+    let rate = f64::from(wins) / f64::from(games) * 100.0;
+    format!("{games} games {rate:.0}%")
 }
 
 /// `6.5/3.0/8.0`.
@@ -182,10 +195,24 @@ mod tests {
             kills: 6.0,
             deaths: 3.0,
             assists: 8.0,
+            out_of: 15,
         };
-        assert_eq!(champion_stats("Ahri", &stats), "Ahri 1 game 6.0/3.0/8.0");
-        let stats = ChampionStats { games: 2, ..stats };
-        assert_eq!(champion_stats("Ahri", &stats), "Ahri 2 games 6.0/3.0/8.0");
+        assert_eq!(champion_stats("Ahri", &stats), "Ahri 1W 0L 6.0/3.0/8.0");
+        // A percentage only from five games up.
+        for (games, wins, expected) in [
+            (2, 0, "0W 2L"),
+            (4, 3, "3W 1L"),
+            (5, 0, "5 games 0%"),
+            (9, 5, "9 games 56%"),
+            (15, 15, "15 games 100%"),
+        ] {
+            let stats = ChampionStats {
+                games,
+                wins,
+                ..stats
+            };
+            assert_eq!(record(&stats), expected);
+        }
         assert_eq!(form(&[true, true, false]), "WWL");
         let m = Mastery {
             level: 7,

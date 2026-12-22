@@ -50,7 +50,7 @@ pub fn champ_select(select: &ChampSelect) -> String {
 }
 
 /// The Riot API line under an ally, such as
-/// `Gold II 45 LP · Ahri M7 312k · WWLWL · Ahri 2 games 6.5/3.0/8.0`.
+/// `Gold II 45 LP · Ahri M7 312k · WWLWL · Ahri 9 games 56% 6.5/3.0/8.0`.
 /// Parts without data are left out; `None` when the ally gets no line.
 pub fn ally_line(ally: &Ally) -> Option<String> {
     let stats = match &ally.lookup {
@@ -171,11 +171,12 @@ mod tests {
             }),
             recent: Some(vec![true, true, false, true, false]),
             on_champion: Some(ChampionStats {
-                games: 2,
-                wins: 1,
+                games: 9,
+                wins: 5,
                 kills: 6.0,
                 deaths: 3.0,
                 assists: 8.0,
+                out_of: 15,
             }),
         }
     }
@@ -203,7 +204,7 @@ mod tests {
         );
         assert_eq!(
             ally_line(&ally(ahri, Lookup::Done(stats()))).as_deref(),
-            Some("Gold II 45 LP · Ahri M7 312k · WWLWL · Ahri 2 games 6.0/3.0/8.0")
+            Some("Gold II 45 LP · Ahri M7 312k · WWLWL · Ahri 9 games 56% 6.0/3.0/8.0")
         );
         // Nothing hovered: only rank and form.
         assert_eq!(

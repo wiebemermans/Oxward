@@ -66,6 +66,9 @@ Show rank, mastery and recent form of the players in your champ select.
 - [x] Only look up players the client shows by name. Hidden players stay
       hidden.
 - [x] Champ select view gains a rank / mastery / recent-games line per ally
+- [x] Win rate and K/D/A on the shown champion over the last 15 games in the
+      queue (added during phase 4). The API has no season win rate per champion
+      and can't filter matches by champion.
 
 **Decided: where the API key lives.** For now a development key (or a
 Personal API key, which doesn't expire) in `.env`, for your own use only.
@@ -277,11 +280,12 @@ picked up, it moves into a phase (and its RAM budget) first.
 ### Player info (from phase 2)
 
 - Recent form over the last 10 games in the queue instead of 5. This costs
-  twice the match requests: about 70 per champ select, close to a development
-  key's 100 per 2 minutes.
-- A bigger sample for the per-champion K/D/A. match-v5 can't filter by
-  champion, so it costs one request per match. For example, scan further back
-  for the locked champion at low priority once everything else has loaded.
+  nothing extra now that the last 15 load anyway, but the line gets longer and
+  the letters fill in later.
+- A bigger sample than 15 games for the results on a champion, up to a whole
+  season. Every game costs a request, and 15 per ally is about what a
+  development key allows, so this needs a product key or a server that stores
+  matches.
 
 ### Champ select insights
 

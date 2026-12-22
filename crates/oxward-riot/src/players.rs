@@ -17,8 +17,15 @@ use crate::mastery::ChampionMastery;
 use crate::matches::Match;
 use crate::{Error, Platform, Result, RiotClient};
 
-/// How many recent games make up a player's form.
-pub const RECENT_GAMES: u32 = 5;
+/// How many of the newest games make up a player's form. These load first.
+pub const FORM_GAMES: u32 = 5;
+
+/// How many recent games a player's results on a champion come from. match-v5
+/// can't filter by champion, so every game costs a request. Five players
+/// nobody looked up before take about 85 on the match host (account, match
+/// ids, 15 matches each), which fits a development key's 100 per 2 minutes;
+/// 20 games would not.
+pub const RECENT_GAMES: u32 = 15;
 
 const ACCOUNT_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const RANK_TTL: Duration = Duration::from_secs(10 * 60);
@@ -89,8 +96,9 @@ pub struct PlayerInfo {
     /// Mastery per champion id. One request covers every champion, so a new
     /// hover needs no new request.
     pub masteries: HashMap<i64, ChampionMastery>,
-    /// The last [`RECENT_GAMES`] games in the queue asked for, newest
-    /// first, without remakes. `None` until loaded.
+    /// The last games in the queue asked for, newest first, without
+    /// remakes: [`FORM_GAMES`] at first, [`RECENT_GAMES`] later. `None` until
+    /// loaded.
     pub recent: Option<Vec<GameResult>>,
 }
 
@@ -215,9 +223,18 @@ impl PlayerLookup {
         })
     }
 
-    /// The last [`RECENT_GAMES`] games in `queue` (any queue for `None`):
-    /// one request for the list plus one per match not cached yet.
-    pub async fn recent(&mut self, id: &RiotId, queue: Option<i64>) -> Result<Vec<GameResult>> {
+    /// The last `count` games in `queue` (any queue for `None`), at most
+    /// [`RECENT_GAMES`]: one request for the list plus one per match not
+    /// cached yet.
+    ///
+    /// Older games that happen to be cached come along for free, so asking
+    /// for a few again never returns less than was known.
+    pub async fn recent(
+        &mut self,
+        id: &RiotId,
+        queue: Option<i64>,
+        count: u32,
+    ) -> Result<Vec<GameResult>> {
         let puuid = self.puuid(id).await?;
         let ids_key = (puuid.clone(), queue);
         let ids = match self.match_ids.get(&ids_key) {
@@ -234,8 +251,11 @@ impl PlayerLookup {
         };
 
         let mut games = Vec::with_capacity(ids.len());
-        for match_id in &ids {
+        for (n, match_id) in (0u32..).zip(&ids) {
             if self.matches.get(match_id.as_str()).is_none() {
+                if n >= count {
+                    break;
+                }
                 let region = self.platform.match_region();
                 match self.client.match_by_id(region, match_id).await {
                     Ok(game) => self.matches.insert(match_id.clone(), game, MATCH_TTL),

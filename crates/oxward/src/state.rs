@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use oxward_lcu::LcuEvent;
 use oxward_lcu::champ_select::{self, Champions, Player, Session};
 use oxward_riot::league::{FLEX_QUEUE_ID, LeagueEntry, RANKED_FLEX};
-use oxward_riot::players::{PlayerInfo, RiotId};
+use oxward_riot::players::{FORM_GAMES, PlayerInfo, RiotId};
 use oxward_ui::model::{
     Ally, ChampSelect, Champion, ChampionStats, Client, Enemy, Icon, Lookup, Mastery, Phase,
     Picture, PlayerStats, Position, Rank, RiotStatus, Snapshot, Source, Timer,
@@ -300,10 +300,13 @@ fn player_stats(info: &PlayerInfo, champion_id: i64, queue: Option<i64>) -> Play
             level: m.champion_level,
             points: m.champion_points,
         }),
-        recent: info
-            .recent
-            .as_ref()
-            .map(|games| games.iter().map(|g| g.win).collect()),
+        recent: info.recent.as_ref().map(|games| {
+            games
+                .iter()
+                .take(FORM_GAMES as usize)
+                .map(|g| g.win)
+                .collect()
+        }),
         on_champion: shown
             .and_then(|id| info.champion_stats(id))
             .map(|s| ChampionStats {
@@ -312,6 +315,7 @@ fn player_stats(info: &PlayerInfo, champion_id: i64, queue: Option<i64>) -> Play
                 kills: s.kills,
                 deaths: s.deaths,
                 assists: s.assists,
+                out_of: info.recent.as_ref().map_or(0, Vec::len),
             }),
     }
 }
@@ -463,7 +467,16 @@ mod tests {
         state.player_info(RiotId::new("Player1", "TAG1"), info.clone());
         assert_eq!(
             text::ally_line(&only_ally(&state)).as_deref(),
-            Some("Gold II 45 LP · Ahri M7 312k · WWLWL · Ahri 2 games 6.0/3.0/8.0")
+            Some("Gold II 45 LP · Ahri M7 312k · WWLWL · Ahri 1W 1L 6.0/3.0/8.0")
+        );
+
+        // Older games count for the champion, not for the form.
+        let mut more = info.clone();
+        more.recent.as_mut().unwrap().extend([game(103, true); 3]);
+        state.player_info(RiotId::new("Player1", "TAG1"), more);
+        assert_eq!(
+            text::ally_line(&only_ally(&state)).as_deref(),
+            Some("Gold II 45 LP · Ahri M7 312k · WWLWL · Ahri 5 games 80% 6.0/3.0/8.0")
         );
 
         // Nothing hovered: only rank and form.

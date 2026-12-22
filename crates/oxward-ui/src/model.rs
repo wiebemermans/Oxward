@@ -227,7 +227,8 @@ pub struct PlayerStats {
     /// Wins (`true`) and losses in their last games of this queue, newest
     /// first. `None` until loaded.
     pub recent: Option<Vec<bool>>,
-    /// Averages on the shown champion over those games, if they played it.
+    /// Results on the shown champion, if they played it lately. These look
+    /// further back than `recent` once the older games have loaded.
     pub on_champion: Option<ChampionStats>,
 }
 
@@ -252,14 +253,17 @@ pub struct Mastery {
     pub points: i64,
 }
 
-/// Averages over a player's recent games on one champion.
+/// A player's results in their recent games on one champion.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ChampionStats {
     pub games: u32,
     pub wins: u32,
+    /// Averages per game, as are deaths and assists.
     pub kills: f32,
     pub deaths: f32,
     pub assists: f32,
+    /// How many recent games, on any champion, these were found in.
+    pub out_of: usize,
 }
 
 #[cfg(test)]

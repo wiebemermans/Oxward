@@ -317,7 +317,7 @@ fn rank_and_mastery(ui: &mut Ui, stats: &PlayerStats) -> bool {
     true
 }
 
-/// `W W L W L · 2 games 6.0/3.0/8.0`; false when no games are known.
+/// `W W L W L · 9 games 56% · 6.0/3.0/8.0`; false when no games are known.
 fn form_and_games(ui: &mut Ui, ally: &Ally, stats: &PlayerStats) -> bool {
     let recent = stats.recent.as_deref().unwrap_or_default();
     if recent.is_empty() {
@@ -337,12 +337,15 @@ fn form_and_games(ui: &mut Ui, ally: &Ally, stats: &PlayerStats) -> bool {
         if let (Some(champion), Some(games)) = (&ally.champion, &stats.on_champion) {
             ui.spacing_mut().item_spacing.x = 6.0;
             dot(ui);
-            let plural = if games.games == 1 { "game" } else { "games" };
-            ui.label(format!("{} {plural} {}", games.games, format::kda(games)))
-                .on_hover_text(format!(
-                    "Average kills / deaths / assists on {} in these games",
-                    champion.name
-                ));
+            let sample = format!(
+                "on {}, in their last {} games in this queue",
+                champion.name, games.out_of
+            );
+            ui.label(format::record(games))
+                .on_hover_text(format!("Wins {sample}"));
+            dot(ui);
+            ui.label(format::kda(games))
+                .on_hover_text(format!("Average kills / deaths / assists {sample}"));
         }
     })
     .response
