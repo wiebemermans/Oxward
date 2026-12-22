@@ -59,6 +59,7 @@ From two normal drafts on 2026-12-22:
 - **CS** was a multiple of 10 for everyone in the last list of both games, so
   it seems to be rounded and won't match the scoreboard.
 - **Bans:** in champ select, the client's `bans` lists stayed empty. The bans
-  were only in `actions`, as completed `ban` entries.
+  were only in `actions`, as completed `ban` entries. The enemies' had champion
+  0 until the client revealed all ten at once. `Session::shown_bans` handles it.
 - **Still open:** what the API puts in place of a name when names are hidden.
   `live::Player::name_visible` assumes the champion's name.

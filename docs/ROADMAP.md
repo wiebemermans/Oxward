@@ -45,8 +45,7 @@ From the game's own
 - [ ] Panel: players with rank and mastery, items, level and score, only as far
       as the in-game scoreboard shows them
 - [ ] Switches automatically when the game phase is `InProgress`
-- [ ] Bug: bans don't show in a draft champ select
-      ([cause](recording.md#what-the-recordings-showed))
+- [x] Bug: bans didn't show in a draft champ select
 
 **Not allowed:** enemy cooldown timers, jungle timers, anything the game doesn't
 show you.

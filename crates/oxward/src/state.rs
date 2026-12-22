@@ -179,11 +179,11 @@ impl State {
         };
         let allies = session.my_team.iter().map(|p| p.shown_champion().0);
         let enemies = session.their_team.iter().map(|p| p.champion_id);
-        let bans = session
-            .bans
+        let bans = session.shown_bans();
+        let bans = bans
             .my_team_bans
             .iter()
-            .chain(&session.bans.their_team_bans)
+            .chain(&bans.their_team_bans)
             .copied();
         let mut pictures = Vec::new();
         // 0 and -1 mean "no champion", the same test as `champion` below.
@@ -222,7 +222,8 @@ impl State {
     fn champ_select_snapshot(&self, session: &Session, at: Instant) -> ChampSelect {
         let queue = (session.queue_id > 0).then_some(session.queue_id);
         let left = u64::try_from(session.timer.adjusted_time_left_in_phase).unwrap_or(0);
-        let bans = |ids: &[i64]| ids.iter().filter_map(|id| self.champion(*id)).collect();
+        let bans = session.shown_bans();
+        let champions = |ids: &[i64]| ids.iter().filter_map(|id| self.champion(*id)).collect();
         ChampSelect {
             queue,
             timer: Timer {
@@ -230,8 +231,8 @@ impl State {
                 left: Duration::from_millis(left),
                 at,
             },
-            my_bans: bans(&session.bans.my_team_bans),
-            their_bans: bans(&session.bans.their_team_bans),
+            my_bans: champions(&bans.my_team_bans),
+            their_bans: champions(&bans.their_team_bans),
             allies: session
                 .my_team
                 .iter()
@@ -583,6 +584,25 @@ mod tests {
             .unwrap(),
         );
         assert_eq!(state.wanted_icons(), champions(&[5]));
+
+        // In a draft the bans are only in the actions. The hover isn't shown.
+        state.champ_select(
+            serde_json::from_str(
+                r#"{"actions": [[
+                    {"type": "ban", "championId": 7, "completed": true, "isAllyAction": true},
+                    {"type": "ban", "championId": 8, "completed": false, "isAllyAction": true},
+                    {"type": "ban", "championId": 9, "completed": true, "isAllyAction": false}
+                ]]}"#,
+            )
+            .unwrap(),
+        );
+        assert_eq!(state.wanted_icons(), champions(&[7, 9]));
+        let select = state.snapshot().champ_select.unwrap();
+        let ids = |bans: &[Champion]| bans.iter().map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(
+            (ids(&select.my_bans), ids(&select.their_bans)),
+            (vec![7], vec![9])
+        );
 
         state.disconnected();
         assert_eq!(state.wanted_icons(), []);

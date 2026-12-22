@@ -27,7 +27,51 @@ pub struct Session {
     pub my_team: Vec<Player>,
     pub their_team: Vec<Player>,
     pub timer: Timer,
+    /// Often empty while there are bans; see [`Session::shown_bans`].
     pub bans: Bans,
+    /// Every pick and ban, in groups that happen at the same time.
+    pub actions: Vec<Vec<Action>>,
+}
+
+impl Session {
+    /// The bans the game shows, without empty ones.
+    ///
+    /// In a draft the client leaves `bans` empty from start to finish, and
+    /// only `actions` holds them. So a team without any in `bans` gets its
+    /// completed ban actions. A ban that isn't completed is only a hover, and
+    /// the enemies' have no champion until the client reveals them.
+    pub fn shown_bans(&self) -> Bans {
+        let team = |listed: &[i64], ally: bool| {
+            let listed: Vec<i64> = listed.iter().copied().filter(|id| *id > 0).collect();
+            if !listed.is_empty() {
+                return listed;
+            }
+            self.actions
+                .iter()
+                .flatten()
+                .filter(|a| a.kind == "ban" && a.completed && a.is_ally_action == ally)
+                .map(|a| a.champion_id)
+                .filter(|id| *id > 0)
+                .collect()
+        };
+        Bans {
+            my_team_bans: team(&self.bans.my_team_bans, true),
+            their_team_bans: team(&self.bans.their_team_bans, false),
+        }
+    }
+}
+
+/// One pick or ban, done or still to do.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Action {
+    /// `ban`, `pick`, `ten_bans_reveal`, ...
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// 0 while nothing is chosen.
+    pub champion_id: i64,
+    pub completed: bool,
+    pub is_ally_action: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -235,6 +279,52 @@ mod tests {
         assert_eq!(s.their_team[0].champion_pick_intent, 0);
         let empty: Session = serde_json::from_str("{}").unwrap();
         assert_eq!(empty, Session::default());
+    }
+
+    #[test]
+    fn bans_come_from_the_actions_when_the_lists_are_empty() {
+        // As in a recorded draft: the lists stay empty throughout.
+        let session = |enemies: &str| -> Session {
+            serde_json::from_str(&format!(
+                r#"{{"bans": {{"myTeamBans": [], "theirTeamBans": [], "numBans": 0}},
+                "actions": [[
+                    {{"type": "ban", "championId": 104, "completed": true, "isAllyAction": true}},
+                    {{"type": "ban", "championId": 25, "completed": false, "isAllyAction": true}},
+                    {{"type": "ban", "championId": 0, "completed": true, "isAllyAction": true}},
+                    {enemies}
+                ], [
+                    {{"type": "ten_bans_reveal", "championId": 0, "completed": true}}
+                ], [
+                    {{"type": "pick", "championId": 56, "completed": true, "isAllyAction": true}},
+                    {{"type": "pick", "championId": 80, "completed": true, "isAllyAction": false}}
+                ]]}}"#
+            ))
+            .unwrap()
+        };
+        let hidden =
+            r#"{"type": "ban", "championId": 0, "completed": false, "isAllyAction": false}"#;
+        let bans = session(hidden).shown_bans();
+        // Not the hover, not the skipped ban, not the picks.
+        assert_eq!(bans.my_team_bans, [104]);
+        assert!(bans.their_team_bans.is_empty());
+
+        // Both teams can ban the same champion.
+        let revealed =
+            r#"{"type": "ban", "championId": 104, "completed": true, "isAllyAction": false}"#;
+        let bans = session(revealed).shown_bans();
+        assert_eq!(bans.my_team_bans, [104]);
+        assert_eq!(bans.their_team_bans, [104]);
+    }
+
+    #[test]
+    fn listed_bans_win_over_the_actions() {
+        let session: Session = serde_json::from_str(
+            r#"{"bans": {"myTeamBans": [222, 0, -1]},
+                "actions": [[{"type": "ban", "championId": 222, "completed": true, "isAllyAction": true}]]}"#,
+        )
+        .unwrap();
+        assert_eq!(session.shown_bans().my_team_bans, [222]);
+        assert_eq!(Session::default().shown_bans(), Bans::default());
     }
 
     #[test]
