@@ -10,3 +10,6 @@
 
 # Subagent progress logs.
 .progress/
+
+# Codegraph
+.codegraph/
