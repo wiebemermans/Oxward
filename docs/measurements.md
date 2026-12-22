@@ -36,3 +36,11 @@ Release build, 2026-12-17:
 
 A texture costs 0.1–0.2 MB in the graphics driver, far more than its pixels.
 That was measured with one texture per icon; since phase 4 all icons share one.
+
+## How to measure
+
+```powershell
+pwsh -File scripts/measure.ps1 [-Seconds 60] [-NoBuild] [-Arguments "--replay <file> --demo"]   # RAM and CPU of the release build
+pwsh -File scripts/measure.ps1 -NoBuild -Interval 0.25 -NoPrivateWs -Csv <file> -Arguments "..."   # every sample to a CSV, for spikes
+pwsh -File scripts/resize.ps1   # resizes the running window, in a second terminal: the worst case for the resize spike
+```
