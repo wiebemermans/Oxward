@@ -24,7 +24,7 @@
 //!
 //! Privacy is the point of this tool. Before a frame is written, the
 //! [`redact`] module replaces names, Riot IDs, PUUIDs, account ids, game ids,
-//! chat credentials and timestamps. As a last line of defence, the signed-in
+//! any other UUID, chat credentials and timestamps. As a last line of defence, the signed-in
 //! player's own identity is looked up first, and a frame that still contains
 //! any of it is refused: the recorder stops with an error instead of writing
 //! it. Players the game hides stay empty, as the client sends them. A champion
@@ -888,6 +888,8 @@ mod redact {
         /// Non-numeric text where an id was expected.
         id_words: Pool,
         games: Pool,
+        /// UUIDs under keys no other rule knows.
+        uuids: Pool,
         first_time: Option<i64>,
         /// Champion names and keys of every player row so far, lowercase.
         champions: HashSet<String>,
@@ -905,6 +907,7 @@ mod redact {
                 ids: Pool::new("", FIRST_FAKE_ID),
                 id_words: Pool::new("id-", 1),
                 games: Pool::new("", FIRST_FAKE_GAME_ID),
+                uuids: Pool::new("uuid-", 1),
                 first_time: None,
                 champions: HashSet::new(),
                 replacements: Vec::new(),
@@ -1090,7 +1093,21 @@ mod redact {
                         }
                     }
                 }
+                Value::String(text) if is_uuid(text) => self.uuid(text),
                 _ => {}
+            }
+        }
+
+        /// A UUID under a key no other rule knows, such as the champ select
+        /// session's `id`. It may name a session or a player, so it never
+        /// stays. One that already has a stand-in is left to pass two.
+        fn uuid(&mut self, text: &mut String) {
+            let known = self
+                .replacements
+                .iter()
+                .any(|r| r.from.eq_ignore_ascii_case(text));
+            if !known {
+                *text = mark(&assign(&mut self.uuids, &mut self.replacements, text));
             }
         }
 
@@ -1237,6 +1254,15 @@ mod redact {
         }
     }
 
+    /// The usual spelling: 8-4-4-4-12 hexadecimal digits.
+    fn is_uuid(text: &str) -> bool {
+        text.len() == 36
+            && text.bytes().enumerate().all(|(i, b)| match i {
+                8 | 13 | 18 | 23 => b == b'-',
+                _ => b.is_ascii_hexdigit(),
+            })
+    }
+
     /// The stand-in for `original` from `pool`. A new original also joins
     /// the list for the final pass, if it is long enough to search for.
     fn assign(pool: &mut Pool, replacements: &mut Vec<Replacement>, original: &str) -> String {
@@ -1283,10 +1309,10 @@ mod redact {
     }
 
     /// Removes the stand-ins the redactor itself writes (`Player3`, `TAG1`,
-    /// `puuid-2`, `id-1`, `redacted`), so a player called "Player" doesn't
-    /// trip the safety check.
+    /// `puuid-2`, `uuid-1`, `id-1`, `redacted`), so a player called "Player"
+    /// doesn't trip the safety check.
     fn erase_placeholders(line: &str) -> String {
-        const PREFIXES: [&str; 5] = ["Player", "TAG", "puuid-", "id-", "redacted"];
+        const PREFIXES: [&str; 6] = ["Player", "TAG", "puuid-", "uuid-", "id-", "redacted"];
         let mut out = String::with_capacity(line.len());
         let mut at = 0;
         while at < line.len() {
@@ -1455,6 +1481,28 @@ mod redact {
             assert_eq!(second["x"][1]["gameName"], "Player1");
             assert_eq!(first["a"]["summonerId"], second["x"][1]["summonerId"]);
             assert_ne!(first["a"]["summonerId"], second["x"][0]["summonerId"]);
+        }
+
+        #[test]
+        fn uuids_are_replaced_under_any_key() {
+            const SESSION: &str = "0a1b2c3d-1111-4222-8333-444455556666";
+            const PLAYER: &str = "0A1B2C3D-aaaa-4bbb-8ccc-ddddeeeeffff";
+            let mut r = Redactor::default();
+            let out = redact(
+                &mut r,
+                json!({
+                    "a": {"puuid": PLAYER},
+                    "id": SESSION,
+                    "list": [SESSION, PLAYER, "not-a-uuid", ""],
+                    "text": format!("room {SESSION}"),
+                }),
+            );
+            assert_eq!(out["a"]["puuid"], "puuid-1");
+            assert_eq!(out["id"], "uuid-1");
+            assert_eq!(out["list"], json!(["uuid-1", "puuid-1", "not-a-uuid", ""]));
+            assert_eq!(out["text"], "room uuid-1");
+            // The same stand-in in the next frame.
+            assert_eq!(redact(&mut r, json!({"id": SESSION}))["id"], "uuid-1");
         }
 
         #[test]

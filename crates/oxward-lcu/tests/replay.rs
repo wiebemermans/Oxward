@@ -160,8 +160,18 @@ fn is_fake_id(value: &Value) -> bool {
     }
 }
 
-/// Finds identity fields that were not replaced by the recorder. Reports the
-/// field's path, never its value.
+/// The usual spelling: 8-4-4-4-12 hexadecimal digits.
+fn is_uuid(text: &str) -> bool {
+    text.len() == 36
+        && text.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
+/// Finds identity fields that were not replaced by the recorder, and UUIDs
+/// anywhere: one can name a session or a player. Reports the field's path,
+/// never its value.
 fn privacy_problems(value: &Value, path: &mut Vec<String>, found: &mut Vec<String>) {
     match value {
         Value::Array(items) => {
@@ -204,6 +214,7 @@ fn privacy_problems(value: &Value, path: &mut Vec<String>, found: &mut Vec<Strin
                 path.pop();
             }
         }
+        Value::String(text) if is_uuid(text) => found.push(path.join(".")),
         _ => {}
     }
 }
@@ -315,6 +326,12 @@ fn the_privacy_guard_catches_real_looking_values() {
         assert_eq!(check(&format!(r#"{{"{key}":"2345678901"}}"#)), [key]);
     }
     assert_eq!(check(r#"{"dodgeIds":[1001,2345678901]}"#), ["dodgeIds"]);
+
+    assert!(check(r#"{"id":"uuid-1"}"#).is_empty());
+    assert_eq!(
+        check(r#"{"ids":["0a1b2c3d-1111-4222-8333-444455556666"]}"#),
+        ["ids.0"]
+    );
 
     // An item's name is not a player's.
     assert!(check(r#"{"displayName":"Boots","rawDisplayName":"Item_1001_Name"}"#).is_empty());
