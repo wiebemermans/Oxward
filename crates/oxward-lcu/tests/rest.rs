@@ -1,6 +1,9 @@
 //! Integration tests for the REST client against a fake LCU (a local plain
 //! HTTP server; the lockfile's `http` protocol points the client at it).
 
+use std::collections::HashMap;
+
+use oxward_lcu::items::{self, ITEMS_PATH};
 use oxward_lcu::{Credentials, Error, LcuClient};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -210,4 +213,46 @@ async fn malformed_json_reply_becomes_json_error() {
 
     let result = client_for(&server).get::<Item>("/broken").await;
     assert!(matches!(result, Err(Error::Json { .. })), "{result:?}");
+}
+
+#[tokio::test]
+async fn the_item_list_gives_each_items_icon_path_and_full_price() {
+    let server = MockServer::start().await;
+    let icon = "/lol-game-data/assets/ASSETS/Items/Icons2D/1001_Icon.png";
+    let list = json!([
+        // `price` is only the last step of building it.
+        {"id": 3006, "name": "Greaves", "iconPath": icon, "price": 500, "priceTotal": 1100,
+         "from": [1001], "unknown": {"nested": true}},
+        {"id": 3340, "iconPath": icon, "priceTotal": 0},
+        {"id": 1, "iconPath": icon, "price": 300},
+        {"id": 2, "iconPath": icon, "priceTotal": null},
+        {"id": 3, "iconPath": icon, "priceTotal": -1},
+        {"id": 4, "iconPath": "/lol-summoner/v1/current-summoner", "priceTotal": 400},
+        {"id": 5},
+        {"id": 0, "iconPath": icon, "priceTotal": 100},
+        {"id": -1, "iconPath": icon, "priceTotal": 100},
+        {"name": "no id", "priceTotal": 100},
+    ]);
+    Mock::given(method("GET"))
+        .and(path(ITEMS_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(list))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let items = items::fetch(&client_for(&server)).await.unwrap();
+    let item = |icon_path: Option<&str>, price| items::Item {
+        icon_path: icon_path.map(str::to_owned),
+        price,
+    };
+    let expected = HashMap::from([
+        (3006, item(Some(icon), Some(1100))),
+        (3340, item(Some(icon), Some(0))),
+        (1, item(Some(icon), None)),
+        (2, item(Some(icon), None)),
+        (3, item(Some(icon), None)),
+        (4, item(None, Some(400))),
+        (5, item(None, None)),
+    ]);
+    assert_eq!(items, expected);
 }

@@ -1,4 +1,5 @@
-//! Where the client keeps the icon of each item.
+//! What the client knows about each item: where it keeps the icon, and what
+//! the item costs.
 
 use std::collections::HashMap;
 
@@ -12,22 +13,44 @@ pub const ITEMS_PATH: &str = "/lol-game-data/assets/v1/items.json";
 /// so nothing else is ever asked for because of this list.
 const ASSETS_ROOT: &str = "/lol-game-data/assets/";
 
-/// The list is some 680 KB, most of it descriptions, so only these two fields
-/// are read into memory. An entry may lack either without spoiling the list.
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct Item {
-    id: i64,
-    icon_path: Option<String>,
+/// One item of the client's list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Item {
+    /// The path of the icon on this client, letter case as the client gives
+    /// it. Unlike a champion's icon path, it can't be made from the id.
+    pub icon_path: Option<String>,
+    /// What the item costs in the shop, the items it is built from included.
+    /// `None` when the list doesn't say, never 0 for that: some items really
+    /// are free.
+    pub price: Option<u32>,
 }
 
-/// Item id → the path of its icon on this client, letter case as the client
-/// gives it. Unlike a champion's icon path, it can't be made from the id.
-pub async fn icon_paths(client: &LcuClient) -> Result<HashMap<i64, String>> {
-    let items: Vec<Item> = client.get(ITEMS_PATH).await?;
-    Ok(items
+/// The list is some 680 KB, most of it descriptions, so only these three
+/// fields are read into memory. An entry may lack any of them without
+/// spoiling the list.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Entry {
+    id: i64,
+    icon_path: Option<String>,
+    // Not `price`, which is only the last step of building the item.
+    price_total: Option<i64>,
+}
+
+/// Item id → what the client knows about it.
+pub async fn fetch(client: &LcuClient) -> Result<HashMap<i64, Item>> {
+    let entries: Vec<Entry> = client.get(ITEMS_PATH).await?;
+    Ok(entries
         .into_iter()
-        .filter_map(|item| Some((item.id, item.icon_path?)))
-        .filter(|(id, path)| *id > 0 && path.starts_with(ASSETS_ROOT))
+        .filter(|entry| entry.id > 0)
+        .map(|entry| {
+            let item = Item {
+                icon_path: entry.icon_path.filter(|path| path.starts_with(ASSETS_ROOT)),
+                price: entry
+                    .price_total
+                    .and_then(|price| u32::try_from(price).ok()),
+            };
+            (entry.id, item)
+        })
         .collect())
 }

@@ -1,6 +1,6 @@
-//! Champion and item icons, fetched from the League client as a background
-//! task so the screen never waits for them. The window gets ready pixels and
-//! makes no calls of its own.
+//! Champion and item icons and item prices, fetched from the League client as
+//! a background task so the screen never waits for them. The window gets ready
+//! pixels and makes no calls of its own.
 //!
 //! The backend says which pictures are on screen over a `watch` channel,
 //! together with the client to ask; the icons come back over an `mpsc`
@@ -8,7 +8,9 @@
 //! (`/lol-game-data/assets`), so no internet request is involved.
 //!
 //! A champion's icon has a path that follows from its id. An item's doesn't,
-//! so the first item wanted loads the client's item list for the paths.
+//! so the first item wanted from a client loads its item list for the paths.
+//! The list also says what each item costs, so the prices are sent over the
+//! same channel as soon as it is in, without a second download.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
@@ -25,10 +27,11 @@ use tracing::debug;
 
 /// The side champion icons are kept at. The window draws them at about 24
 /// points; 48 pixels cover a display scaled to 200%.
-const CHAMPION_ICON_SIZE: u32 = 48;
+pub(crate) const CHAMPION_ICON_SIZE: u32 = 48;
 
-/// The same for item icons, which are drawn at about 16 points.
-const ITEM_ICON_SIZE: u32 = 32;
+/// The same for item icons, which are drawn at 22 points; 44 pixels cover a
+/// display scaled to 200%.
+pub(crate) const ITEM_ICON_SIZE: u32 = 44;
 
 /// The client's item list is large (some 680 KB) but local. A client that
 /// takes longer than this is hanging.
@@ -50,11 +53,21 @@ struct Wanted {
     pictures: Vec<Picture>,
 }
 
+/// What the task hands back.
+#[derive(Debug)]
+pub enum Arrived {
+    /// A wanted icon, with what it shows.
+    Icon(Picture, Icon),
+    /// Item id → what the item costs, for every item of this client's list
+    /// that has a price. Sent once per list, before its first item icon.
+    Prices(HashMap<i64, u32>),
+}
+
 /// The icon side of the app: asks for the icons that are wanted and hands
-/// back each one once it is decoded.
+/// back each one once it is decoded, and the item prices once they are known.
 pub struct Icons {
     wanted: watch::Sender<Wanted>,
-    arrived: mpsc::Receiver<(Picture, Icon)>,
+    arrived: mpsc::Receiver<Arrived>,
     handle: JoinHandle<()>,
 }
 
@@ -96,11 +109,11 @@ impl Icons {
         });
     }
 
-    /// The next icon, with what it shows. Waits forever when there is
-    /// none, so it can sit in a `select!`.
-    pub async fn next(&mut self) -> (Picture, Icon) {
+    /// The next icon or price list. Waits forever when there is none, so it
+    /// can sit in a `select!`.
+    pub async fn next(&mut self) -> Arrived {
         match self.arrived.recv().await {
-            Some(icon) => icon,
+            Some(arrived) => arrived,
             // The task ended, which it only does when this side is gone.
             None => std::future::pending().await,
         }
@@ -120,7 +133,7 @@ enum ItemPaths {
 /// Fetches what is wanted, one icon at a time (they are small and local).
 /// When the wanted set changes, the icon fetch under way is dropped and a new
 /// pass starts; that is safe because nothing is recorded until a fetch is done.
-async fn run(mut wanted: watch::Receiver<Wanted>, arrived: mpsc::Sender<(Picture, Icon)>) {
+async fn run(mut wanted: watch::Receiver<Wanted>, arrived: mpsc::Sender<Arrived>) {
     // Sent to the backend, which keeps them for the whole run: icons change
     // with a patch, and a new champion's or item's icon is a new id.
     let mut sent: HashSet<Picture> = HashSet::new();
@@ -152,7 +165,7 @@ async fn run(mut wanted: watch::Receiver<Wanted>, arrived: mpsc::Sender<(Picture
                 .filter(|picture| !sent.contains(picture) && !failed.contains(picture))
                 .collect();
             // Champions first, so that they never wait for the item list.
-            missing.sort_by_key(|picture| matches!(picture, Picture::Item(_)));
+            missing.sort_by_key(is_item);
             for picture in missing {
                 let (path, size) = match picture {
                     Picture::Champion(id) => (
@@ -160,20 +173,8 @@ async fn run(mut wanted: watch::Receiver<Wanted>, arrived: mpsc::Sender<(Picture
                         CHAMPION_ICON_SIZE,
                     ),
                     Picture::Item(id) => match &item_paths {
-                        ItemPaths::NotLoaded => {
-                            // Not dropped when the wanted set changes: in a
-                            // game that can be every few seconds, and a load
-                            // that starts over each time might never finish.
-                            item_paths = match load_item_paths(client).await {
-                                Ok(paths) => ItemPaths::Loaded(paths),
-                                Err(e) => {
-                                    debug!("no item icons: {e:#}");
-                                    ItemPaths::Failed
-                                }
-                            };
-                            // The set may have changed meanwhile.
-                            continue 'wanted;
-                        }
+                        // The list comes after the champions, below.
+                        ItemPaths::NotLoaded => break,
                         ItemPaths::Failed => {
                             failed.insert(picture);
                             continue;
@@ -199,7 +200,7 @@ async fn run(mut wanted: watch::Receiver<Wanted>, arrived: mpsc::Sender<(Picture
                 };
                 match fetched {
                     Ok(icon) => {
-                        if arrived.send((picture, icon)).await.is_err() {
+                        if arrived.send(Arrived::Icon(picture, icon)).await.is_err() {
                             return;
                         }
                         sent.insert(picture);
@@ -210,6 +211,28 @@ async fn run(mut wanted: watch::Receiver<Wanted>, arrived: mpsc::Sender<(Picture
                     }
                 }
             }
+            // Also when every icon is here already: they may be from before
+            // the client was updated, and prices change with a patch.
+            let items = current.pictures.iter().any(is_item);
+            if items && matches!(item_paths, ItemPaths::NotLoaded) {
+                // Not dropped when the wanted set changes: in a game that can
+                // be every few seconds, and a load that starts over each time
+                // might never finish.
+                item_paths = match load_items(client).await {
+                    Ok((paths, prices)) => {
+                        if arrived.send(Arrived::Prices(prices)).await.is_err() {
+                            return;
+                        }
+                        ItemPaths::Loaded(paths)
+                    }
+                    Err(e) => {
+                        debug!("no item icons or prices: {e:#}");
+                        ItemPaths::Failed
+                    }
+                };
+                // Now the items, and the set may have changed meanwhile.
+                continue 'wanted;
+            }
         }
         if wanted.changed().await.is_err() {
             return;
@@ -217,11 +240,28 @@ async fn run(mut wanted: watch::Receiver<Wanted>, arrived: mpsc::Sender<(Picture
     }
 }
 
-async fn load_item_paths(client: &LcuClient) -> Result<HashMap<i64, String>> {
-    tokio::time::timeout(ITEM_LIST_TIMEOUT, items::icon_paths(client))
+fn is_item(picture: &Picture) -> bool {
+    matches!(picture, Picture::Item(_))
+}
+
+/// The client's item list, as the icon paths the task keeps and the prices it
+/// passes on.
+async fn load_items(client: &LcuClient) -> Result<(HashMap<i64, String>, HashMap<i64, u32>)> {
+    let items = tokio::time::timeout(ITEM_LIST_TIMEOUT, items::fetch(client))
         .await
         .context("the item list took too long")?
-        .context("the item list didn't load")
+        .context("the item list didn't load")?;
+    let mut paths = HashMap::new();
+    let mut prices = HashMap::new();
+    for (id, item) in items {
+        if let Some(path) = item.icon_path {
+            paths.insert(id, path);
+        }
+        if let Some(price) = item.price {
+            prices.insert(id, price);
+        }
+    }
+    Ok((paths, prices))
 }
 
 /// Asks the client for one icon and makes it ready to draw. The decoding is
@@ -543,10 +583,34 @@ mod tests {
         LcuClient::new(credentials).unwrap()
     }
 
-    async fn icon_arrives(icons: &mut Icons) -> (Picture, Icon) {
+    async fn next_arrives(icons: &mut Icons) -> Arrived {
         tokio::time::timeout(Duration::from_secs(5), icons.next())
             .await
-            .expect("an icon")
+            .expect("an icon or prices")
+    }
+
+    /// The next icon, whatever prices come before it.
+    async fn icon_arrives(icons: &mut Icons) -> (Picture, Icon) {
+        loop {
+            if let Arrived::Icon(picture, icon) = next_arrives(icons).await {
+                return (picture, icon);
+            }
+        }
+    }
+
+    async fn prices_arrive(icons: &mut Icons) -> HashMap<i64, u32> {
+        match next_arrives(icons).await {
+            Arrived::Prices(prices) => prices,
+            other => panic!("expected prices, got {other:?}"),
+        }
+    }
+
+    /// An icon, not prices: nothing is allowed to come before it.
+    async fn only_an_icon_arrives(icons: &mut Icons) -> Picture {
+        match next_arrives(icons).await {
+            Arrived::Icon(picture, _) => picture,
+            other => panic!("expected an icon, got {other:?}"),
+        }
     }
 
     async fn nothing_arrives(icons: &mut Icons) {
@@ -746,11 +810,12 @@ mod tests {
         let mut icons = Icons::start();
 
         icons.want(Some(&client), vec![Item(1), Item(2), Champion(5)]);
-        assert_eq!(icon_arrives(&mut icons).await.0, Champion(5));
+        assert_eq!(only_an_icon_arrives(&mut icons).await, Champion(5));
+        // A failed list sends no prices either.
         nothing_arrives(&mut icons).await;
         // Other items, and another champion: the list is left alone.
         icons.want(Some(&client), vec![Item(3), Champion(6)]);
-        assert_eq!(icon_arrives(&mut icons).await.0, Champion(6));
+        assert_eq!(only_an_icon_arrives(&mut icons).await, Champion(6));
         nothing_arrives(&mut icons).await;
 
         icons.want(Some(&client), vec![]);
@@ -781,6 +846,74 @@ mod tests {
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
     }
 
+    /// The item list with a price per item, or none.
+    fn priced_list(entries: &[(i64, Option<u32>)]) -> ResponseTemplate {
+        let entries: Vec<Value> = entries
+            .iter()
+            .map(|&(id, price)| {
+                json!({"id": id, "iconPath": item_icon_path(id), "priceTotal": price})
+            })
+            .collect();
+        ResponseTemplate::new(200).set_body_json(entries)
+    }
+
+    #[tokio::test]
+    async fn prices_come_once_a_client_and_before_its_first_item_icon() {
+        let first = MockServer::start().await;
+        let list = priced_list(&[(1, Some(300)), (2, Some(0)), (3, None)]);
+        serve(&first, ITEMS_PATH, list, 1).await;
+        for id in [1, 2, 3] {
+            serve(&first, &item_icon_path(id), image(64), 1).await;
+        }
+        serve(&first, &icon_path(5), image(48), 1).await;
+        let second = MockServer::start().await;
+        serve(&second, ITEMS_PATH, priced_list(&[(4, Some(900))]), 1).await;
+        serve(&second, &item_icon_path(4), image(64), 1).await;
+        let mut icons = Icons::start();
+
+        let client = client_for(&first);
+        icons.want(Some(&client), vec![Item(1), Champion(5), Item(2)]);
+        assert_eq!(only_an_icon_arrives(&mut icons).await, Champion(5));
+        // The item without a price is not in the map.
+        let prices = prices_arrive(&mut icons).await;
+        assert_eq!(prices, HashMap::from([(1, 300), (2, 0)]));
+        assert_eq!(only_an_icon_arrives(&mut icons).await, Item(1));
+        assert_eq!(only_an_icon_arrives(&mut icons).await, Item(2));
+        nothing_arrives(&mut icons).await;
+        icons.want(Some(&client), vec![]);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        icons.want(Some(&client), vec![Item(3)]);
+        assert_eq!(only_an_icon_arrives(&mut icons).await, Item(3));
+        nothing_arrives(&mut icons).await;
+
+        icons.want(Some(&client_for(&second)), vec![Item(4)]);
+        assert_eq!(prices_arrive(&mut icons).await, HashMap::from([(4, 900)]));
+        assert_eq!(only_an_icon_arrives(&mut icons).await, Item(4));
+    }
+
+    #[tokio::test]
+    async fn another_client_sends_its_prices_even_when_every_icon_is_known() {
+        let before = MockServer::start().await;
+        serve(&before, ITEMS_PATH, priced_list(&[(1, Some(300))]), 1).await;
+        serve(&before, &item_icon_path(1), image(64), 1).await;
+        // The same client after a patch: another price, and no need to ask for
+        // the icon again.
+        let after = MockServer::start().await;
+        serve(&after, ITEMS_PATH, priced_list(&[(1, Some(350))]), 1).await;
+        serve(&after, &item_icon_path(1), image(64), 0).await;
+        let mut icons = Icons::start();
+
+        icons.want(Some(&client_for(&before)), vec![Item(1)]);
+        assert_eq!(prices_arrive(&mut icons).await, HashMap::from([(1, 300)]));
+        assert_eq!(only_an_icon_arrives(&mut icons).await, Item(1));
+        // It closes, and starts again.
+        icons.want(None, vec![]);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        icons.want(Some(&client_for(&after)), vec![Item(1)]);
+        assert_eq!(prices_arrive(&mut icons).await, HashMap::from([(1, 350)]));
+        nothing_arrives(&mut icons).await;
+    }
+
     #[tokio::test]
     async fn champions_alone_never_load_the_item_list() {
         let server = MockServer::start().await;
@@ -790,7 +923,8 @@ mod tests {
         let mut icons = Icons::start();
 
         icons.want(Some(&client), vec![Champion(5)]);
-        assert_eq!(icon_arrives(&mut icons).await.0, Champion(5));
+        assert_eq!(only_an_icon_arrives(&mut icons).await, Champion(5));
+        // No list, so no prices.
         nothing_arrives(&mut icons).await;
     }
 

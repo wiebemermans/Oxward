@@ -20,7 +20,7 @@ use tracing::{debug, info, warn};
 
 use crate::champion_cache;
 use crate::config::Config;
-use crate::icons::Icons;
+use crate::icons::{Arrived, Icons};
 use crate::live::Live;
 use crate::riot::{Riot, Update};
 use crate::state::{GAMEFLOW_PHASE_PATH, State};
@@ -96,7 +96,10 @@ pub async fn run(
                 Update::Unavailable(id) => state.player_unavailable(id),
                 Update::KeyRejected => {}
             },
-            (picture, icon) = icons.next() => state.icon(picture, icon),
+            arrived = icons.next() => match arrived {
+                Arrived::Icon(picture, icon) => state.icon(picture, icon),
+                Arrived::Prices(prices) => state.set_item_prices(prices),
+            },
             players = game.next() => state.game_players(players),
             command = next_command(&mut commands) => match command {
                 Command::ReloadKey => {

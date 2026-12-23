@@ -116,7 +116,6 @@ impl State {
     }
 
     /// The client's item prices arrived.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the icon task sends them next"))]
     pub fn set_item_prices(&mut self, prices: HashMap<i64, u32>) {
         self.item_prices = prices;
     }
