@@ -18,6 +18,16 @@ Keys, limits and storage are in [riot-api.md](riot-api.md). Riot doesn't
 officially support third-party use of the League client's own API, which most
 of Oxward is built on, so a client update can break things.
 
+## What to ask Riot first
+
+**Item value.** The live panel adds up the shop price of the items on the
+scoreboard, per player and per team, and shows how far your team is ahead. Riot
+left gold out of the game's API on purpose, and wrote in 2021 that it might ask
+apps to remove such features if they give a competitive advantage
+([#387](https://github.com/RiotGames/developer-relations/issues/387)). Other
+companion apps show it, but that is no approval. Ask when registering the app.
+The lead is the most likely to have to go: it is only `Game::item_lead`.
+
 ## Riot's rules on money
 
 - The product must be registered, with the status Approved or Acknowledged,

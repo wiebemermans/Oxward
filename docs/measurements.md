@@ -37,6 +37,40 @@ Release build, 2026-12-17:
 A texture costs 0.1–0.2 MB in the graphics driver, far more than its pixels.
 That was measured with one texture per icon; since phase 4 all icons share one.
 
+## With the live panel
+
+Release build, 2026-12-23, window of 480×621 on a 200 % screen, replays with
+made-up icons:
+
+| Scenario | Memory |
+| --- | --- |
+| Waiting for the client | 22.8 MB (26.0 MB before the smaller font texture) |
+| Demo champ select with icons | 29.0 MB |
+| Demo game with the live panel | about 38 MB, with a peak of 42 MB for some ten seconds when the icons come in |
+
+It doesn't grow with the length of a game: it stayed flat over 500 updates of the
+panel. A real game hasn't been measured yet.
+
+Where the 38 MB go:
+
+- **Oxward's own allocations are 4.5 MB**, and 1.5 MB of those are the recording
+  that a replay keeps in memory. The rest belongs to the graphics driver.
+- **An upload buffer of the driver, almost 8 MB**, fills up with the frames that
+  are drawn: 0.3 MB after the first one, full after some fifty with the panel.
+  Champ select fills it more slowly: 2.2 MB after some 35 frames.
+- **All icons together take about 1.5 MB.**
+- **The font texture:** egui makes it as wide as the graphics card can handle.
+  Here that was 16384×32 pixels, 2 MB in Oxward and more in the driver, for
+  letters that fit in 2048×128. `MAX_TEXTURE` in `window.rs` limits it, which
+  saves over 3 MB while waiting and next to nothing with the panel.
+
+Tried without any effect on the memory: painting all icons together, so that a
+frame goes to the graphics card in 5 pieces instead of 43.
+
+**Careful with large recordings.** A replay keeps all its events in memory: one
+with 600 player lists took some 45 MB more than a normal one, which looks like a
+leak in the panel but isn't.
+
 ## How to measure
 
 ```powershell

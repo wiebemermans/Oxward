@@ -35,7 +35,7 @@ const RESIZE_STEP: f32 = 16.0;
 /// The widest that egui may make a texture, in pixels. It makes the one for its
 /// letters as wide as the graphics card can handle, often 16384: 2 MB, nearly
 /// all of it empty, in Oxward and in the driver. All letters on screen fit a
-/// much smaller one, which saves 3.5 MB while waiting for the client (see
+/// much smaller one, which saves over 3 MB while waiting for the client (see
 /// docs/measurements.md).
 const MAX_TEXTURE: usize = 2048;
 

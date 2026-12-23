@@ -90,9 +90,19 @@ with six screenshots of Tab, taken between 4:29 and 16:30.
 - **The API seems to update an enemy only when they are seen.** The enemy
   jungler went from level 1 to 4 and from 4 to 6 between two lists 5 s apart,
   the second time with three new items. Nobody else skipped a level.
-- **CS is not usable next to Tab.** It is rounded down to a multiple of 10 for
-  everyone, and the enemy jungler's was far too low: 20 where Tab said 105. The
-  local player, also a jungler, was only off by the rounding.
+- **CS is rounded down to a multiple of 10** for everyone. That is on purpose:
+  Riot's example is that a jungler's exact CS could give away their path
+  ([#416](https://github.com/RiotGames/developer-relations/issues/416)).
+- **The enemy jungler's CS is also far too low:** 20 where Tab said 105. The same
+  in the two games of 2026-12-22, where it ended at 60 and 100 while the local
+  player, also a jungler, had 230 and 260. The local player's own was only off by
+  the rounding. No recording has somebody else as the jungler of the local
+  player's team. So the panel shows every other jungler's CS as a minimum: `20+`.
+- **A bot laner's boots disappear** from the items partway through the game. The
+  role quest moves them to a slot that the API leaves out
+  ([#1238](https://github.com/RiotGames/developer-relations/issues/1238)). Seen
+  with four bot laners over three games. Their item value is then 300 to 1,250
+  gold too low.
 - **Champ select:** the client showed the names of all four teammates, the same
   ones as Oxward.
 - **Names in the game:** Oxward showed only the local player's, also when it was

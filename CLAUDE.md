@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Oxward is a lightweight League of Legends companion in Rust (edition 2024, Rust 1.95+), built as an alternative to Chromium/Overwolf apps like Porofessor. Low resource use is the whole point: under 40 MB in Task Manager while idle (about 25 MB for the window, 30–35 MB in champ select). Avoid heavy dependencies, and keep the release profile (`lto`, `codegen-units = 1`, `strip`, `panic = "abort"`).
+Oxward is a lightweight League of Legends companion in Rust (edition 2024, Rust 1.95+), built as an alternative to Chromium/Overwolf apps like Porofessor. Low resource use is the whole point: under 40 MB in Task Manager while idle (about 23 MB for the window, 30–35 MB in champ select, 38 MB with the live panel). Avoid heavy dependencies, and keep the release profile (`lto`, `codegen-units = 1`, `strip`, `panic = "abort"`).
 
 ## Commands
 
@@ -62,6 +62,7 @@ Read these in `docs/` only when a task needs them:
 
 - Use only the client's local API and Riot's official APIs. Never read game memory or inject into the game process (Vanguard blocks this, and Riot's policies forbid it). An overlay must be a separate window.
 - Never show information the game hides. Players who arrive without a name (the enemy team, anonymous champ select) are shown as `(hidden)`. Never try to de-anonymise them.
+- Gold: only "item value", the shop price of the items the scoreboard shows. Never estimate anyone's gold from kills, CS or time; Riot leaves it out of the game's API on purpose.
 - No features that make decisions for the player. No MMR calculators, no Augment or Arena item win rates, no TFT scouting during a game, no enemy cooldown tracking.
 
 ## How to work with me
