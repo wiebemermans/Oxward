@@ -162,6 +162,7 @@ mod tests {
 
     use oxward_lcu::champ_select::ChampionSummary;
     use oxward_ui::model::{Game, Lookup};
+    use oxward_ui::testing;
     use tokio::sync::mpsc;
 
     use super::*;
@@ -351,6 +352,33 @@ mod tests {
             }
         }
         assert!(seen > 0, "the recording has a game");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_window_shows_recorded_games_without_any_hidden_name() {
+        // The recorder calls the players Player1#TAG1 and so on, also where the
+        // game hides them: in the second game that is everyone but you.
+        for (recording, names) in [("normal.jsonl", 10), ("hidden_names.jsonl", 1)] {
+            let mut last = None;
+            for snapshot in play(recording, true).await {
+                if snapshot.game.is_none() || snapshot.game == last {
+                    continue;
+                }
+                last.clone_from(&snapshot.game);
+                for width in [480.0, 320.0] {
+                    // Tall enough to need no scrolling.
+                    let drawn = testing::draw(&snapshot, [width, 2000.0], 1.0);
+                    assert_eq!(drawn.misplaced(), [""; 0], "{recording}, {width}");
+                    let texts = drawn.texts.iter().map(|t| t.text.as_str());
+                    let shown: Vec<&str> = texts
+                        .filter(|t| t.contains("Player") || t.contains("TAG"))
+                        .collect();
+                    assert_eq!(shown.len(), names, "{recording}: {shown:?}");
+                    assert!(shown.contains(&"Player1#TAG1"), "you: {shown:?}");
+                }
+            }
+            assert!(last.is_some(), "{recording} has a game");
+        }
     }
 
     #[tokio::test(start_paused = true)]

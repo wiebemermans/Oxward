@@ -1,15 +1,18 @@
 //! What the window shows for each state: waiting for the client, the
-//! client's phase, or champ select in one narrow column.
+//! client's phase, champ select in one narrow column, or the running game (see
+//! [`game`]).
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align, Color32, Layout, RichText, StrokeKind, Ui};
+use eframe::egui::{self, Align, Color32, Layout, RichText, Ui};
 
 use crate::format;
+use crate::game;
 use crate::model::{
-    Ally, ChampSelect, Champion, Client, Enemy, Lookup, Phase, PlayerStats, Position, Rank,
-    RiotStatus, Snapshot, Source,
+    Ally, ChampSelect, Champion, Client, Enemy, Lookup, Phase, PlayerStats, Position, RiotStatus,
+    Snapshot, Source,
 };
+use crate::player::{self, champion_icon, dot, weak_line};
 use crate::settings::{Settings, Theme};
 use crate::style;
 use crate::textures::Pictures;
@@ -33,20 +36,21 @@ const NO_TRAY: &str = "Needs the tray icon, which could not be added this time."
 pub fn main(ui: &mut Ui, snapshot: &Snapshot, pictures: &mut Pictures, now: Instant) {
     if snapshot.demo {
         ui.label(
-            RichText::new("Demo data: made-up ranks on a recording")
+            RichText::new("Demo data: ranks, icons and prices are made up")
                 .color(style::colors(ui).demo)
                 .small(),
         );
         ui.add_space(4.0);
     }
-    match (&snapshot.client, &snapshot.champ_select) {
-        (_, Some(select)) => champ_select(ui, select, pictures, now),
-        (Client::Waiting, None) => message(
+    match (&snapshot.client, &snapshot.champ_select, &snapshot.game) {
+        (_, Some(select), _) => champ_select(ui, select, pictures, now),
+        (_, None, Some(game)) => game::show(ui, game, pictures),
+        (Client::Waiting, None, None) => message(
             ui,
             "Waiting for League of Legends",
             "Oxward connects as soon as the client is running.",
         ),
-        (Client::Connected(phase), None) => {
+        (Client::Connected(phase), None, None) => {
             let (title, detail) = phase_message(phase.as_ref());
             message(ui, title, detail);
         }
@@ -78,7 +82,10 @@ fn phase_message(phase: Option<&Phase>) -> (&str, &str) {
         Some(Phase::Matchmaking) => ("In queue", UNTIL_CHAMP_SELECT),
         Some(Phase::ReadyCheck) => ("Match found", ""),
         Some(Phase::ChampSelect) => ("Champ select", ""),
-        Some(Phase::InGame) => ("In game", "Oxward stays out of the way during the game."),
+        Some(Phase::InGame) => (
+            "In game",
+            "Both teams show here once the game has loaded (not in TFT, Arena or Swarm).",
+        ),
         Some(Phase::Reconnect) => ("Reconnecting to the game", ""),
         Some(Phase::PostGame) => ("Post game", ""),
         Some(Phase::Other(name)) => (name.as_str(), ""),
@@ -180,31 +187,6 @@ fn show_as_icons(pictures: &Pictures, slots: &[Option<&Champion>]) -> bool {
     slots.iter().any(Option::is_some) && slots.iter().flatten().all(|c| pictures.has(c.picture()))
 }
 
-/// A champion's icon, `size` points square, with the name as hover text.
-/// False, and nothing drawn, when there is no icon.
-fn champion_icon(
-    ui: &mut Ui,
-    pictures: &mut Pictures,
-    champion: &Champion,
-    size: f32,
-    tint: Color32,
-) -> bool {
-    let Some(image) = pictures.image(ui.ctx(), champion.picture(), size) else {
-        return false;
-    };
-    ui.add(image.corner_radius(3.0).tint(tint))
-        .on_hover_text(&champion.name);
-    true
-}
-
-/// An empty frame the size of an icon, for a champion not picked yet.
-fn empty_slot(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(LINE_ICON, LINE_ICON), egui::Sense::hover());
-    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-    ui.painter()
-        .rect_stroke(rect.shrink(0.5), 3.0, stroke, StrokeKind::Inside);
-}
-
 fn ally_block(
     ui: &mut Ui,
     ally: &Ally,
@@ -219,7 +201,11 @@ fn ally_block(
                 Layout::top_down(Align::Min),
                 |ui| {
                     ui.set_min_width(position_width);
-                    ui.label(RichText::new(position(&ally.position)).weak().small());
+                    ui.label(
+                        RichText::new(player::position(&ally.position))
+                            .weak()
+                            .small(),
+                    );
                 },
             );
         }
@@ -293,25 +279,16 @@ fn rank_and_mastery(ui: &mut Ui, stats: &PlayerStats) -> bool {
         return false;
     }
     ui.horizontal_wrapped(|ui| {
-        match &stats.rank {
-            Some(rank @ Rank::Ranked { tier, .. }) => {
-                ui.label(RichText::new(format::rank(rank)).color(style::tier(ui, tier)));
-            }
-            Some(Rank::Unranked) => {
-                ui.label(RichText::new("Unranked").weak());
-            }
-            None => {}
+        if let Some(rank) = &stats.rank {
+            let text = player::rank(ui, rank);
+            ui.label(text);
         }
         if let Some(mastery) = &stats.mastery {
             if stats.rank.is_some() {
                 dot(ui);
             }
-            ui.label(format!(
-                "M{} {}",
-                mastery.level,
-                format::short_number(mastery.points)
-            ))
-            .on_hover_text("Mastery level and points on this champion");
+            ui.label(player::mastery(mastery))
+                .on_hover_text("Mastery level and points on this champion");
         }
     });
     true
@@ -327,20 +304,13 @@ fn form_and_games(ui: &mut Ui, ally: &Ally, stats: &PlayerStats) -> bool {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
         for &win in recent {
-            let (letter, color) = if win {
-                ("W", colors.win)
-            } else {
-                ("L", colors.loss)
-            };
+            let (letter, color) = player::letter(win, colors);
             ui.label(RichText::new(letter).color(color).strong());
         }
         if let (Some(champion), Some(games)) = (&ally.champion, &stats.on_champion) {
             ui.spacing_mut().item_spacing.x = 6.0;
             dot(ui);
-            let sample = format!(
-                "on {}, in their last {} games in this queue",
-                champion.name, games.out_of
-            );
+            let sample = player::sample(&champion.name, games);
             ui.label(format::record(games))
                 .on_hover_text(format!("Wins {sample}"));
             dot(ui);
@@ -364,7 +334,9 @@ fn enemies(ui: &mut Ui, enemies: &[Enemy], pictures: &mut Pictures) {
                     Some(champion) => {
                         champion_icon(ui, pictures, champion, LINE_ICON, Color32::WHITE);
                     }
-                    None => empty_slot(ui),
+                    None => {
+                        player::empty_frame(ui, LINE_ICON);
+                    }
                 }
             }
         } else {
@@ -498,19 +470,6 @@ pub fn settings(ui: &mut Ui, settings: &mut Settings, tray: bool) -> bool {
     ui.button("Done").clicked()
 }
 
-/// `TOP`, `JGL`, ... or nothing when no position is assigned.
-fn position(position: &Position) -> String {
-    match position {
-        Position::None => String::new(),
-        Position::Top => "TOP".to_owned(),
-        Position::Jungle => "JGL".to_owned(),
-        Position::Middle => "MID".to_owned(),
-        Position::Bottom => "BOT".to_owned(),
-        Position::Support => "SUP".to_owned(),
-        Position::Other(name) => name.chars().take(3).collect::<String>().to_uppercase(),
-    }
-}
-
 /// `Jinx, Yasuo`, or `-` for none.
 fn names<'a>(names: impl Iterator<Item = &'a str>) -> String {
     let names: Vec<&str> = names.collect();
@@ -519,14 +478,6 @@ fn names<'a>(names: impl Iterator<Item = &'a str>) -> String {
     } else {
         names.join(", ")
     }
-}
-
-fn weak_line(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).weak());
-}
-
-fn dot(ui: &mut Ui) {
-    ui.label(RichText::new("·").weak());
 }
 
 #[cfg(test)]

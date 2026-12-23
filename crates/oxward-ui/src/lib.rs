@@ -8,12 +8,16 @@
 //! snapshot can show what the game hides.
 
 pub mod format;
+mod game;
 mod icon;
 pub mod model;
+mod player;
 mod resize_watch;
 mod screens;
 pub mod settings;
 mod style;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod text;
 mod textures;
 mod tray;

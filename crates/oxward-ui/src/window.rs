@@ -86,8 +86,9 @@ pub fn run(feed: Feed, launch: Launch) -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Oxward")
         .with_app_id("Oxward")
-        // Narrow, to fit beside the League client.
-        .with_inner_size([380.0, 640.0])
+        // Narrow, to fit beside the League client, and large enough for the
+        // ten players of a game without scrolling.
+        .with_inner_size([480.0, 720.0])
         .with_min_inner_size([320.0, 360.0])
         .with_icon(icon::window_icon());
     if settings.always_on_top {
@@ -330,24 +331,19 @@ impl eframe::App for App {
         let snapshot = self.feed.latest();
         let now = Instant::now();
         let settings_open = self.page == Page::Settings;
-        let clicks = egui::Panel::bottom("status")
-            .show(ui, |ui| screens::status_bar(ui, &snapshot, settings_open))
-            .inner;
-
         let before = self.settings.clone();
-        let mut pictures = Pictures::new(&mut self.textures, &snapshot.icons);
-        egui::CentralPanel::default().show(ui, |ui| match self.page {
-            Page::Main => screens::main(ui, &snapshot, &mut pictures, now),
-            Page::Settings => {
-                if screens::settings(ui, &mut self.settings, self.tray.is_some()) {
-                    self.page = Page::Main;
-                }
+        let settings_page = |ui: &mut egui::Ui| {
+            if screens::settings(ui, &mut self.settings, self.tray.is_some()) {
+                self.page = Page::Main;
             }
-        });
-
-        // A frame that drew no icon (a champ select that ended, or the
-        // settings page) frees their texture.
-        self.textures.end_frame();
+        };
+        let clicks = contents(
+            ui,
+            &snapshot,
+            &mut self.textures,
+            now,
+            settings_open.then_some(settings_page),
+        );
 
         if clicks.reload_key {
             (self.on_command)(Command::ReloadKey);
@@ -381,6 +377,33 @@ impl eframe::App for App {
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
         visuals.panel_fill.to_normalized_gamma_f32()
     }
+}
+
+/// Everything in the window: the status bar, and in the middle either the
+/// settings page, if it is open, or what the snapshot says is going on. Apart
+/// from [`App`], so tests can draw a snapshot without opening a window.
+pub(crate) fn contents(
+    ui: &mut egui::Ui,
+    snapshot: &Snapshot,
+    textures: &mut Textures,
+    now: Instant,
+    settings_page: Option<impl FnOnce(&mut egui::Ui)>,
+) -> screens::StatusClicks {
+    let settings_open = settings_page.is_some();
+    let clicks = egui::Panel::bottom("status")
+        .show(ui, |ui| screens::status_bar(ui, snapshot, settings_open))
+        .inner;
+
+    let mut pictures = Pictures::new(textures, &snapshot.icons);
+    egui::CentralPanel::default().show(ui, |ui| match settings_page {
+        Some(page) => page(ui),
+        None => screens::main(ui, snapshot, &mut pictures, now),
+    });
+
+    // A frame that drew no icon (a champ select that ended, or the settings
+    // page) frees their texture.
+    textures.end_frame();
+    clicks
 }
 
 /// The close button hides the window in the tray, unless "Quit" was chosen or
