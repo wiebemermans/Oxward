@@ -38,9 +38,8 @@ From the game's own
 - [x] Client for the API (`live`), and the recorder records it
 - [x] Ground work: champion aliases, item icons, all icons on one texture
 - [x] Record a normal game
-- [ ] Record a game with "Hide other players' names" on
-      ([how](recording.md)). **The panel waits for this.** Note what the Tab
-      scoreboard shows instead of names, and whether your own is still there.
+- [x] Record a game with "Hide other players' names" on
+      ([what it showed](recording.md#what-the-recordings-showed))
 - [ ] Review the recordings and commit them as fixtures
 - [ ] Panel: players with rank and mastery, items, level and score, only as far
       as the in-game scoreboard shows them

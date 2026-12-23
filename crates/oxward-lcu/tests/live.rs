@@ -54,7 +54,8 @@ async fn player_list_reads_the_players() {
     assert_eq!(players[1].champion_key(), Some("MonkeyKing"));
     assert!(players[1].is_dead);
 
-    // The bot, the hidden player and the streamer-mode row, in that order.
+    // In that order: the bot, a player without a name, and one whose name is
+    // hidden by the setting. The last still arrives with a real Riot ID.
     assert!(players[7].is_bot);
     let hidden: Vec<usize> = (0..players.len())
         .filter(|&i| players[i].riot_id().is_none())

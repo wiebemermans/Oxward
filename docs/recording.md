@@ -61,5 +61,17 @@ From two normal drafts on 2026-12-22:
 - **Bans:** in champ select, the client's `bans` lists stayed empty. The bans
   were only in `actions`, as completed `ban` entries. The enemies' had champion
   0 until the client revealed all ten at once. `Session::shown_bans` handles it.
-- **Still open:** what the API puts in place of a name when names are hidden.
-  `live::Player::name_visible` assumes the champion's name.
+
+From an ARAM Mayhem game with "Hide other players' names" on, on 2026-12-23:
+
+- **The API still sends the real names.** `riotId`, `riotIdGameName` and
+  `riotIdTagLine` don't change. Only `summonerName` does: the champion's name
+  instead of the full Riot ID. So `live::Player::name_visible` shows a name only
+  if `summonerName` is exactly the full Riot ID.
+- **Your own row** looks the same as the others, and `activeplayername` is your
+  champion's name, without a tag. The Tab scoreboard does show your own name,
+  and champion names for everyone else.
+- **One enemy had no name at all:** empty name and tag, and `#` as `riotId`.
+  Probably someone with "Hide My Name" on.
+- **Champ select** still marked the four teammates `VISIBLE`, with their names.
+  Whether the client's own screen showed them wasn't checked.

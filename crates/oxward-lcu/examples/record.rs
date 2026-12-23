@@ -14,8 +14,9 @@
 //! While the game phase is `InProgress` it polls the game's player list every
 //! 5 seconds. It writes the first one complete, then a trimmed one every
 //! 4 minutes and at the end of the game, and asks once who the active player
-//! is. A second recording with the game's "Hide other players' names" setting
-//! on is useful: it shows where the game puts champion names instead.
+//! is. With the game's "Hide other players' names" setting on, `summonerName`
+//! and the active player's name are champion names, and the Riot IDs are still
+//! the real ones. Both kinds of game are worth recording.
 //!
 //! Each line is one frame in the shape the client sends:
 //! `[8, "<event name>", {"uri": ..., "eventType": ..., "data": ...}]`. Besides
@@ -1879,6 +1880,20 @@ mod redact {
             }
         }
 
+        /// The shape a game with hidden names really sends: the real Riot ID
+        /// next to the champion's name.
+        #[test]
+        fn a_real_name_beside_a_shown_champion_is_replaced() {
+            let mut r = Redactor::default();
+            let mut row = streamer_row("Alice", "AAA", "Wukong", "MonkeyKing");
+            row["summonerName"] = json!("Wukong");
+            let out = redact(&mut r, json!([row]));
+            assert_eq!(out[0]["riotId"], "Player1#TAG1");
+            assert_eq!(out[0]["riotIdGameName"], "Player1");
+            assert_eq!(out[0]["riotIdTagLine"], "TAG1");
+            assert_eq!(out[0]["summonerName"], "Wukong");
+        }
+
         #[test]
         fn a_champion_name_in_another_row_is_a_player() {
             let mut r = Redactor::default();
@@ -2235,13 +2250,16 @@ mod tests {
         });
         let mut renamed = 0;
         for (row, (name, tag)) in people.zip(REAL_LOOKING) {
+            // A hidden player keeps the champion's name here.
+            if row["summonerName"] == row["riotId"] {
+                row["summonerName"] = json!(format!("{name}#{tag}"));
+            }
             row["riotId"] = json!(format!("{name}#{tag}"));
-            row["summonerName"] = json!(format!("{name}#{tag}"));
             row["riotIdGameName"] = json!(name);
             row["riotIdTagLine"] = json!(tag);
             renamed += 1;
         }
-        assert_eq!(renamed, 7, "the fixture changed");
+        assert_eq!(renamed, 8, "the fixture changed");
         rows
     }
 
@@ -2328,7 +2346,10 @@ mod tests {
         assert_eq!(first[0]["position"], "TOP");
         assert_eq!(first[0]["team"], "ORDER");
         assert_eq!(first[0]["items"][0]["displayName"], "Doran's Blade");
-        assert_eq!(first[9]["riotId"], "Lux#TAG8");
+        // The hidden player: the champion's name stays, the real one is gone.
+        assert_eq!(first[9]["summonerName"], "Lux");
+        let hidden = first[9]["riotId"].as_str().unwrap();
+        assert!(hidden.starts_with("Player") && hidden.ends_with("#TAG8"));
         // The last list is trimmed and holds the latest state.
         let last = &frames[3][2]["data"];
         assert_eq!(last[0]["level"], 18);

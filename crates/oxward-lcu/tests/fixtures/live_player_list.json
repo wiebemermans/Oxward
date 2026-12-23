@@ -487,8 +487,8 @@
     "rawChampionName": "game_character_displayname_Lux",
     "rawSkinName": "game_character_skin_displayname_Lux_0",
     "respawnTimer": 0.0,
-    "riotId": "Lux#TAG10",
-    "riotIdGameName": "Lux",
+    "riotId": "Player10#TAG10",
+    "riotIdGameName": "Player10",
     "riotIdTagLine": "TAG10",
     "runes": {
       "keystone": {
@@ -512,7 +512,7 @@
       "wardScore": 1.5
     },
     "skinID": 0,
-    "summonerName": "Lux#TAG10",
+    "summonerName": "Lux",
     "summonerSpells": {
       "summonerSpellOne": {
         "displayName": "Flash",

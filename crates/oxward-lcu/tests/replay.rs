@@ -381,6 +381,33 @@ fn recorded_player_lists_deserialize() {
     }
 }
 
+/// The gate for names against real replies: a champion's name in
+/// `summonerName` means the game hides the player, although their Riot ID is
+/// still in the row. A full Riot ID there means it shows them.
+#[test]
+fn recorded_players_are_visible_only_when_the_game_shows_them() {
+    for path in recordings() {
+        for (number, event) in events(&path) {
+            if event.uri != PLAYER_LIST_PATH || event.is_delete() {
+                continue;
+            }
+            for row in event.data.as_array().into_iter().flatten() {
+                let player: Player = serde_json::from_value(row.clone()).unwrap();
+                let shown = row["summonerName"].as_str().unwrap_or_default();
+                let champions = row_champions(row.as_object().unwrap());
+                let at = format!("{}:{number}: {}", name(&path), player.champion_name);
+                if champions.contains(&shown.trim().to_lowercase()) {
+                    assert!(!player.name_visible(), "{at} is hidden");
+                    assert!(!player.lookup_allowed(), "{at} is hidden");
+                    assert_eq!(player.riot_id(), None, "{at} is hidden");
+                } else if !player.is_bot && shown.contains('#') {
+                    assert_eq!(player.riot_id().as_deref(), Some(shown), "{at} is shown");
+                }
+            }
+        }
+    }
+}
+
 /// An ARAM Mayhem game recorded from queue to post-game: the whole gameflow,
 /// one champ select from `Create` to `Delete`, five against five, no
 /// positions (ARAM has none).

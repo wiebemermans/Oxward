@@ -11,9 +11,10 @@
 //! left out on purpose: Riot's policy forbids cooldown tracking, and Oxward
 //! shows nothing the player couldn't see.
 //!
-//! A streamer mode setting hides other players' names, and the game then puts
-//! champion names where names belong. Oxward treats those players as hidden
-//! and never tries to work out who they are.
+//! The "Hide other players' names" setting puts champion names on the screen,
+//! but the reply still carries the real Riot IDs. Only `summonerName` says what
+//! the game shows. Oxward treats those players as hidden, so a name leaves this
+//! module only through [`Player::riot_id`].
 
 use std::time::Duration;
 
@@ -85,7 +86,8 @@ impl LiveClient {
         Ok(players.unwrap_or_default())
     }
 
-    /// The name of the player at this PC.
+    /// The name of the player at this PC: their full Riot ID, or only their
+    /// champion's name while other players' names are hidden.
     pub async fn active_player_name(&self) -> Result<String> {
         self.get(ACTIVE_PLAYER_NAME_PATH).await
     }
@@ -93,13 +95,18 @@ impl LiveClient {
 
 /// One player in the game.
 ///
-/// The reply also has `riotId` and `summonerName`. They are not modelled: one
-/// source for a name means one place to hide it.
+/// The name fields are private because they can hold a name the game hides;
+/// [`Player::riot_id`] is the way to read one. The reply also has `riotId`,
+/// which is not modelled: it says nothing the other fields don't.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Player {
-    pub riot_id_game_name: String,
-    pub riot_id_tag_line: String,
+    /// The real name, even when the game hides it.
+    riot_id_game_name: String,
+    riot_id_tag_line: String,
+    /// What the game shows: the full Riot ID, or the champion's name for a
+    /// hidden player.
+    summoner_name: String,
     /// In the game's language, such as `Wukong`.
     pub champion_name: String,
     /// Carries the language-independent key; see [`Player::champion_key`].
@@ -136,21 +143,18 @@ pub struct Item {
 }
 
 impl Player {
-    /// Whether the game shows this player's name: a person with a full Riot
-    /// ID whose name isn't the champion they play.
+    /// Whether the game shows this player's name: a person whose
+    /// `summonerName` is exactly their full Riot ID.
     ///
-    /// The last rule catches streamer mode. It also hides a real player who is
-    /// named after their champion; that is the safe side to err on. The exact
-    /// shape of a streamer-mode reply still has to be confirmed with a
-    /// recording.
+    /// This asks for proof that the name is shown, instead of looking for signs
+    /// that it is hidden, so an unknown shape hides the player. With hidden
+    /// names it is `false` for the player at this PC too, although the game
+    /// does show them their own name.
     pub fn name_visible(&self) -> bool {
-        let name = self.riot_id_game_name.trim().to_lowercase();
-        let is_champion = |champion: &str| champion.trim().to_lowercase() == name;
         !self.is_bot
-            && !name.is_empty()
+            && !self.riot_id_game_name.trim().is_empty()
             && !self.riot_id_tag_line.trim().is_empty()
-            && !is_champion(&self.champion_name)
-            && !self.champion_key().is_some_and(is_champion)
+            && self.summoner_name == self.full_riot_id()
     }
 
     /// Whether Oxward may look this player up on the Riot API: only when the
@@ -161,8 +165,12 @@ impl Player {
 
     /// `name#tag`, only when the game shows it.
     pub fn riot_id(&self) -> Option<String> {
-        self.name_visible()
-            .then(|| format!("{}#{}", self.riot_id_game_name, self.riot_id_tag_line))
+        self.name_visible().then(|| self.full_riot_id())
+    }
+
+    /// `name#tag`, even for a hidden player, so never hand it out unchecked.
+    fn full_riot_id(&self) -> String {
+        format!("{}#{}", self.riot_id_game_name, self.riot_id_tag_line)
     }
 
     /// The champion's key, such as `MonkeyKing`, whatever the game's language.
@@ -180,10 +188,12 @@ impl Player {
 mod tests {
     use super::*;
 
+    /// A player whose name the game shows, on Wukong.
     fn player(name: &str, tag: &str) -> Player {
         Player {
             riot_id_game_name: name.into(),
             riot_id_tag_line: tag.into(),
+            summoner_name: format!("{name}#{tag}"),
             champion_name: "Wukong".into(),
             raw_champion_name: "game_character_displayname_MonkeyKing".into(),
             ..Player::default()
@@ -214,12 +224,34 @@ mod tests {
     }
 
     #[test]
-    fn a_champion_name_as_game_name_hides_the_player() {
-        assert_hidden(&player("Wukong", "TAG1"));
-        assert_hidden(&player(" wUKONG ", "TAG1"));
-        // The key, which differs from the shown name for this champion.
-        assert_hidden(&player("MonkeyKing", "TAG1"));
-        assert_hidden(&player("monkeyking", "TAG1"));
+    fn a_real_riot_id_the_game_does_not_show_stays_hidden() {
+        // The champion's name is what "Hide other players' names" gives. The
+        // others are shapes no recording has, so they count as hidden.
+        for shown in [
+            "Wukong",
+            "MonkeyKing",
+            "",
+            "Player1",
+            "Player1#",
+            "Player1#TAG2",
+            "player1#tag1",
+            "Player2#TAG1",
+        ] {
+            assert_hidden(&Player {
+                summoner_name: shown.into(),
+                ..player("Player1", "TAG1")
+            });
+        }
+    }
+
+    #[test]
+    fn a_player_named_after_their_champion_follows_the_same_rule() {
+        let shown = player("Wukong", "TAG1");
+        assert_eq!(shown.riot_id().as_deref(), Some("Wukong#TAG1"));
+        assert_hidden(&Player {
+            summoner_name: "Wukong".into(),
+            ..shown
+        });
     }
 
     #[test]
@@ -247,7 +279,7 @@ mod tests {
         assert_eq!(player.items[0].item_id, 1001);
         assert_eq!(player.items[0].count, 0);
         assert_eq!(player.level, 0);
-        // `riotId` and `summonerName` are not a source for names.
+        // `riotId` and `summonerName` alone are no source for a name.
         assert_hidden(&player);
     }
 
