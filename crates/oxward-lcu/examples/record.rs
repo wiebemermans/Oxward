@@ -173,7 +173,7 @@ impl Answer {
         match reply {
             Ok(Value::Array(rows)) if !rows.is_empty() => Self::Players(rows.len()),
             Ok(Value::Array(_) | Value::Null) => Self::Empty,
-            Ok(_) | Err(Error::Json(_)) => Self::Unreadable,
+            Ok(_) | Err(Error::Json { .. }) => Self::Unreadable,
             Err(e) if e.is_certificate_problem() => Self::CertificateProblem,
             Err(Error::Status { status, .. }) => Self::Status(status.as_u16()),
             Err(_) => Self::NoConnection,
@@ -2202,7 +2202,7 @@ mod tests {
         assert_eq!(Answer::of(&Ok(json!({"a": 1}))), Answer::Unreadable);
         // A serde message can quote the reply.
         let error = serde_json::from_str::<u64>(r#""Alice""#).unwrap_err();
-        let answer = Answer::of(&Err(Error::Json(error)));
+        let answer = Answer::of(&Err(Error::from(error)));
         assert_eq!(answer.to_string(), "unreadable reply");
     }
 

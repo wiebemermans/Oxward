@@ -209,5 +209,5 @@ async fn malformed_json_reply_becomes_json_error() {
         .await;
 
     let result = client_for(&server).get::<Item>("/broken").await;
-    assert!(matches!(result, Err(Error::Json(_))), "{result:?}");
+    assert!(matches!(result, Err(Error::Json { .. })), "{result:?}");
 }

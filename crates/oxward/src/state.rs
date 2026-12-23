@@ -100,7 +100,8 @@ impl State {
             champ_select::SESSION_PATH if event.is_delete() => self.end_champ_select(),
             champ_select::SESSION_PATH => match serde_json::from_value(event.data.clone()) {
                 Ok(session) => self.champ_select(session),
-                Err(e) => debug!("could not read champ select update: {e}"),
+                // `Error` leaves out what serde's message could quote.
+                Err(e) => debug!("champ select update: {}", oxward_lcu::Error::from(e)),
             },
             _ => {}
         }

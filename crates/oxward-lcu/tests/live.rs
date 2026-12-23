@@ -96,7 +96,7 @@ async fn broken_json_is_a_json_error() {
 
     let error = client_for(&server).player_list().await.unwrap_err();
 
-    assert!(matches!(error, Error::Json(_)), "{error:?}");
+    assert!(matches!(error, Error::Json { .. }), "{error:?}");
     assert!(!error.is_certificate_problem());
 }
 
