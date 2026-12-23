@@ -41,8 +41,13 @@ From the game's own
 - [x] Record a game with "Hide other players' names" on
       ([what it showed](recording.md#what-the-recordings-showed))
 - [x] Review the recordings and commit them as fixtures
+- [x] The running game in `State`, polled from the API; `--terminal` prints it
 - [ ] Panel: players with rank and mastery, items, level and score, only as far
       as the in-game scoreboard shows them
+- [ ] Compare with Tab in a real game: does the API give items, level or CS of an
+      enemy that Tab doesn't show (yet)? Those must stay out of the panel
+- [ ] Check that the client's champ select shows the names Oxward shows, with
+      "Hide other players' names" on
 - [ ] Switches automatically when the game phase is `InProgress`
 - [x] Bug: bans didn't show in a draft champ select
 
