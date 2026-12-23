@@ -371,6 +371,8 @@ mod tests {
         player.deaths = 2;
         player.assists = 9;
         player.creep_score = 180;
+        player.creep_score_is_minimum = true;
+        player.item_value = Some(3_500);
         player.dead = true;
         player.items = vec![Item {
             id: 3089,

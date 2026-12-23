@@ -75,6 +75,9 @@ pub struct State {
     /// `Arc` so a snapshot is one pointer clone; adding an icon copies the
     /// map (of pointers to pixels) only while a snapshot still holds it.
     icons: Arc<HashMap<Picture, Icon>>,
+    /// What each item costs in the shop, with the items it is built from.
+    /// Empty until the client's item list is in, then kept like the icons.
+    item_prices: HashMap<i64, u32>,
     source: Source,
     demo: bool,
 }
@@ -92,6 +95,7 @@ impl State {
             players: HashMap::new(),
             riot: RiotStatus::default(),
             icons: Arc::default(),
+            item_prices: HashMap::new(),
             source: Source::default(),
             demo: false,
         }
@@ -109,6 +113,12 @@ impl State {
     /// An icon arrived.
     pub fn icon(&mut self, picture: Picture, icon: Icon) {
         Arc::make_mut(&mut self.icons).insert(picture, icon);
+    }
+
+    /// The client's item prices arrived.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the icon task sends them next"))]
+    pub fn set_item_prices(&mut self, prices: HashMap<i64, u32>) {
+        self.item_prices = prices;
     }
 
     /// Live client or a replay; views label what isn't live.
@@ -493,8 +503,34 @@ impl State {
             deaths: count(player.scores.deaths),
             assists: count(player.scores.assists),
             creep_score: count(player.scores.creep_score),
+            creep_score_is_minimum: self.creep_score_is_minimum(player),
             items: items(player),
+            item_value: self.item_value(player),
         }
+    }
+
+    /// Whether the game's CS for this player is far too low. It is for enemy
+    /// junglers: 20 where the scoreboard said 105 (docs/recording.md). No
+    /// recording has a jungler on your team other than you, so those count as
+    /// wrong too. Yours is right.
+    fn creep_score_is_minimum(&self, player: &live::Player) -> bool {
+        position_from_client(&player.position) == Position::Jungle && !self.is_me(player)
+    }
+
+    /// What everything the player holds costs in the shop. `None` until the
+    /// prices are in, or when one of the items has no known price: the sum
+    /// would be too low, and nobody could tell.
+    fn item_value(&self, player: &live::Player) -> Option<u32> {
+        if self.item_prices.is_empty() {
+            return None;
+        }
+        player.items.iter().try_fold(0_u32, |sum, item| {
+            let price = self.item_prices.get(&item.item_id)?;
+            // An item that is there counts, even if the game stops saying how
+            // many there are.
+            let number = count(item.count).max(1);
+            Some(sum.saturating_add(price.saturating_mul(number)))
+        })
     }
 
     /// `id` is `None` for a player who may not be looked up.
@@ -1164,6 +1200,100 @@ mod tests {
         }
 
         #[test]
+        fn only_a_junglers_cs_is_a_minimum_and_never_your_own() {
+            // The players whose CS is only a minimum, by champion.
+            let minimum = |me: Option<&str>, rows: &[Value]| -> Vec<String> {
+                let mut state = in_game(me);
+                state.handle(&list(rows));
+                players(&state)
+                    .into_iter()
+                    .filter(|p| p.creep_score_is_minimum)
+                    .map(|p| p.champion.unwrap().name)
+                    .collect()
+            };
+            let rows = [
+                row("Top#A", "Top#A", "ORDER", "TOP", "Garen"),
+                row("Jungle#A", "Jungle#A", "ORDER", "JUNGLE", "Vi"),
+                row("Jungle#B", "Jungle#B", "CHAOS", "JUNGLE", "Elise"),
+                row("Support#B", "Support#B", "CHAOS", "UTILITY", "Lulu"),
+            ];
+            assert_eq!(minimum(Some("Jungle#A"), &rows), ["Elise"]);
+            // Nobody has checked a jungler on your own team.
+            assert_eq!(minimum(Some("Top#A"), &rows), ["Vi", "Elise"]);
+            // Either could be you.
+            assert_eq!(minimum(None, &rows), ["Vi", "Elise"]);
+
+            // It is about your row, also while names are hidden.
+            let hidden = [
+                row("Jungle#A", "Vi", "ORDER", "JUNGLE", "Vi"),
+                row("Jungle#B", "Elise", "CHAOS", "JUNGLE", "Elise"),
+            ];
+            assert_eq!(minimum(Some("Jungle#A"), &hidden), ["Elise"]);
+
+            // No positions, no junglers.
+            let aram = [
+                row("One#A", "One#A", "ORDER", "NONE", "Vi"),
+                row("Two#B", "Two#B", "CHAOS", "", "Elise"),
+            ];
+            assert!(minimum(Some("One#A"), &aram).is_empty());
+        }
+
+        #[test]
+        fn item_value_is_what_everything_they_hold_costs() {
+            let with_items = |id: &str, team: &str, items: Value| {
+                let mut row = row(id, id, team, "TOP", "Ahri");
+                row["items"] = items;
+                row
+            };
+            let mut state = in_game(Some("Me#M"));
+            state.handle(&list(&[
+                with_items(
+                    "Me#M",
+                    "ORDER",
+                    json!([
+                        {"itemID": 1001, "slot": 0, "count": 1},
+                        {"itemID": 2003, "slot": 1, "count": 3},
+                        {"itemID": 3340, "slot": 6, "count": 1},
+                    ]),
+                ),
+                with_items("Rival#R", "CHAOS", json!([])),
+            ]));
+            let values = |state: &State| -> Vec<Option<u32>> {
+                players(state).iter().map(|p| p.item_value).collect()
+            };
+            let lead = |state: &State| state.snapshot().game.unwrap().item_lead();
+
+            // Until the prices are in, also for somebody without items: a 0
+            // would look like a price.
+            assert_eq!(values(&state), [None, None]);
+            assert_eq!(lead(&state), None);
+
+            // Boots, three potions, and a ward that is free.
+            let prices = HashMap::from([(1001, 300), (2003, 50), (3340, 0)]);
+            state.set_item_prices(prices.clone());
+            assert_eq!(values(&state), [Some(450), Some(0)]);
+            assert_eq!(lead(&state), Some(450));
+
+            // Without a count it is one item, not none.
+            let odd = json!([{"itemID": 1001, "slot": 0}]);
+            state.handle(&list(&[with_items("Me#M", "ORDER", odd)]));
+            assert_eq!(values(&state), [Some(300)]);
+
+            // An item without a known price: no value, rather than too low.
+            let unknown = json!([{"itemID": 1001, "count": 1}, {"itemID": 9999, "count": 1}]);
+            state.handle(&list(&[
+                with_items("Me#M", "ORDER", unknown),
+                with_items("Rival#R", "CHAOS", json!([])),
+            ]));
+            assert_eq!(values(&state), [None, Some(0)]);
+            assert_eq!(lead(&state), None);
+
+            // The next game needs no new prices.
+            state.disconnected();
+            assert_eq!(state.item_prices, prices);
+        }
+
+        #[test]
         fn a_bot_is_a_bot_and_never_looked_up() {
             let mut state = in_game(Some("Me#M"));
             let mut bot = row("Annie Bot#BOT", "Annie Bot#BOT", "ORDER", "", "Annie");
@@ -1342,6 +1472,14 @@ mod tests {
                     assert_eq!(player.riot_id, Some(id.to_string()));
                     assert_eq!(player.lookup, Lookup::Loading);
                 }
+                // You are the jungler here, so only the enemy's CS is wrong.
+                let minimum = |team: &Team| -> Vec<Position> {
+                    let players = team.players.iter();
+                    let wrong = players.filter(|p| p.creep_score_is_minimum);
+                    wrong.map(|p| p.position.clone()).collect()
+                };
+                assert_eq!(minimum(mine), []);
+                assert_eq!(minimum(theirs), [Position::Jungle]);
                 for team in [mine, theirs] {
                     let positions = team.players.iter().map(|p| p.position.clone());
                     assert!(positions.eq([
@@ -1367,6 +1505,7 @@ mod tests {
                     assert_eq!(player.riot_id.is_some(), player.me);
                     assert_eq!(player.lookup != Lookup::Off, player.me);
                     assert_eq!(player.position, Position::None);
+                    assert!(!player.creep_score_is_minimum);
                 }
             }
         }

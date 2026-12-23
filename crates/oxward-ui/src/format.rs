@@ -122,6 +122,36 @@ pub fn short_number(n: i64) -> String {
     }
 }
 
+/// `5/2/3`: kills, deaths and assists in the game being played.
+pub fn score([kills, deaths, assists]: [u32; 3]) -> String {
+    format!("{kills}/{deaths}/{assists}")
+}
+
+/// `150`, or `20+` when the player has at least that much.
+pub fn creep_score(creeps: u32, is_minimum: bool) -> String {
+    let plus = if is_minimum { "+" } else { "" };
+    format!("{creeps}{plus}")
+}
+
+/// `850`, `9.4k`, `41.2k`. One decimal more than [`short_number`], because a
+/// few hundred gold is an item.
+pub fn gold(amount: u64) -> String {
+    if amount < 1_000 {
+        return amount.to_string();
+    }
+    format!("{:.1}k", amount as f64 / 1_000.0)
+}
+
+/// `+3.1k`, `-850`, or `0` when nobody is ahead.
+pub fn gold_lead(lead: i64) -> String {
+    let sign = match lead {
+        0 => "",
+        1.. => "+",
+        ..0 => "-",
+    };
+    format!("{sign}{}", gold(lead.unsigned_abs()))
+}
+
 /// `Ranked Flex`, `ARAM`, ... for the queues Oxward knows; `None` for the
 /// rest, which then go without a name.
 pub fn queue(id: i64) -> Option<&'static str> {
@@ -185,6 +215,27 @@ mod tests {
         assert_eq!(short_number(850), "850");
         assert_eq!(short_number(312_456), "312k");
         assert_eq!(short_number(1_234_567), "1.2M");
+    }
+
+    #[test]
+    fn describes_a_player_in_a_game() {
+        assert_eq!(score([5, 2, 13]), "5/2/13");
+        assert_eq!(creep_score(150, false), "150");
+        assert_eq!(creep_score(20, true), "20+");
+        assert_eq!(creep_score(0, true), "0+");
+    }
+
+    #[test]
+    fn describes_gold_to_the_nearest_hundred() {
+        assert_eq!(gold(0), "0");
+        assert_eq!(gold(999), "999");
+        assert_eq!(gold(1_000), "1.0k");
+        assert_eq!(gold(9_449), "9.4k");
+        assert_eq!(gold(41_160), "41.2k");
+        assert_eq!(gold_lead(3_100), "+3.1k");
+        assert_eq!(gold_lead(-850), "-850");
+        assert_eq!(gold_lead(-12_345), "-12.3k");
+        assert_eq!(gold_lead(0), "0");
     }
 
     #[test]

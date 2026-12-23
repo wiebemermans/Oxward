@@ -230,11 +230,46 @@ pub struct Game {
     pub teams: [Team; 2],
 }
 
+impl Game {
+    /// How much more the first team's items cost than the second's; negative
+    /// when they cost less. `None` while either isn't known, and when one of
+    /// the teams has nobody in it, as in the practice tool.
+    ///
+    /// The one place that compares the teams. Riot leaves gold out of the
+    /// game's API on purpose and may object to this, so it must stay easy to
+    /// take out (see docs/release.md).
+    pub fn item_lead(&self) -> Option<i64> {
+        let [first, second] = &self.teams;
+        if first.players.is_empty() || second.players.is_empty() {
+            return None;
+        }
+        Some(i64::from(first.item_value()?) - i64::from(second.item_value()?))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Team {
     pub side: Side,
     /// By position; by champion where there are none, as in ARAM.
     pub players: Vec<GamePlayer>,
+}
+
+impl Team {
+    /// Kills, deaths and assists of the whole team.
+    pub fn score(&self) -> [u32; 3] {
+        self.players.iter().fold([0; 3], |sum, player| {
+            let score = player.score();
+            std::array::from_fn(|i| sum[i].saturating_add(score[i]))
+        })
+    }
+
+    /// What all the team's items cost. `None` when it isn't known for one of
+    /// the players: a total that leaves somebody out is worse than none.
+    pub fn item_value(&self) -> Option<u32> {
+        self.players
+            .iter()
+            .try_fold(0_u32, |sum, p| Some(sum.saturating_add(p.item_value?)))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -265,8 +300,21 @@ pub struct GamePlayer {
     pub assists: u32,
     /// Minions and monsters. The game reports it in steps of ten.
     pub creep_score: u32,
+    /// The game counts too little for this player, so
+    /// [`creep_score`](Self::creep_score) is only the least they have.
+    pub creep_score_is_minimum: bool,
     /// By slot.
     pub items: Vec<Item>,
+    /// What [`items`](Self::items) cost in the shop. Not the player's gold: the
+    /// game doesn't say how much anyone has. `None` while a price is missing.
+    pub item_value: Option<u32>,
+}
+
+impl GamePlayer {
+    /// Kills, deaths and assists.
+    pub fn score(&self) -> [u32; 3] {
+        [self.kills, self.deaths, self.assists]
+    }
 }
 
 // The name is for the screen, not for logs: `Debug` only says if there is one.
@@ -285,7 +333,9 @@ impl fmt::Debug for GamePlayer {
             .field("deaths", &self.deaths)
             .field("assists", &self.assists)
             .field("creep_score", &self.creep_score)
+            .field("creep_score_is_minimum", &self.creep_score_is_minimum)
             .field("items", &self.items)
+            .field("item_value", &self.item_value)
             .finish()
     }
 }
@@ -395,6 +445,50 @@ mod tests {
             timer.left_at(at.checked_sub(Duration::from_secs(5)).unwrap_or(at)),
             Duration::from_secs(30)
         );
+    }
+
+    /// A team whose players have these item values.
+    fn team(side: Side, values: &[Option<u32>]) -> Team {
+        let players = values.iter().map(|&item_value| GamePlayer {
+            kills: 1,
+            deaths: 2,
+            assists: 3,
+            item_value,
+            ..GamePlayer::default()
+        });
+        Team {
+            side,
+            players: players.collect(),
+        }
+    }
+
+    #[test]
+    fn a_team_adds_up_its_players() {
+        let blue = team(Side::Blue, &[Some(9_400), Some(0), Some(3_100)]);
+        assert_eq!(blue.score(), [3, 6, 9]);
+        assert_eq!(blue.item_value(), Some(12_500));
+        // One unknown value would make the total too low.
+        let unknown = team(Side::Blue, &[Some(9_400), None]);
+        assert_eq!(unknown.score(), [2, 4, 6]);
+        assert_eq!(unknown.item_value(), None);
+    }
+
+    #[test]
+    fn the_item_lead_is_the_first_teams() {
+        let lead = |first: &[Option<u32>], second: &[Option<u32>]| {
+            Game {
+                queue: None,
+                teams: [team(Side::Red, first), team(Side::Blue, second)],
+            }
+            .item_lead()
+        };
+        assert_eq!(lead(&[Some(5_000)], &[Some(1_900)]), Some(3_100));
+        assert_eq!(lead(&[Some(1_900)], &[Some(5_000)]), Some(-3_100));
+        assert_eq!(lead(&[Some(5_000)], &[Some(5_000)]), Some(0));
+        assert_eq!(lead(&[Some(5_000)], &[None]), None);
+        assert_eq!(lead(&[None], &[Some(5_000)]), None);
+        // Nobody to be ahead of.
+        assert_eq!(lead(&[Some(5_000)], &[]), None);
     }
 
     #[test]
