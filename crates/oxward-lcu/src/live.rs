@@ -14,7 +14,7 @@
 //! The "Hide other players' names" setting puts champion names on the screen,
 //! but the reply still carries the real Riot IDs. Only `summonerName` says what
 //! the game shows. Oxward treats those players as hidden, so a name leaves this
-//! module only through [`Player::riot_id`].
+//! module only through [`Player::shown_id`].
 
 use std::fmt;
 use std::time::Duration;
@@ -41,10 +41,9 @@ const RAW_CHAMPION_PREFIX: &str = "game_character_displayname_";
 /// HTTP client for the game's local API.
 ///
 /// The game's certificate comes from the same Riot root as the League
-/// Client's, so this uses the same pinned connector. Which host names that
-/// certificate lists is undocumented and has not been checked against a
-/// running game yet. If `127.0.0.1` isn't one of them, every request fails
-/// with [`Error::is_certificate_problem`](crate::Error::is_certificate_problem).
+/// Client's and lists `127.0.0.1` too (checked with a running game), so this
+/// uses the same pinned connector. Should that change, every request fails with
+/// [`Error::is_certificate_problem`](crate::Error::is_certificate_problem).
 #[derive(Clone, Debug)]
 pub struct LiveClient {
     http: reqwest::Client,
@@ -97,7 +96,7 @@ impl LiveClient {
 /// One player in the game.
 ///
 /// The name fields are private because they can hold a name the game hides;
-/// [`Player::riot_id`] is the way to read one. The reply also has `riotId`,
+/// [`Player::shown_id`] is the way to read one. The reply also has `riotId`,
 /// which is not modelled: it says nothing the other fields don't.
 #[derive(Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -114,7 +113,7 @@ pub struct Player {
     pub raw_champion_name: String,
     /// `ORDER` or `CHAOS`.
     pub team: String,
-    /// `TOP`, `JUNGLE`, `MIDDLE`, `BOTTOM`, `UTILITY` or empty.
+    /// `TOP`, `JUNGLE`, `MIDDLE`, `BOTTOM`, `UTILITY`, or `NONE` as in ARAM.
     pub position: String,
     pub level: i64,
     pub is_dead: bool,
@@ -181,9 +180,29 @@ impl Player {
         self.name_visible()
     }
 
+    /// The name and the tag, only when the game shows them. The one way out for
+    /// a name.
+    pub fn shown_id(&self) -> Option<(&str, &str)> {
+        self.name_visible()
+            .then_some((&self.riot_id_game_name, &self.riot_id_tag_line))
+    }
+
     /// `name#tag`, only when the game shows it.
     pub fn riot_id(&self) -> Option<String> {
-        self.name_visible().then(|| self.full_riot_id())
+        self.shown_id().map(|(name, tag)| format!("{name}#{tag}"))
+    }
+
+    /// Whether this is the player signed in to the client, whose Riot ID these
+    /// are. It also finds them while names are hidden, when their row looks like
+    /// everyone else's.
+    ///
+    /// Only ever ask this about the signed-in player's own ID. For any other,
+    /// the answer would tell who a hidden player is.
+    pub fn is_account(&self, game_name: &str, tag_line: &str) -> bool {
+        let same = |a: &str, b: &str| !a.is_empty() && a.to_lowercase() == b.to_lowercase();
+        !self.is_bot
+            && same(&self.riot_id_game_name, game_name)
+            && same(&self.riot_id_tag_line, tag_line)
     }
 
     /// `name#tag`, even for a hidden player, so never hand it out unchecked.
@@ -335,5 +354,24 @@ mod tests {
             assert!(!text.contains("Alice") && !text.contains("EUW1"));
             assert!(text.contains("Wukong"));
         }
+    }
+
+    #[test]
+    fn finds_the_signed_in_player_even_with_hidden_names() {
+        let hidden = Player {
+            summoner_name: "Wukong".into(),
+            ..player("Alice", "EUW1")
+        };
+        assert_eq!(hidden.shown_id(), None);
+        assert!(hidden.is_account("Alice", "EUW1"));
+        // Riot IDs ignore case.
+        assert!(hidden.is_account("ALICE", "euw1"));
+        assert!(!hidden.is_account("Alice", "NA1"));
+        assert!(!hidden.is_account("Bob", "EUW1"));
+        // Unknown on either side is nobody.
+        assert!(!hidden.is_account("", ""));
+        assert!(!Player::default().is_account("", ""));
+        let shown = player("Alice", "EUW1");
+        assert_eq!(shown.shown_id(), Some(("Alice", "EUW1")));
     }
 }
