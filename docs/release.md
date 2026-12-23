@@ -28,6 +28,11 @@ apps to remove such features if they give a competitive advantage
 companion apps show it, but that is no approval. Ask when registering the app.
 The lead is the most likely to have to go: it is only `Game::item_lead`.
 
+**Recent results and champion win rates.** We asked Riot about those of visible
+allies when applying for the personal key ([riot-api.md](riot-api.md#keys)). The
+live panel shows them for enemies as well, if the game shows their names, so the
+answer matters there too.
+
 ## Riot's rules on money
 
 - The product must be registered, with the status Approved or Acknowledged,
