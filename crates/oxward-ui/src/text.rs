@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use crate::format;
-use crate::model::{Ally, ChampSelect, Champion, Lookup};
+use crate::model::{Ally, ChampSelect, Champion, Game, Lookup, Side};
 
 /// A plain-text overview of champ select, with a Riot API line under each
 /// ally that has one.
@@ -53,13 +53,18 @@ pub fn champ_select(select: &ChampSelect) -> String {
 /// `Gold II 45 LP · Ahri M7 312k · WWLWL · Ahri 9 games 56% 6.5/3.0/8.0`.
 /// Parts without data are left out; `None` when the ally gets no line.
 pub fn ally_line(ally: &Ally) -> Option<String> {
-    let stats = match &ally.lookup {
+    stats_line(ally.champion.as_ref(), &ally.lookup)
+}
+
+/// The Riot API line for a player who is in champ select or in a game.
+fn stats_line(champion: Option<&Champion>, lookup: &Lookup) -> Option<String> {
+    let stats = match lookup {
         Lookup::Off => return None,
         Lookup::Loading => return Some("loading...".to_owned()),
         Lookup::Failed => return Some("no data".to_owned()),
         Lookup::Done(stats) => stats,
     };
-    let champion = ally.champion.as_ref().map(|c| c.name.as_str());
+    let champion = champion.map(|c| c.name.as_str());
 
     let mut parts = Vec::new();
     if let Some(rank) = &stats.rank {
@@ -80,6 +85,53 @@ pub fn ally_line(ally: &Ally) -> Option<String> {
     Some(parts.join(" · "))
 }
 
+/// A running game: both teams, with the signed-in player's team first.
+///
+/// Levels, scores, deaths and items are left out: they change every few
+/// seconds, and the terminal prints the whole text again on every change.
+pub fn game(game: &Game) -> String {
+    let mine = game
+        .teams
+        .iter()
+        .any(|team| team.players.iter().any(|p| p.me));
+    let mut out = String::from("Game\n");
+    for (index, team) in game.teams.iter().enumerate() {
+        // Without a `me` we don't know which team is ours, so name them by colour.
+        let heading = match (mine, index, team.side) {
+            (true, 0, side) => format!("Your team ({})", side_name(side)),
+            (true, _, side) => format!("Enemy team ({})", side_name(side)),
+            (false, _, Side::Blue) => "Blue team".to_owned(),
+            (false, _, Side::Red) => "Red team".to_owned(),
+        };
+        let _ = writeln!(out, "  {heading}");
+        for player in &team.players {
+            let name = if player.bot {
+                "(bot)"
+            } else {
+                player.riot_id.as_deref().unwrap_or("(hidden)")
+            };
+            let you = if player.me { " (you)" } else { "" };
+            let _ = writeln!(
+                out,
+                "    {:<8} {:<14} {name}{you}",
+                format::position(&player.position),
+                champion(player.champion.as_ref()),
+            );
+            if let Some(line) = stats_line(player.champion.as_ref(), &player.lookup) {
+                let _ = writeln!(out, "             {line}");
+            }
+        }
+    }
+    out
+}
+
+fn side_name(side: Side) -> &'static str {
+    match side {
+        Side::Blue => "blue",
+        Side::Red => "red",
+    }
+}
+
 fn champion(champion: Option<&Champion>) -> &str {
     champion.map_or("-", |c| c.name.as_str())
 }
@@ -98,7 +150,9 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::model::{ChampionStats, Enemy, Mastery, PlayerStats, Position, Rank, Timer};
+    use crate::model::{
+        ChampionStats, Enemy, GamePlayer, Item, Mastery, PlayerStats, Position, Rank, Team, Timer,
+    };
 
     fn champ(id: i64, name: &str) -> Champion {
         Champion {
@@ -240,5 +294,90 @@ mod tests {
             ally_line(&ally(None, Lookup::Done(empty))).as_deref(),
             Some("no data")
         );
+    }
+
+    /// A small game: the signed-in player, a hidden player and a bot.
+    fn sample_game() -> Game {
+        Game {
+            queue: Some(420),
+            teams: [
+                Team {
+                    side: Side::Blue,
+                    players: vec![
+                        GamePlayer {
+                            position: Position::Top,
+                            champion: Some(champ(103, "Ahri")),
+                            me: true,
+                            riot_id: Some("Player1#TAG1".into()),
+                            lookup: Lookup::Done(stats()),
+                            ..GamePlayer::default()
+                        },
+                        GamePlayer {
+                            position: Position::Jungle,
+                            champion: Some(champ(64, "Lee Sin")),
+                            ..GamePlayer::default()
+                        },
+                    ],
+                },
+                Team {
+                    side: Side::Red,
+                    players: vec![GamePlayer {
+                        champion: Some(champ(1, "Annie")),
+                        bot: true,
+                        ..GamePlayer::default()
+                    }],
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn renders_the_game() {
+        assert_eq!(
+            game(&sample_game()),
+            "Game\n\
+             \x20 Your team (blue)\n\
+             \x20   Top      Ahri           Player1#TAG1 (you)\n\
+             \x20            Gold II 45 LP · Ahri M7 312k · WWLWL · Ahri 9 games 56% 6.0/3.0/8.0\n\
+             \x20   Jungle   Lee Sin        (hidden)\n\
+             \x20 Enemy team (red)\n\
+             \x20   ?        Annie          (bot)\n"
+        );
+    }
+
+    #[test]
+    fn names_the_teams_by_colour_without_a_signed_in_player() {
+        let mut anonymous = sample_game();
+        anonymous.teams[0].players[0].me = false;
+        assert_eq!(
+            game(&anonymous),
+            "Game\n\
+             \x20 Blue team\n\
+             \x20   Top      Ahri           Player1#TAG1\n\
+             \x20            Gold II 45 LP · Ahri M7 312k · WWLWL · Ahri 9 games 56% 6.0/3.0/8.0\n\
+             \x20   Jungle   Lee Sin        (hidden)\n\
+             \x20 Red team\n\
+             \x20   ?        Annie          (bot)\n"
+        );
+    }
+
+    #[test]
+    fn leaves_out_the_numbers_that_change_during_a_game() {
+        let before = game(&sample_game());
+        let mut changed = sample_game();
+        let player = &mut changed.teams[0].players[0];
+        player.level = 12;
+        player.kills = 5;
+        player.deaths = 2;
+        player.assists = 9;
+        player.creep_score = 180;
+        player.dead = true;
+        player.items = vec![Item {
+            id: 3089,
+            name: "Rabadon's Deathcap".into(),
+            slot: 0,
+            count: 1,
+        }];
+        assert_eq!(game(&changed), before);
     }
 }

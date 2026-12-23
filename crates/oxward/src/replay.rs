@@ -159,7 +159,7 @@ async fn run(options: ReplayOptions, publish: impl FnMut(Snapshot)) -> Result<In
 mod tests {
     use std::path::Path;
 
-    use oxward_ui::model::Lookup;
+    use oxward_ui::model::{Game, Lookup};
     use tokio::sync::mpsc;
 
     use super::*;
@@ -181,11 +181,11 @@ mod tests {
         }
     }
 
-    /// Every snapshot of a replay of `RECORDING`, up to the finished one.
-    /// Time is paused, so the replay runs at once.
-    async fn play(demo: bool) -> Vec<Snapshot> {
+    /// Every snapshot of a replay of the recording `name`, up to the finished
+    /// one. Time is paused, so the replay runs at once.
+    async fn play(name: &str, demo: bool) -> Vec<Snapshot> {
         let (sender, mut receiver) = mpsc::unbounded_channel();
-        let replay = run(options(recording(RECORDING), demo), move |snapshot| {
+        let replay = run(options(recording(name), demo), move |snapshot| {
             let _ = sender.send(snapshot);
         });
         let collect = async move {
@@ -211,7 +211,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn replays_a_recording_with_demo_data() {
-        let snapshots = play(true).await;
+        let snapshots = play(RECORDING, true).await;
 
         assert!(snapshots.len() > 2, "the start, every event, the end");
         assert!(snapshots.iter().any(|s| s.champ_select.is_some()));
@@ -257,8 +257,38 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn replays_a_game_with_its_players_looked_up() {
+        let snapshots = play("normal.jsonl", true).await;
+        let games: Vec<&Game> = snapshots.iter().filter_map(|s| s.game.as_ref()).collect();
+        // Both teams get their data in one of the snapshots.
+        assert!(games.iter().any(|game| {
+            game.teams.iter().all(|team| {
+                team.players
+                    .iter()
+                    .any(|p| matches!(p.lookup, Lookup::Done(_)))
+            })
+        }));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hidden_names_stay_hidden_in_a_game() {
+        let snapshots = play("hidden_names.jsonl", true).await;
+        let mut seen = 0;
+        for game in snapshots.iter().filter_map(|s| s.game.as_ref()) {
+            seen += 1;
+            for player in game.teams.iter().flat_map(|team| &team.players) {
+                if !player.me {
+                    assert_eq!(player.lookup, Lookup::Off, "{player:?}");
+                    assert!(player.riot_id.is_none(), "{player:?}");
+                }
+            }
+        }
+        assert!(seen > 0, "the recording has a game");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn replays_without_demo_data_by_leaving_the_lines_off() {
-        let snapshots = play(false).await;
+        let snapshots = play(RECORDING, false).await;
         assert!(snapshots.iter().any(|s| s.champ_select.is_some()));
         assert!(
             snapshots

@@ -1,5 +1,5 @@
-//! The terminal view: logs the phase and prints champ select, each only
-//! when it changed.
+//! The terminal view: logs the phase and prints champ select or the game,
+//! each only when its text changed.
 
 use oxward_ui::model::Snapshot;
 use oxward_ui::text;
@@ -9,7 +9,9 @@ use crate::phase_log::PhaseLog;
 #[derive(Default)]
 pub struct Terminal {
     phases: PhaseLog,
-    champ_select: String,
+    /// The text on screen: champ select or the game. Only one is on at a
+    /// time, so one text is enough.
+    shown: String,
 }
 
 impl Terminal {
@@ -19,19 +21,24 @@ impl Terminal {
         }
     }
 
-    /// Logs a new phase, and returns the champ select text when it changed.
+    /// Logs a new phase, and returns the text of champ select or the game
+    /// when it changed. Nothing is returned while neither is on, and the next
+    /// one prints again.
     fn changes(&mut self, snapshot: &Snapshot) -> Option<String> {
         self.phases.log(snapshot);
 
-        let Some(select) = &snapshot.champ_select else {
-            self.champ_select.clear();
+        let text = if let Some(select) = &snapshot.champ_select {
+            text::champ_select(select)
+        } else if let Some(game) = &snapshot.game {
+            text::game(game)
+        } else {
+            self.shown.clear();
             return None;
         };
-        let text = text::champ_select(select);
-        if text == self.champ_select {
+        if text == self.shown {
             return None;
         }
-        self.champ_select.clone_from(&text);
+        self.shown.clone_from(&text);
         Some(text)
     }
 }
@@ -40,7 +47,9 @@ impl Terminal {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use oxward_ui::model::{ChampSelect, Client, Phase, Timer};
+    use oxward_ui::model::{
+        ChampSelect, Client, Game, GamePlayer, Phase, Position, Side, Team, Timer,
+    };
 
     use super::*;
 
@@ -73,5 +82,43 @@ mod tests {
         // Champ select ended; the next one prints even if it looks the same.
         assert!(terminal.changes(&Snapshot::default()).is_none());
         assert!(terminal.changes(&champ_select(29)).is_some());
+    }
+
+    fn game(name: Option<&str>, level: u32) -> Snapshot {
+        let player = GamePlayer {
+            position: Position::Top,
+            riot_id: name.map(Into::into),
+            level,
+            ..GamePlayer::default()
+        };
+        Snapshot {
+            game: Some(Game {
+                queue: Some(420),
+                teams: [
+                    Team {
+                        side: Side::Blue,
+                        players: vec![player],
+                    },
+                    Team {
+                        side: Side::Red,
+                        players: vec![],
+                    },
+                ],
+            }),
+            ..Snapshot::default()
+        }
+    }
+
+    #[test]
+    fn prints_the_game_only_when_its_text_changed() {
+        let mut terminal = Terminal::default();
+        assert!(terminal.changes(&game(None, 1)).is_some());
+        // A level is not shown in the game, so the text stays the same.
+        assert!(terminal.changes(&game(None, 2)).is_none());
+        // A name appears: the text changes.
+        assert!(terminal.changes(&game(Some("Alice#EUW1"), 2)).is_some());
+        // The game is gone for a moment; when it is back, it prints again.
+        assert!(terminal.changes(&Snapshot::default()).is_none());
+        assert!(terminal.changes(&game(Some("Alice#EUW1"), 2)).is_some());
     }
 }
