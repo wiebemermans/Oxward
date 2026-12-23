@@ -46,7 +46,7 @@ folder, says that it is on.
 
 ## What the recordings showed
 
-From two normal drafts on 2026-12-22:
+From two normal drafts on 2026-12-22 (one is `normal.jsonl`, trimmed):
 
 - **Certificate:** the game's lists `localhost` and `127.0.0.1` and comes from
   Riot's own root, so the pinned connector works.
@@ -62,7 +62,8 @@ From two normal drafts on 2026-12-22:
   were only in `actions`, as completed `ban` entries. The enemies' had champion
   0 until the client revealed all ten at once. `Session::shown_bans` handles it.
 
-From an ARAM Mayhem game with "Hide other players' names" on, on 2026-12-23:
+From an ARAM Mayhem game with "Hide other players' names" on, on 2026-12-23
+(`hidden_names.jsonl`):
 
 - **The API still sends the real names.** `riotId`, `riotIdGameName` and
   `riotIdTagLine` don't change. Only `summonerName` does: the champion's name

@@ -40,7 +40,7 @@ From the game's own
 - [x] Record a normal game
 - [x] Record a game with "Hide other players' names" on
       ([what it showed](recording.md#what-the-recordings-showed))
-- [ ] Review the recordings and commit them as fixtures
+- [x] Review the recordings and commit them as fixtures
 - [ ] Panel: players with rank and mastery, items, level and score, only as far
       as the in-game scoreboard shows them
 - [ ] Switches automatically when the game phase is `InProgress`

@@ -408,6 +408,40 @@ fn recorded_players_are_visible_only_when_the_game_shows_them() {
     }
 }
 
+/// The player lists of a recording, in order. At least one, with ten players
+/// each, so a test on them can't pass on nothing.
+fn player_lists(file: &str) -> Vec<Vec<Player>> {
+    let lists: Vec<Vec<Player>> = events(&fixtures_dir().join(file))
+        .into_iter()
+        .filter(|(_, event)| event.uri == PLAYER_LIST_PATH)
+        .map(|(_, event)| serde_json::from_value(event.data).unwrap())
+        .collect();
+    assert!(!lists.is_empty(), "{file} has no player list");
+    assert!(lists.iter().all(|list| list.len() == 10), "{file}");
+    lists
+}
+
+/// A normal draft: the game shows everyone's name.
+#[test]
+fn a_normal_game_shows_every_player() {
+    for player in player_lists("normal.jsonl").iter().flatten() {
+        let id = player.riot_id().expect("shown by the game");
+        assert!(id.starts_with("Player"), "{id}");
+        assert!(player.lookup_allowed());
+    }
+}
+
+/// An ARAM Mayhem game with "Hide other players' names" on: no name may get
+/// out, although the replies hold real Riot IDs. One enemy has none at all.
+#[test]
+fn a_game_with_hidden_names_shows_no_player() {
+    for player in player_lists("hidden_names.jsonl").iter().flatten() {
+        assert!(!player.name_visible(), "{player:?}");
+        assert!(!player.lookup_allowed(), "{player:?}");
+        assert_eq!(player.riot_id(), None);
+    }
+}
+
 /// An ARAM Mayhem game recorded from queue to post-game: the whole gameflow,
 /// one champ select from `Create` to `Delete`, five against five, no
 /// positions (ARAM has none).
