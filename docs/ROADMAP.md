@@ -44,9 +44,10 @@ From the game's own
 - [x] The running game in `State`, polled from the API; `--terminal` prints it
 - [ ] Panel: players with rank and mastery, items, level and score, only as far
       as the in-game scoreboard shows them
-- [ ] Compare with Tab in a real game: does the API give items, level or CS of an
-      enemy that Tab doesn't show (yet)? Those must stay out of the panel
-- [ ] Check that the client's champ select shows the names Oxward shows, with
+- [x] Compare with Tab in a real game: the API gave nothing about an enemy that
+      Tab didn't show, but its CS is wrong
+      ([details](recording.md#the-api-next-to-the-tab-scoreboard))
+- [x] Check that the client's champ select shows the names Oxward shows, with
       "Hide other players' names" on
 - [ ] Switches automatically when the game phase is `InProgress`
 - [x] Bug: bans didn't show in a draft champ select

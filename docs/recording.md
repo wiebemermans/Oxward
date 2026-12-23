@@ -57,7 +57,8 @@ From two normal drafts on 2026-12-22 (one is `normal.jsonl`, trimmed):
 - **Order:** the local player comes first in the first list. Later lists go by
   team and position, so the panel must sort for itself.
 - **CS** was a multiple of 10 for everyone in the last list of both games, so
-  it seems to be rounded and won't match the scoreboard.
+  it seems to be rounded and won't match the scoreboard
+  ([confirmed later](#the-api-next-to-the-tab-scoreboard)).
 - **Bans:** in champ select, the client's `bans` lists stayed empty. The bans
   were only in `actions`, as completed `ban` entries. The enemies' had champion
   0 until the client revealed all ten at once. `Session::shown_bans` handles it.
@@ -75,4 +76,26 @@ From an ARAM Mayhem game with "Hide other players' names" on, on 2026-12-23
 - **One enemy had no name at all:** empty name and tag, and `#` as `riotId`.
   Probably someone with "Hide My Name" on.
 - **Champ select** still marked the four teammates `VISIBLE`, with their names.
-  Whether the client's own screen showed them wasn't checked.
+  The client's own screen shows them too (checked in the game below).
+
+## The API next to the Tab scoreboard
+
+A normal draft on 2026-12-23 with "Hide other players' names" on, not recorded
+as a fixture. The player list was logged every 5 s (406 lists) and compared
+with six screenshots of Tab, taken between 4:29 and 16:30.
+
+- **Enemies out of sight** (dimmed, with a `?` on Tab): level, items and K/D/A
+  were the same as on Tab in all 13 rows that could be read. The API was never
+  ahead.
+- **The API seems to update an enemy only when they are seen.** The enemy
+  jungler went from level 1 to 4 and from 4 to 6 between two lists 5 s apart,
+  the second time with three new items. Nobody else skipped a level.
+- **CS is not usable next to Tab.** It is rounded down to a multiple of 10 for
+  everyone, and the enemy jungler's was far too low: 20 where Tab said 105. The
+  local player, also a jungler, was only off by the rounding.
+- **Champ select:** the client showed the names of all four teammates, the same
+  ones as Oxward.
+- **Names in the game:** Oxward showed only the local player's, also when it was
+  started in the middle of the game.
+
+This is one game, so look again if the panel ever disagrees with Tab.
