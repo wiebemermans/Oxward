@@ -1,19 +1,25 @@
-//! Made-up Riot API data, so the views can be worked on without a real
-//! champ select or an API key. Only a replay (`--replay <file> --demo`) may
-//! use it: made-up ranks must never sit next to real players' names.
+//! Made-up data, so the views can be worked on without a real champ select,
+//! an API key or League: what the Riot API says about players, and the icons
+//! and item prices the client would give. Only a replay
+//! (`--replay <file> --demo`) may use it: made-up ranks must never sit next
+//! to real players' names.
 //!
-//! The data is a pure function of the Riot ID (and the champion), so a
-//! replay looks the same every time. It is generated to cover every look a
-//! view has to style: unranked players, flex-only ranks, apex tiers,
-//! champions never played, few and many games on the shown champion, and
-//! lookups that fail.
+//! The player data is a pure function of the Riot ID (and the champion), and
+//! icons and prices are pure functions of the picture, so a replay looks the
+//! same every time. The player data is generated to cover every look a view
+//! has to style: unranked players, flex-only ranks, apex tiers, champions
+//! never played, few and many games on the shown champion, and lookups that
+//! fail.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use oxward_riot::league::{LeagueEntry, RANKED_FLEX, RANKED_SOLO};
 use oxward_riot::mastery::ChampionMastery;
 use oxward_riot::players::{FORM_GAMES, GameResult, PlayerInfo, RECENT_GAMES, RiotId};
+use oxward_ui::model::{Icon, Picture};
 
+use crate::icons::{CHAMPION_ICON_SIZE, ITEM_ICON_SIZE};
 use crate::state::State;
 
 const TIERS: [&str; 10] = [
@@ -36,6 +42,10 @@ const LEVEL_POINTS: [u32; 10] = [
 ];
 /// Champions for games that aren't on the shown one.
 const OTHER_CHAMPIONS: [i64; 8] = [1, 22, 51, 64, 86, 157, 222, 266];
+/// The trinkets and Poro-Snax, which cost nothing.
+const FREE_ITEMS: [i64; 4] = [2052, 3340, 3363, 3364];
+/// How wide the light edge of a made-up icon is, in pixels.
+const ICON_EDGE: u32 = 2;
 
 // Each kind of data draws from its own random stream, so changing one
 // doesn't reshuffle the others.
@@ -43,21 +53,30 @@ const FAILS: u64 = 1;
 const RANKS: u64 = 2;
 const MASTERY: u64 = 3;
 const RECENT: u64 = 4;
+const CHAMPION_ICON: u64 = 5;
+const ITEM_ICON: u64 = 6;
+const PRICE: u64 = 7;
 
 /// Feeds a [`State`] made-up player data in stages, like the real lookups
-/// that run behind it.
+/// that run behind it, and made-up icons and item prices.
 #[derive(Default)]
 pub struct Demo {
     /// How many times each ally has been seen in a champ select so far.
     seen: HashMap<RiotId, u32>,
+    /// The pictures that have their icon.
+    drawn: HashSet<Picture>,
+    /// Every price so far; the state takes them all at once.
+    prices: HashMap<i64, u32>,
 }
 
 impl Demo {
     /// Call after every event. An ally first seen now shows `loading...`;
     /// the next call gives rank and mastery, the one after that also their
-    /// form, and the one after that the older games. One ally in six fails instead. Only the allies the game shows
-    /// by name are filled in.
+    /// form, and the one after that the older games. One ally in six fails
+    /// instead. Only the allies the game shows by name are filled in. Icons
+    /// and item prices for what is on screen are there at once.
     pub fn apply(&mut self, state: &mut State) {
+        self.pictures(state);
         let allies = state.wanted_champions();
         // A new champ select starts from the beginning again.
         self.seen
@@ -86,6 +105,70 @@ impl Demo {
             }
         }
     }
+
+    /// Gives every picture on screen its icon, and every item its price.
+    fn pictures(&mut self, state: &mut State) {
+        let priced = self.prices.len();
+        for picture in state.wanted_icons() {
+            if !self.drawn.insert(picture) {
+                continue;
+            }
+            state.icon(picture, icon(picture));
+            if let Picture::Item(id) = picture {
+                self.prices.insert(id, price(id));
+            }
+        }
+        if self.prices.len() > priced {
+            state.set_item_prices(self.prices.clone());
+        }
+    }
+}
+
+/// A made-up icon, the size of the real one: one colour, darker below the
+/// diagonal, with a light edge. So a screenshot shows whether icons are sharp
+/// and whether neighbours bleed into each other.
+fn icon(picture: Picture) -> Icon {
+    let (mut rng, size) = match picture {
+        Picture::Champion(id) => (
+            Rng::new(fnv1a(&id.to_le_bytes()), CHAMPION_ICON),
+            CHAMPION_ICON_SIZE,
+        ),
+        Picture::Item(id) => (
+            Rng::new(fnv1a(&id.to_le_bytes()), ITEM_ICON),
+            ITEM_ICON_SIZE,
+        ),
+    };
+    // Not too dark or too light, so the other two shades stand out from it.
+    let base: [u8; 3] = std::array::from_fn(|_| 60 + rng.below(141) as u8);
+    let darker = base.map(|c| c / 2);
+    let lighter = base.map(|c| c + (255 - c) / 2);
+    let far = size - ICON_EDGE;
+    let rgba: Vec<u8> = (0..size)
+        .flat_map(|y| (0..size).map(move |x| (x, y)))
+        .flat_map(|(x, y)| {
+            let edge = x < ICON_EDGE || y < ICON_EDGE || x >= far || y >= far;
+            let [r, g, b] = if edge {
+                lighter
+            } else if y > x {
+                darker
+            } else {
+                base
+            };
+            [r, g, b, 255]
+        })
+        .collect();
+    Icon {
+        size,
+        rgba: Arc::from(rgba),
+    }
+}
+
+/// A made-up price: 300 to 3,300 in steps of 50, or 0 for what is free.
+fn price(item: i64) -> u32 {
+    if FREE_ITEMS.contains(&item) {
+        return 0;
+    }
+    300 + 50 * Rng::new(fnv1a(&item.to_le_bytes()), PRICE).below(61)
 }
 
 /// What the lookup would return for `id`: mastery on every champion in
@@ -393,6 +476,47 @@ mod tests {
         };
         assert!((0..100).any(|n| wins(n) == 0 || wins(n) == 5), "streaks");
         assert!((0..100).any(|n| (1..5).contains(&wins(n))), "mixed");
+    }
+
+    #[test]
+    fn a_picture_always_gets_the_same_icon_and_price() {
+        for id in [1, 103, 1001, 3006] {
+            for picture in [Picture::Champion(id), Picture::Item(id)] {
+                assert_eq!(icon(picture), icon(picture));
+            }
+            assert_eq!(price(id), price(id));
+            // The two kinds share ids, but not looks.
+            let champion = icon(Picture::Champion(id));
+            let item = icon(Picture::Item(id));
+            assert_ne!(champion.rgba[..4], item.rgba[..4]);
+        }
+    }
+
+    #[test]
+    fn an_icon_has_a_light_edge_and_a_darker_half() {
+        let icon = icon(Picture::Item(1001));
+        assert_eq!(icon.size, ITEM_ICON_SIZE);
+        let side = icon.size as usize;
+        assert_eq!(icon.rgba.len(), side * side * 4);
+        let pixel = |x: usize, y: usize| &icon.rgba[(y * side + x) * 4..][..4];
+        let (edge, above, below) = (pixel(0, 0), pixel(10, 5), pixel(5, 10));
+        assert!((0..3).all(|c| edge[c] > above[c] && above[c] > below[c]));
+        assert_eq!(pixel(1, 20), edge);
+        assert_eq!(pixel(side - 2, 20), edge);
+        assert_ne!(pixel(2, 20), edge);
+        assert!(icon.rgba.chunks(4).all(|p| p[3] == 255));
+    }
+
+    #[test]
+    fn made_up_prices_look_like_shop_prices() {
+        let prices: HashSet<u32> = (4000..5000).map(price).collect();
+        assert!(
+            prices
+                .iter()
+                .all(|p| (300..=3300).contains(p) && p % 50 == 0)
+        );
+        assert!(prices.contains(&300) && prices.contains(&3300));
+        assert!(FREE_ITEMS.iter().all(|&item| price(item) == 0));
     }
 
     #[test]
