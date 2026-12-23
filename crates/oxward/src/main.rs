@@ -17,6 +17,9 @@ mod champion_cache;
 mod config;
 mod demo;
 mod icons;
+// Used by the backend in the next step.
+#[allow(dead_code)]
+mod live;
 mod paths;
 mod phase_log;
 mod replay;
