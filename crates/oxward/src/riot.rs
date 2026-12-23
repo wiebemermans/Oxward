@@ -70,7 +70,7 @@ fn read_settings(config: &Config) -> (Option<ApiKey>, Option<Platform>) {
 
 pub enum Update {
     Player(RiotId, Box<PlayerInfo>),
-    /// This ally couldn't be looked up (not found, or the API failed).
+    /// This player couldn't be looked up (not found, or the API failed).
     Unavailable(RiotId),
     /// The key was refused; no more lookups until the key is reloaded.
     KeyRejected,
@@ -297,7 +297,7 @@ async fn pass(
             }
             Err(e) if e.is_unauthorized() => return reject(updates, &e).await,
             Err(e) => {
-                debug!("could not look up an ally: {e}");
+                debug!("could not look up a player: {e}");
                 Update::Unavailable(id.clone())
             }
         };
@@ -325,7 +325,7 @@ async fn pass(
                 }
                 Err(e) if e.is_unauthorized() => return reject(updates, &e).await,
                 // The line keeps what it had.
-                Err(e) => debug!("could not load an ally's recent games: {e}"),
+                Err(e) => debug!("could not load a player's recent games: {e}"),
             }
         }
     }

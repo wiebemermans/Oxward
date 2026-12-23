@@ -9,9 +9,11 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use oxward_lcu::champ_select::{self, Champions, Session};
 use oxward_lcu::connection::{self, ConnectionEvent, Options};
-use oxward_lcu::events::{CHAMP_SELECT_SESSION, GAMEFLOW_PHASE};
+use oxward_lcu::events::{CHAMP_SELECT_SESSION, GAMEFLOW_PHASE, GAMEFLOW_SESSION};
 use oxward_lcu::lockfile::INSTALL_DIR_ENV;
-use oxward_lcu::{Credentials, Error, LcuClient};
+use oxward_lcu::summoner::CurrentSummoner;
+use oxward_lcu::{Credentials, Error, LcuClient, gameflow};
+use oxward_riot::players::RiotId;
 use oxward_ui::model::{Command, Snapshot};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tracing::{debug, info, warn};
@@ -19,6 +21,7 @@ use tracing::{debug, info, warn};
 use crate::champion_cache;
 use crate::config::Config;
 use crate::icons::Icons;
+use crate::live::Live;
 use crate::riot::{Riot, Update};
 use crate::state::{GAMEFLOW_PHASE_PATH, State};
 
@@ -35,7 +38,7 @@ pub async fn run(
     commands: UnboundedReceiver<Command>,
     mut publish: impl FnMut(Snapshot),
 ) {
-    let mut options = Options::new([GAMEFLOW_PHASE, CHAMP_SELECT_SESSION]);
+    let mut options = Options::new([GAMEFLOW_PHASE, GAMEFLOW_SESSION, CHAMP_SELECT_SESSION]);
     // The environment variable is already read; this adds `.env`.
     if let Some(dir) = config.get(INSTALL_DIR_ENV) {
         options.install_dir = PathBuf::from(dir);
@@ -45,6 +48,7 @@ pub async fn run(
     let mut state = State::new(Champions::default());
     let mut riot = Riot::from_config(config);
     let mut icons = Icons::start();
+    let mut game = Live::start();
     // Which client the champion names were loaded from. Names only change
     // with a patch, so a reconnect to the same client keeps them.
     let mut loaded_for: Option<Credentials> = None;
@@ -75,16 +79,17 @@ pub async fn run(
                         lcu = None;
                     }
                 }
-                // Reading the server can fail while the client boots; try
-                // again once champ select starts.
-                if riot.needs_retry()
-                    && state.in_champ_select()
-                    && let Some(client) = &lcu
-                {
-                    riot.connected(client).await;
+                if let Some(client) = &lcu {
+                    // Reading the server can fail while the client boots; try
+                    // again once there is somebody to look up.
+                    if riot.needs_retry() && (state.in_champ_select() || state.wants_game()) {
+                        riot.connected(client).await;
+                    }
+                    // The same goes for who is signed in, until someone is.
+                    if state.needs_me() {
+                        read_account(client, &mut state).await;
+                    }
                 }
-                riot.want(state.wanted());
-                icons.want(lcu.as_ref(), state.wanted_icons());
             }
             update = riot.next_update() => match update {
                 Update::Player(id, info) => state.player_info(id, *info),
@@ -92,13 +97,18 @@ pub async fn run(
                 Update::KeyRejected => {}
             },
             (picture, icon) = icons.next() => state.icon(picture, icon),
+            players = game.next() => state.game_players(players),
             command = next_command(&mut commands) => match command {
                 Command::ReloadKey => {
                     riot.reload(&Config::load(), lcu.as_ref()).await;
-                    riot.want(state.wanted());
                 }
             },
         }
+        // Repeating a request is free, so these don't need to know what
+        // changed.
+        game.want(state.wants_game());
+        riot.want(state.wanted());
+        icons.want(lcu.as_ref(), state.wanted_icons());
         state.set_riot(riot.status());
         publish(state.snapshot());
     }
@@ -163,7 +173,18 @@ fn save_champion_names(champions: &Champions) {
     }
 }
 
-/// Reads the current phase and champ select, which the event stream only
+/// Asks the client who is signed in. Until someone is, it answers 404.
+async fn read_account(client: &LcuClient, state: &mut State) {
+    match CurrentSummoner::fetch(client).await {
+        Ok(me) if !me.game_name.is_empty() && !me.tag_line.is_empty() => {
+            state.set_me(RiotId::new(me.game_name, me.tag_line));
+        }
+        Ok(_) => debug!("the client didn't say who is signed in"),
+        Err(e) => debug!("could not read who is signed in: {e}"),
+    }
+}
+
+/// Reads the current phase, mode and champ select, which the event stream only
 /// reports when they change.
 async fn catch_up(client: &LcuClient, state: &mut State) {
     let phase: String = match client.get(GAMEFLOW_PHASE_PATH).await {
@@ -174,6 +195,11 @@ async fn catch_up(client: &LcuClient, state: &mut State) {
         }
     };
     state.set_phase(&phase);
+    // A 404 outside a lobby.
+    match client.get(gameflow::SESSION_PATH).await {
+        Ok(flow) => state.gameflow(flow),
+        Err(e) => debug!("could not read the game mode: {e}"),
+    }
     if phase == "ChampSelect" {
         match client.get::<Session>(champ_select::SESSION_PATH).await {
             Ok(session) => state.champ_select(session),
@@ -281,6 +307,41 @@ mod tests {
                 .is_err()
         );
         assert!(commands.is_none());
+    }
+
+    #[tokio::test]
+    async fn catches_up_with_a_game_that_is_already_going_on() {
+        use serde_json::{Value, json};
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let answer = async |at: &str, body: Value| {
+            let reply = ResponseTemplate::new(200).set_body_json(body);
+            Mock::given(path(at))
+                .respond_with(reply)
+                .mount(&server)
+                .await;
+        };
+        let port = server.address().port();
+        let lockfile = format!("LeagueClient:1:{port}:pw:http");
+        let client = LcuClient::new(Credentials::parse(&lockfile).unwrap()).unwrap();
+        let mut state = State::new(Champions::default());
+        state.connected();
+
+        answer(GAMEFLOW_PHASE_PATH, json!("InProgress")).await;
+        let session = json!({"gameData": {"queue": {"id": 450, "gameMode": "ARAM"}}});
+        answer(gameflow::SESSION_PATH, session).await;
+        catch_up(&client, &mut state).await;
+        assert!(state.wants_game());
+
+        // Nobody is signed in yet: 404, so it has to ask again.
+        read_account(&client, &mut state).await;
+        assert!(state.needs_me());
+        let account = json!({"gameName": "Alice", "tagLine": "EUW1"});
+        answer("/lol-summoner/v1/current-summoner", account).await;
+        read_account(&client, &mut state).await;
+        assert!(!state.needs_me());
     }
 
     fn failing() -> std::future::Ready<oxward_lcu::Result<()>> {
