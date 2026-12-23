@@ -284,7 +284,7 @@ mod tests {
     }
 
     fn failing() -> std::future::Ready<oxward_lcu::Result<()>> {
-        std::future::ready(Err(Error::LockfileFormat("not ready".into())))
+        std::future::ready(Err(Error::LockfileFormat("port")))
     }
 
     #[tokio::test]

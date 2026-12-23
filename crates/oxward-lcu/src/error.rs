@@ -15,8 +15,10 @@ pub enum Error {
         source: std::io::Error,
     },
 
-    #[error("lockfile has an unexpected format: {0:?}")]
-    LockfileFormat(String),
+    /// Names the part that is wrong. Never quotes the file, which holds the
+    /// client's password; `&'static str` keeps it that way.
+    #[error("lockfile has an unexpected format: no valid {0}")]
+    LockfileFormat(&'static str),
 
     #[error("TLS setup failed: {0}")]
     Tls(#[from] native_tls::Error),

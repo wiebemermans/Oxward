@@ -39,12 +39,21 @@ impl std::fmt::Debug for Credentials {
 impl Credentials {
     /// Parses the contents of a lockfile.
     pub fn parse(contents: &str) -> Result<Self> {
-        let bad = || Error::LockfileFormat(contents.trim().chars().take(40).collect());
-        let mut parts = contents.trim().split(':');
-        let _name = parts.next().ok_or_else(bad)?;
-        let pid = parts.next().and_then(|p| p.parse().ok()).ok_or_else(bad)?;
-        let port = parts.next().and_then(|p| p.parse().ok()).ok_or_else(bad)?;
-        let password = parts.next().filter(|p| !p.is_empty()).ok_or_else(bad)?;
+        let bad = Error::LockfileFormat;
+        // The first part is the process name, which nothing needs.
+        let mut parts = contents.trim().split(':').skip(1);
+        let pid = parts
+            .next()
+            .and_then(|p| p.parse().ok())
+            .ok_or_else(|| bad("process id"))?;
+        let port = parts
+            .next()
+            .and_then(|p| p.parse().ok())
+            .ok_or_else(|| bad("port"))?;
+        let password = parts
+            .next()
+            .filter(|p| !p.is_empty())
+            .ok_or_else(|| bad("password"))?;
         let protocol = parts.next().unwrap_or("https");
         Ok(Self {
             pid,
@@ -153,6 +162,25 @@ mod tests {
         assert!(Credentials::parse("").is_err());
         assert!(Credentials::parse("LeagueClient:abc:1:pw:https").is_err());
         assert!(Credentials::parse("LeagueClient:1:2::https").is_err());
+    }
+
+    #[test]
+    fn errors_name_the_bad_part_and_never_quote_the_file() {
+        for (contents, part) in [
+            ("", "process id"),
+            ("topsecret", "process id"),
+            ("LeagueClient:x:2:topsecret:https", "process id"),
+            ("LeagueClient:1:x:topsecret:https", "port"),
+            ("LeagueClient:1:topsecret:https", "port"),
+            ("LeagueClient:1:2", "password"),
+        ] {
+            let error = Credentials::parse(contents).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("lockfile has an unexpected format: no valid {part}")
+            );
+            assert!(!format!("{error:?}").contains("topsecret"));
+        }
     }
 
     #[test]
