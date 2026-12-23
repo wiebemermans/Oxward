@@ -9,6 +9,7 @@
 //! and never tries to work out who they are: Riot's policy forbids that.
 
 use std::collections::HashMap;
+use std::fmt;
 
 use serde::Deserialize;
 
@@ -74,7 +75,7 @@ pub struct Action {
     pub is_ally_action: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Player {
     pub cell_id: i64,
@@ -86,6 +87,19 @@ pub struct Player {
     pub puuid: String,
     /// `VISIBLE` or `HIDDEN`: whether the game shows this player's name.
     pub name_visibility_type: String,
+}
+
+// Keep names and PUUIDs out of logs, above all those the game hides.
+impl fmt::Debug for Player {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Player")
+            .field("cell_id", &self.cell_id)
+            .field("champion_id", &self.champion_id)
+            .field("champion_pick_intent", &self.champion_pick_intent)
+            .field("assigned_position", &self.assigned_position)
+            .field("name_visibility_type", &self.name_visibility_type)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Player {
@@ -441,5 +455,24 @@ mod tests {
         )
         .unwrap();
         assert_eq!(new, summary(62, "Wukong", "MonkeyKing"));
+    }
+
+    #[test]
+    fn debug_never_shows_who_a_player_is() {
+        let session = Session {
+            my_team: vec![Player {
+                game_name: "Alice".into(),
+                tag_line: "EUW1".into(),
+                puuid: "p-alice".into(),
+                name_visibility_type: "VISIBLE".into(),
+                ..Player::default()
+            }],
+            ..Session::default()
+        };
+        let text = format!("{session:?}");
+        for secret in ["Alice", "EUW1", "p-alice"] {
+            assert!(!text.contains(secret), "{secret}");
+        }
+        assert!(text.contains("VISIBLE"));
     }
 }

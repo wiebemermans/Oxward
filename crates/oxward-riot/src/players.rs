@@ -39,7 +39,7 @@ const PLAYERS_CAPACITY: usize = 100;
 const MATCHES_CAPACITY: usize = 300;
 
 /// A player's name as the game shows it: `game_name#tag_line`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct RiotId {
     pub game_name: String,
     pub tag_line: String,
@@ -56,6 +56,13 @@ impl RiotId {
     /// Riot IDs ignore case, so the cache does too.
     fn key(&self) -> String {
         self.to_string().to_lowercase()
+    }
+}
+
+// `Debug` ends up in logs, so it hides the name; `Display` is for the screen.
+impl fmt::Debug for RiotId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RiotId(<hidden>)")
     }
 }
 
@@ -343,5 +350,18 @@ mod tests {
             RiotId::new("fERRIS", "euw").key()
         );
         assert_eq!(RiotId::new("Ferris", "EUW").to_string(), "Ferris#EUW");
+    }
+
+    #[tokio::test]
+    async fn debug_never_shows_who_was_looked_up() {
+        let id = RiotId::new("Alice", "EUW1");
+        assert_eq!(format!("{id:?}"), "RiotId(<hidden>)");
+
+        let mut puuids = TtlCache::new(PLAYERS_CAPACITY);
+        puuids.insert(id.key(), "p-alice".to_owned(), ACCOUNT_TTL);
+        assert_eq!(
+            format!("{puuids:?}"),
+            "TtlCache { entries: 1, capacity: 100 }"
+        );
     }
 }

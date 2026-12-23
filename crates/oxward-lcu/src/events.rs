@@ -4,6 +4,8 @@
 //! `[5, "<event name>"]` to subscribe and receive
 //! `[8, "<event name>", { "uri": ..., "eventType": ..., "data": ... }]`.
 
+use std::fmt;
+
 use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -30,7 +32,7 @@ pub const CHAMP_SELECT_SESSION: &str = "OnJsonApiEvent_lol-champ-select_v1_sessi
 pub const GAMEFLOW_SESSION: &str = "OnJsonApiEvent_lol-gameflow_v1_session";
 
 /// One update from the client.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, PartialEq, Deserialize)]
 pub struct LcuEvent {
     /// The REST path that changed, e.g. `/lol-champ-select/v1/session`.
     pub uri: String,
@@ -39,6 +41,16 @@ pub struct LcuEvent {
     pub event_type: String,
     #[serde(default)]
     pub data: Value,
+}
+
+// The raw data can hold names, ids and chat credentials: keep it out of logs.
+impl fmt::Debug for LcuEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LcuEvent")
+            .field("uri", &self.uri)
+            .field("event_type", &self.event_type)
+            .finish_non_exhaustive()
+    }
 }
 
 impl LcuEvent {
@@ -127,5 +139,13 @@ mod tests {
         assert_eq!(LcuEvent::from_frame(""), None);
         assert_eq!(LcuEvent::from_frame("not json"), None);
         assert_eq!(LcuEvent::from_frame(r#"[0,"session","1",""]"#), None);
+    }
+
+    #[test]
+    fn debug_never_shows_the_data() {
+        let frame = r#"[8,"x",{"data":{"gameName":"Alice"},"eventType":"Update","uri":"/x"}]"#;
+        let text = format!("{:?}", LcuEvent::from_frame(frame).unwrap());
+        assert!(!text.contains("Alice"), "{text}");
+        assert!(text.contains("/x") && text.contains("Update"), "{text}");
     }
 }

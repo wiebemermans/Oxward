@@ -54,7 +54,7 @@ The app shell. The window owns the main thread; the client and Riot tasks run on
 `--minimized` starts Oxward hidden in the tray, like the setting.
 
 
-Logging uses `RUST_LOG`, for example `RUST_LOG=oxward=debug,oxward_lcu=debug,oxward_riot=debug` (the default is `info` for `oxward` and `oxward_lcu`). Settings come from environment variables or `.env` (see `.env.example`); the environment wins. `.env` is not loaded into the environment (`set_var` is unsafe in Rust 2024 and the workspace forbids unsafe code): `crates/oxward/src/config.rs` answers lookups, and its `Debug` shows keys only. `RIOT_API_KEY` turns on the Riot API lines in champ select, `OXWARD_PLATFORM` (such as `euw1`) overrides the server detected from the client, `OXWARD_LEAGUE_DIR` overrides where League is installed.
+Logging uses `RUST_LOG`, for example `RUST_LOG=oxward=debug,oxward_lcu=debug,oxward_riot=debug` (the default is `info` for `oxward` and `oxward_lcu`). Settings come from environment variables or `.env` (see `.env.example`); the environment wins. `.env` is not loaded into the environment (`set_var` is unsafe in Rust 2024 and the workspace forbids unsafe code): `crates/oxward/src/config.rs` answers lookups, and its `Debug` shows keys only. Types that hold a name, a Riot ID or a PUUID write their own `Debug` without it; do the same for a new one, with a test. `RIOT_API_KEY` turns on the Riot API lines in champ select, `OXWARD_PLATFORM` (such as `euw1`) overrides the server detected from the client, `OXWARD_LEAGUE_DIR` overrides where League is installed.
 
 ## Recordings
 

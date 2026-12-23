@@ -181,7 +181,7 @@ pub enum Position {
     Other(String),
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Ally {
     pub position: Position,
     /// The locked champion, or else the hovered one; `None` before either.
@@ -194,6 +194,20 @@ pub struct Ally {
     /// player is hidden.
     pub riot_id: Option<String>,
     pub lookup: Lookup,
+}
+
+// The name is for the screen, not for logs: `Debug` only says if there is one.
+impl fmt::Debug for Ally {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Ally")
+            .field("position", &self.position)
+            .field("champion", &self.champion)
+            .field("locked", &self.locked)
+            .field("me", &self.me)
+            .field("riot_id", &self.riot_id.as_ref().map(|_| "<hidden>"))
+            .field("lookup", &self.lookup)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -289,5 +303,16 @@ mod tests {
             timer.left_at(at.checked_sub(Duration::from_secs(5)).unwrap_or(at)),
             Duration::from_secs(30)
         );
+    }
+
+    #[test]
+    fn debug_never_shows_an_allys_name() {
+        let ally = Ally {
+            riot_id: Some("Alice#EUW1".into()),
+            ..Ally::default()
+        };
+        let text = format!("{ally:?}");
+        assert!(!text.contains("Alice") && !text.contains("EUW1"), "{text}");
+        assert!(text.contains(r#"Some("<hidden>")"#), "{text}");
     }
 }

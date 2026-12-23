@@ -16,6 +16,7 @@
 //! the game shows. Oxward treats those players as hidden, so a name leaves this
 //! module only through [`Player::riot_id`].
 
+use std::fmt;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -98,7 +99,7 @@ impl LiveClient {
 /// The name fields are private because they can hold a name the game hides;
 /// [`Player::riot_id`] is the way to read one. The reply also has `riotId`,
 /// which is not modelled: it says nothing the other fields don't.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Player {
     /// The real name, even when the game hides it.
@@ -140,6 +141,23 @@ pub struct Item {
     pub display_name: String,
     pub slot: i64,
     pub count: i64,
+}
+
+// Keep names out of logs, above all those the game hides.
+impl fmt::Debug for Player {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Player")
+            .field("name_visible", &self.name_visible())
+            .field("champion_name", &self.champion_name)
+            .field("team", &self.team)
+            .field("position", &self.position)
+            .field("level", &self.level)
+            .field("is_dead", &self.is_dead)
+            .field("is_bot", &self.is_bot)
+            .field("scores", &self.scores)
+            .field("items", &self.items)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Player {
@@ -303,5 +321,19 @@ mod tests {
         assert_eq!(key("game_character_displayname_"), None);
         assert_eq!(key("MonkeyKing"), None);
         assert_eq!(key(""), None);
+    }
+
+    #[test]
+    fn debug_never_shows_a_name() {
+        let shown = player("Alice", "EUW1");
+        let hidden = Player {
+            summoner_name: "Wukong".into(),
+            ..shown.clone()
+        };
+        for player in [shown, hidden] {
+            let text = format!("{player:?}");
+            assert!(!text.contains("Alice") && !text.contains("EUW1"));
+            assert!(text.contains("Wukong"));
+        }
     }
 }

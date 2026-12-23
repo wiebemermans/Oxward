@@ -3,7 +3,7 @@
 //! Served per [`Region`]. Only the fields Oxward uses are modelled; a full
 //! match reply carries well over a hundred fields per player.
 
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
 use serde::Deserialize;
 
@@ -42,7 +42,7 @@ pub struct Info {
 }
 
 /// One player's result in a match.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Participant {
     /// Who played.
@@ -60,6 +60,23 @@ pub struct Participant {
     /// True for a remake: the game ended early because someone left. Such a
     /// game says little about how the player plays.
     pub game_ended_in_early_surrender: bool,
+}
+
+// Keep the PUUID out of logs.
+impl fmt::Debug for Participant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Participant")
+            .field("champion_id", &self.champion_id)
+            .field("win", &self.win)
+            .field("kills", &self.kills)
+            .field("deaths", &self.deaths)
+            .field("assists", &self.assists)
+            .field(
+                "game_ended_in_early_surrender",
+                &self.game_ended_in_early_surrender,
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 impl Match {
@@ -93,5 +110,23 @@ impl RiotClient {
     pub async fn match_by_id(&self, region: Region, match_id: &str) -> Result<Match> {
         let path = format!("/lol/match/v5/matches/{}", segment(match_id));
         self.get(region, "match-v5.by-id", &path).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_never_shows_a_puuid() {
+        let mut game = Match::default();
+        game.info.participants.push(Participant {
+            puuid: "p-alice".into(),
+            champion_id: 103,
+            ..Participant::default()
+        });
+        let text = format!("{game:?}");
+        assert!(!text.contains("p-alice"), "{text}");
+        assert!(text.contains("103"), "{text}");
     }
 }

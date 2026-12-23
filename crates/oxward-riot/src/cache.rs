@@ -4,15 +4,25 @@
 
 use std::borrow::Borrow;
 use std::collections::HashMap;
+use std::fmt;
 use std::hash::Hash;
 use std::time::Duration;
 use tokio::time::Instant; // tokio's Instant, so tests can pause time
 
 /// A map whose entries expire. Holds at most `capacity` entries.
-#[derive(Debug)]
 pub struct TtlCache<K, V> {
     entries: HashMap<K, (Instant /* expires at */, V)>,
     capacity: usize,
+}
+
+// Only the size: the keys are Riot IDs and PUUIDs.
+impl<K, V> fmt::Debug for TtlCache<K, V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TtlCache")
+            .field("entries", &self.entries.len())
+            .field("capacity", &self.capacity)
+            .finish()
+    }
 }
 
 impl<K: Eq + Hash, V> TtlCache<K, V> {
