@@ -80,7 +80,10 @@ May need `unsafe` for Win32 window styles: one small module that allows it.
 
 ## Phase 7: Release
 
-- [ ] Personal key, then registration for a production key. **Apply early:**
+- [ ] Personal key: applied on 2026-12-23, waiting for Riot
+- [ ] Website on our own domain, with a download or video, terms and a privacy
+      policy. A production key [needs it](riot-api.md#keys)
+- [ ] Production key. **Apply as soon as the website is up:**
       [approval can take over a year](riot-api.md#keys)
 - [ ] Proxy server that holds the key
 - [ ] Installer (MSI or similar), optional start with Windows

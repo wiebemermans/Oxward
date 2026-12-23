@@ -10,10 +10,27 @@ marked as such.
 | --- | --- | --- |
 | Development | 20 per second, 100 per 2 minutes | Trying things out. Stops working after 24 hours |
 | Personal | 20 per second, 100 per 2 minutes | You or a small private group. No public use, not even an open beta |
-| Production | 500 per 10 seconds, 30,000 per 10 minutes | A public product. Needs a working prototype and Riot's approval |
+| Production | 500 per 10 seconds, 30,000 per 10 minutes | A public product. Needs a working prototype, a verified website and Riot's approval |
 
 - The portal says nothing about personal keys expiring.
-- **Apply early.** Riot's
+- **A production key needs a website first**
+  ([FAQ](https://developer.riotgames.com/docs/faqs), checked on 2026-12-23).
+  Riot doesn't process an application until the site is verified:
+  - on a domain we own; a GitHub repository doesn't count
+  - it shows what Oxward does and where to download it, with Terms of Service
+    and a Privacy Policy
+  - after applying, Riot gives a code to put in `riot.txt` in the site's root
+    ([steps](https://developer.riotgames.com/how-to-verify-site.html))
+- **A personal key needs no verification**, says the
+  [portal](https://developer.riotgames.com/docs/portal). Riot still showed the
+  `riot.txt` page after we applied, and the app's status is "Unverified".
+  Unknown whether that matters.
+- **Open question for Riot**, asked in the application: may Oxward show recent
+  results and champion win rate for visible allies? The
+  [League policy](https://developer.riotgames.com/docs/lol#game-policy) bars
+  information about the current game that the player couldn't know, and the
+  general policies bar shaming players over recent performance.
+- **Apply early**, as soon as the website is up. Riot's
   [December 2026 update](https://developer.riotgames.com/devrel-update-december-2026.html)
   mentions waits of over 12 months. It also announces changes to the endpoints
   that development and personal keys can use, without details, and a refresh
