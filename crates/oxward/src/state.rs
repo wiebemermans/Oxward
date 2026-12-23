@@ -214,6 +214,7 @@ impl State {
                 .session
                 .as_ref()
                 .map(|(session, at)| self.champ_select_snapshot(session, *at)),
+            game: None,
             source: self.source.clone(),
             demo: self.demo,
             icons: Arc::clone(&self.icons),

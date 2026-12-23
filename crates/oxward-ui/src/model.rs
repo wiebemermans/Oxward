@@ -13,6 +13,8 @@ pub struct Snapshot {
     pub riot: RiotStatus,
     /// Only while champ select is on.
     pub champ_select: Option<ChampSelect>,
+    /// The game being played, or just played. Only while champ select isn't on.
+    pub game: Option<Game>,
     /// Where the data comes from.
     pub source: Source,
     /// True only while showing made-up player data, so a view can label it.
@@ -217,7 +219,97 @@ pub struct Enemy {
     pub champion: Option<Champion>,
 }
 
-/// The Riot API data for one ally.
+/// A running game, or the last state of one that just ended.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Game {
+    /// Such as 420 (ranked solo/duo) or 450 (ARAM); `None` when the client
+    /// doesn't say.
+    pub queue: Option<i64>,
+    /// The signed-in player's team first. Blue first when Oxward doesn't know
+    /// who that is; then nobody is [`me`](GamePlayer::me).
+    pub teams: [Team; 2],
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Team {
+    pub side: Side,
+    /// By position; by champion where there are none, as in ARAM.
+    pub players: Vec<GamePlayer>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Blue,
+    Red,
+}
+
+/// One player in a game, with what the game's own scoreboard shows.
+#[derive(Clone, Default, PartialEq)]
+pub struct GamePlayer {
+    pub position: Position,
+    /// The id is 0 when Oxward doesn't know the champion; the name is then the
+    /// game's.
+    pub champion: Option<Champion>,
+    /// The signed-in player.
+    pub me: bool,
+    /// Played by the computer.
+    pub bot: bool,
+    /// `name#tag`, only when the game shows it. `None` means the player is
+    /// hidden, or a bot.
+    pub riot_id: Option<String>,
+    pub lookup: Lookup,
+    pub level: u32,
+    pub dead: bool,
+    pub kills: u32,
+    pub deaths: u32,
+    pub assists: u32,
+    /// Minions and monsters. The game reports it in steps of ten.
+    pub creep_score: u32,
+    /// By slot.
+    pub items: Vec<Item>,
+}
+
+// The name is for the screen, not for logs: `Debug` only says if there is one.
+impl fmt::Debug for GamePlayer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GamePlayer")
+            .field("position", &self.position)
+            .field("champion", &self.champion)
+            .field("me", &self.me)
+            .field("bot", &self.bot)
+            .field("riot_id", &self.riot_id.as_ref().map(|_| "<hidden>"))
+            .field("lookup", &self.lookup)
+            .field("level", &self.level)
+            .field("dead", &self.dead)
+            .field("kills", &self.kills)
+            .field("deaths", &self.deaths)
+            .field("assists", &self.assists)
+            .field("creep_score", &self.creep_score)
+            .field("items", &self.items)
+            .finish()
+    }
+}
+
+/// One item a player carries.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Item {
+    pub id: i64,
+    /// In the game's language.
+    pub name: String,
+    /// 0 to 5, and 6 for the trinket.
+    pub slot: u32,
+    /// More than 1 for a stack, such as potions.
+    pub count: u32,
+}
+
+impl Item {
+    /// The key of this item's icon in [`Snapshot::icons`].
+    pub fn picture(&self) -> Picture {
+        Picture::Item(self.id)
+    }
+}
+
+/// The Riot API data for one player.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Lookup {
     /// Nothing to show: lookups are off, or the game hides this player.
@@ -229,7 +321,7 @@ pub enum Lookup {
     Done(PlayerStats),
 }
 
-/// What the Riot API says about one ally, for the queue being played and
+/// What the Riot API says about one player, for the queue being played and
 /// the champion they show.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlayerStats {
@@ -306,13 +398,18 @@ mod tests {
     }
 
     #[test]
-    fn debug_never_shows_an_allys_name() {
+    fn debug_never_shows_a_players_name() {
         let ally = Ally {
             riot_id: Some("Alice#EUW1".into()),
             ..Ally::default()
         };
-        let text = format!("{ally:?}");
-        assert!(!text.contains("Alice") && !text.contains("EUW1"), "{text}");
-        assert!(text.contains(r#"Some("<hidden>")"#), "{text}");
+        let player = GamePlayer {
+            riot_id: Some("Alice#EUW1".into()),
+            ..GamePlayer::default()
+        };
+        for text in [format!("{ally:?}"), format!("{player:?}")] {
+            assert!(!text.contains("Alice") && !text.contains("EUW1"), "{text}");
+            assert!(text.contains(r#"Some("<hidden>")"#), "{text}");
+        }
     }
 }
