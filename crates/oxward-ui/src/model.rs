@@ -303,7 +303,8 @@ pub struct GamePlayer {
     /// The game counts too little for this player, so
     /// [`creep_score`](Self::creep_score) is only the least they have.
     pub creep_score_is_minimum: bool,
-    /// By slot.
+    /// As the scoreboard lists them, the most expensive first. By slot while
+    /// the prices aren't known.
     pub items: Vec<Item>,
     /// What [`items`](Self::items) cost in the shop. Not the player's gold: the
     /// game doesn't say how much anyone has. `None` while a price is missing.

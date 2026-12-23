@@ -2,6 +2,7 @@
 //! never see this directly: they get a [`Snapshot`], built here, which is
 //! the one place that decides what may be shown about a player.
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -503,7 +504,7 @@ impl State {
             assists: count(player.scores.assists),
             creep_score: count(player.scores.creep_score),
             creep_score_is_minimum: self.creep_score_is_minimum(player),
-            items: items(player),
+            items: self.items(player),
             item_value: self.item_value(player),
         }
     }
@@ -514,6 +515,25 @@ impl State {
     /// wrong too. Yours is right.
     fn creep_score_is_minimum(&self, player: &live::Player) -> bool {
         position_from_client(&player.position) == Position::Jungle && !self.is_me(player)
+    }
+
+    /// The most expensive first, as on the scoreboard, so the two are easy to
+    /// compare. Items that cost the same, or whose price isn't known, stay in
+    /// the order of their slots.
+    fn items(&self, player: &live::Player) -> Vec<Item> {
+        let mut items: Vec<Item> = player
+            .items
+            .iter()
+            .map(|item| Item {
+                id: item.item_id,
+                name: item.display_name.clone(),
+                slot: count(item.slot),
+                count: count(item.count),
+            })
+            .collect();
+        let price = |item: &Item| self.item_prices.get(&item.id).copied().unwrap_or(0);
+        items.sort_by_key(|item| (Reverse(price(item)), item.slot));
+        items
     }
 
     /// What everything the player holds costs in the shop. `None` until the
@@ -583,21 +603,6 @@ fn side(team: &str) -> Option<Side> {
 /// The game's numbers are never negative; if one is, it is no number to show.
 fn count(number: i64) -> u32 {
     u32::try_from(number).unwrap_or(0)
-}
-
-fn items(player: &live::Player) -> Vec<Item> {
-    let mut items: Vec<Item> = player
-        .items
-        .iter()
-        .map(|item| Item {
-            id: item.item_id,
-            name: item.display_name.clone(),
-            slot: count(item.slot),
-            count: count(item.count),
-        })
-        .collect();
-    items.sort_by_key(|item| item.slot);
-    items
 }
 
 /// What to show about one player while they show `champion_id` in `queue`.
@@ -1290,6 +1295,28 @@ mod tests {
             // The next game needs no new prices.
             state.disconnected();
             assert_eq!(state.item_prices, prices);
+        }
+
+        #[test]
+        fn items_are_listed_like_on_the_scoreboard() {
+            let mut state = in_game(Some("Me#M"));
+            // What Tab showed as Bami's Cinder, Chain Vest, Doran's Shield, Ruby
+            // Crystal, Refillable Potion and Control Ward came in this order.
+            let mut row = row("Me#M", "Me#M", "ORDER", "TOP", "Ahri");
+            let ids = [1054, 1031, 2031, 2055, 6660, 1028, 3340];
+            let slots = (0..).zip(ids);
+            row["items"] = slots
+                .map(|(slot, id)| json!({"itemID": id, "slot": slot, "count": 1}))
+                .collect();
+            state.handle(&list(&[row]));
+            let shown = |state: &State| -> Vec<i64> {
+                players(state)[0].items.iter().map(|i| i.id).collect()
+            };
+            assert_eq!(shown(&state), ids, "by slot, without prices");
+
+            let prices = [450, 800, 150, 75, 900, 400, 0];
+            state.set_item_prices(ids.into_iter().zip(prices).collect());
+            assert_eq!(shown(&state), [6660, 1031, 1054, 1028, 2031, 2055, 3340]);
         }
 
         #[test]
