@@ -32,6 +32,13 @@ use crate::{icon, screens, style};
 /// spike stays. It is a known limitation: see docs/resize-spike.md.
 const RESIZE_STEP: f32 = 16.0;
 
+/// The widest that egui may make a texture, in pixels. It makes the one for its
+/// letters as wide as the graphics card can handle, often 16384: 2 MB, nearly
+/// all of it empty, in Oxward and in the driver. All letters on screen fit a
+/// much smaller one, which saves 3.5 MB while waiting for the client (see
+/// docs/measurements.md).
+const MAX_TEXTURE: usize = 2048;
+
 /// The latest snapshot, shared between the thread that builds snapshots and
 /// the window.
 #[derive(Clone, Default)]
@@ -365,6 +372,12 @@ impl eframe::App for App {
         self.watch_resize(ui.ctx(), now);
     }
 
+    /// Runs before each frame. The first one tells egui what the graphics card
+    /// can handle.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        limit_textures(input);
+    }
+
     /// The window's own position and size are kept (see [`Launch`]); egui's
     /// memory (open collapsing headers, scroll positions, ...) is not, so
     /// the file stays small.
@@ -406,6 +419,12 @@ pub(crate) fn contents(
     clicks
 }
 
+fn limit_textures(input: &mut egui::RawInput) {
+    if let Some(side) = &mut input.max_texture_side {
+        *side = (*side).min(MAX_TEXTURE);
+    }
+}
+
 /// The close button hides the window in the tray, unless "Quit" was chosen or
 /// there is no tray to find it in.
 fn closing_hides(has_tray: bool, quitting: bool) -> bool {
@@ -420,6 +439,22 @@ fn pops_up(was_in_champ_select: bool, in_champ_select: bool, wanted: bool) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn textures_stay_small_whatever_the_graphics_card_can_handle() {
+        let limited = |max_texture_side| {
+            let mut input = egui::RawInput {
+                max_texture_side,
+                ..egui::RawInput::default()
+            };
+            limit_textures(&mut input);
+            input.max_texture_side
+        };
+        assert_eq!(limited(Some(16384)), Some(MAX_TEXTURE));
+        assert_eq!(limited(Some(1024)), Some(1024));
+        // Only the first frame says it.
+        assert_eq!(limited(None), None);
+    }
 
     #[test]
     fn closing_hides_only_with_a_tray_and_no_quit() {
