@@ -216,8 +216,13 @@ fn ally_block(
             ui.horizontal(|ui| {
                 match &ally.champion {
                     Some(champion) => {
-                        let text = RichText::new(&champion.name).strong().size(15.0);
-                        ui.label(if ally.locked { text } else { text.weak() });
+                        // Never both: `strong` wins over `weak`.
+                        let name = RichText::new(&champion.name).size(15.0);
+                        ui.label(if ally.locked {
+                            name.strong()
+                        } else {
+                            name.weak()
+                        });
                     }
                     None => {
                         ui.label(RichText::new("-").weak().size(15.0));
@@ -486,6 +491,7 @@ mod tests {
     use std::sync::Arc;
 
     use crate::model::{ChampSelect, Icon, Picture, Timer};
+    use crate::testing;
     use crate::textures::Textures;
 
     use super::*;
@@ -583,6 +589,26 @@ mod tests {
         frame(&icons, &mut textures);
         frame(&icons, &mut textures);
         assert_eq!(textures.uploaded(), 2);
+    }
+
+    #[test]
+    fn a_champion_that_is_only_hovered_is_dimmed() {
+        let mut snapshot = with_clock(Duration::from_secs(20), Instant::now());
+        let select = snapshot.champ_select.as_mut().unwrap();
+        select.allies = [(1, true), (2, false)]
+            .map(|(id, locked)| Ally {
+                champion: Some(champion(id)),
+                locked,
+                ..Ally::default()
+            })
+            .to_vec();
+        let drawn = testing::draw(&snapshot, [380.0, 640.0], 1.0);
+        let color = |text: &str| {
+            let found = drawn.texts.iter().find(|t| t.text == text);
+            found.unwrap_or_else(|| panic!("{text}")).color
+        };
+        assert_eq!(color("Champion 2"), color("hovering"));
+        assert_ne!(color("Champion 1"), color("Champion 2"));
     }
 
     fn with_clock(left: Duration, at: Instant) -> Snapshot {
