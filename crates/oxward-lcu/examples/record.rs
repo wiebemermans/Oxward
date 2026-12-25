@@ -2725,10 +2725,11 @@ mod tests {
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
         let server = MockServer::start().await;
-        // Each half reply once, in this order, then the whole one.
+        // Each partial reply once, in this order, then the whole one.
         for body in [
             json!({"accountId": 12_345_678}),
             json!({"accountId": 12_345_678, "gameName": "Me Myself", "tagLine": ""}),
+            json!({"accountId": 12_345_678, "gameName": "", "tagLine": "EUW9"}),
         ] {
             Mock::given(method("GET"))
                 .and(path(CURRENT_SUMMONER_PATH))
@@ -2753,7 +2754,7 @@ mod tests {
         let (mut recorder, _) = recorder_in(dir.path());
         recorder.identify(&client).await;
 
-        assert_eq!(server.received_requests().await.unwrap().len(), 3);
+        assert_eq!(server.received_requests().await.unwrap().len(), 4);
         let frame = json!([8, "x", {"uri": "/x", "data": "euw9"}]);
         assert_eq!(recorder.redactor.leak(&frame), Some("tagLine"));
     }
