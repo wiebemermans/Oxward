@@ -341,6 +341,14 @@ fn trimmed(mut rows: Vec<Value>) -> Value {
     Value::Array(rows)
 }
 
+/// Whether a `current-summoner` reply says who is signed in. Ids alone would
+/// leave the safety check without a name or tag to look for.
+fn has_riot_id(summoner: &Value) -> bool {
+    ["gameName", "tagLine"]
+        .iter()
+        .all(|key| summoner[key].as_str().is_some_and(|text| !text.is_empty()))
+}
+
 /// An error with everything that caused it, joined by `: `.
 fn error_chain(error: &dyn std::error::Error) -> String {
     let mut text = error.to_string();
@@ -404,11 +412,13 @@ impl Recorder {
         loop {
             // Never print the reply: it holds the player's identity.
             let problem = match client.get::<Value>(CURRENT_SUMMONER_PATH).await {
-                Ok(summoner) if self.redactor.learn_identity(&summoner) > 0 => {
+                Ok(summoner)
+                    if has_riot_id(&summoner) && self.redactor.learn_identity(&summoner) > 0 =>
+                {
                     self.identified_for = Some(client.credentials().clone());
                     return;
                 }
-                Ok(_) => "the reply held no player identity".to_owned(),
+                Ok(_) => "the reply held no name and tag yet".to_owned(),
                 Err(e) => e.to_string(),
             };
             if !told {
@@ -2536,6 +2546,46 @@ mod tests {
         assert_eq!(lines.len(), 2, "phase and session");
         assert!(!lines.iter().any(|line| line.contains("Me Myself")));
         assert!(lines[1].contains("Player1"));
+    }
+
+    /// Ids alone leave the safety check without the name it has to look for.
+    #[tokio::test]
+    async fn waits_for_the_name_and_the_tag() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        // Each half reply once, in this order, then the whole one.
+        for body in [
+            json!({"accountId": 12_345_678}),
+            json!({"accountId": 12_345_678, "gameName": "Me Myself", "tagLine": ""}),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(CURRENT_SUMMONER_PATH))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path(CURRENT_SUMMONER_PATH))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"gameName": "Me Myself", "tagLine": "EUW9"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let lockfile = format!("LeagueClient:1:{}:pw:http", server.address().port());
+        let client = LcuClient::new(Credentials::parse(&lockfile).unwrap()).unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let (mut recorder, _) = recorder_in(dir.path());
+        recorder.identify(&client).await;
+
+        assert_eq!(server.received_requests().await.unwrap().len(), 3);
+        let frame = json!([8, "x", {"uri": "/x", "data": "euw9"}]);
+        assert_eq!(recorder.redactor.leak(&frame), Some("tagLine"));
     }
 
     #[test]
