@@ -224,10 +224,18 @@ impl State {
             return;
         }
         // The reply changes its order during the game. Without a fixed one,
-        // that would start the lookups over.
+        // that would start the lookups over. Rows that look alike go by the
+        // name on the scoreboard. Hidden players keep the order of the reply:
+        // nothing about them may depend on their name.
         players.sort_by_cached_key(|p| {
+            let shown = p.riot_id();
             let champion = p.champion_name.clone();
-            (position_order(&p.position), champion, p.sort_key())
+            (
+                position_order(&p.position),
+                champion,
+                shown.is_none(),
+                shown,
+            )
         });
         let queue = match &self.game {
             Some(game) => game.queue,
@@ -1284,13 +1292,21 @@ mod tests {
             let mut state = in_game(None);
             state.handle(&flow("ONEFORALL"));
             state.handle(&list(&rows));
-            let (game, wanted) = (state.snapshot().game, state.wanted());
+            let levels = |state: &State| -> Vec<u64> {
+                players(state).iter().map(|p| u64::from(p.level)).collect()
+            };
+            let wanted = state.wanted();
             assert_eq!(wanted.players.len(), 3);
             for _ in 0..rows.len() {
                 rows.rotate_left(1);
                 rows.swap(0, 1);
                 state.handle(&list(&rows));
-                assert_eq!(state.snapshot().game, game);
+                let levels = levels(&state);
+                assert_eq!(levels[..3], [3, 4, 7]);
+                // Hidden players come last, in the order of the reply.
+                let reply = rows.iter().map(|r| r["level"].as_u64().unwrap());
+                let hidden: Vec<u64> = reply.filter(|l| [5, 6].contains(l)).collect();
+                assert_eq!(levels[3..], hidden);
                 assert_eq!(state.wanted(), wanted);
             }
         }
