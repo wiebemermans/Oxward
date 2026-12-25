@@ -196,6 +196,7 @@ fn privacy_problems(value: &Value, path: &mut Vec<String>, found: &mut Vec<Strin
                     | "riotIdGameName"
                     | "riotId"
                     | "internalName"
+                    | "playerAlias"
                     | "summonerInternalName"
                     | "displayName" => text.is_some_and(|text| !is_redacted_name(text, &champions)),
                     "tagLine" | "riotIdTagLine" | "riotIdTagline" => {
@@ -303,6 +304,7 @@ fn the_privacy_guard_catches_real_looking_values() {
         "internalName",
         "summonerInternalName",
         "displayName",
+        "playerAlias",
     ] {
         for good in ["", "Player1", "Player12#TAG3", "Player1#", "#TAG1"] {
             let json = format!(r#"{{"{key}":"{good}"}}"#);

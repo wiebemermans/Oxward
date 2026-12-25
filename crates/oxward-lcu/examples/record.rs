@@ -758,11 +758,12 @@ mod redact {
     /// ids of whoever left champ select.
     /// The game's own API spells the tag `riotIdTagLine`, and repeats the
     /// whole Riot ID in `riotId` and `summonerName`.
-    const IDENTITY_KEYS: [(&str, Kind); 17] = [
+    const IDENTITY_KEYS: [(&str, Kind); 18] = [
         ("gameName", Kind::Name),
         ("summonerName", Kind::Name),
         ("displayName", Kind::Name),
         ("internalName", Kind::Name),
+        ("playerAlias", Kind::Name),
         ("summonerInternalName", Kind::Name),
         ("riotIdGameName", Kind::Name),
         ("tagLine", Kind::Tag),
@@ -1468,6 +1469,18 @@ mod redact {
             assert_eq!(out["other"]["list"][0][0]["displayName"], "Player2");
             assert_eq!(out["other"]["list"][0][0]["accountId"], 1002);
             assert!(!out.to_string().contains("Alice"));
+        }
+
+        /// Always empty in the recordings so far, but it is a player's name.
+        #[test]
+        fn the_player_alias_is_a_name() {
+            let mut r = Redactor::default();
+            let out = redact(
+                &mut r,
+                json!({"myTeam": [{"playerAlias": "Alice Smith"}, {"playerAlias": ""}]}),
+            );
+            assert_eq!(out["myTeam"][0]["playerAlias"], "Player1");
+            assert_eq!(out["myTeam"][1]["playerAlias"], "");
         }
 
         #[test]
