@@ -130,7 +130,7 @@ fn champ_select(ui: &mut Ui, select: &ChampSelect, pictures: &mut Pictures, now:
                     .is_some_and(|c| pictures.has(c.picture()))
             });
             for ally in &select.allies {
-                ally_block(ui, ally, width, icon_column, pictures);
+                ally_block(ui, ally, width, icon_column, select.queue, pictures);
                 ui.add_space(8.0);
             }
             ui.separator();
@@ -210,6 +210,7 @@ fn ally_block(
     ally: &Ally,
     position_width: f32,
     icon_column: bool,
+    queue: Option<i64>,
     pictures: &mut Pictures,
 ) {
     ui.horizontal_top(|ui| {
@@ -252,7 +253,7 @@ fn ally_block(
                     ui.label(RichText::new("you").color(style::colors(ui).accent).small());
                 }
             });
-            lookup(ui, ally);
+            lookup(ui, ally, queue);
         });
     });
 }
@@ -274,14 +275,14 @@ fn ally_icon(ui: &mut Ui, ally: &Ally, pictures: &mut Pictures) {
     }
 }
 
-fn lookup(ui: &mut Ui, ally: &Ally) {
+fn lookup(ui: &mut Ui, ally: &Ally, queue: Option<i64>) {
     let stats = match &ally.lookup {
         Lookup::Off => return,
         Lookup::Loading => return weak_line(ui, "loading…"),
         Lookup::Failed => return weak_line(ui, "no data"),
         Lookup::Done(stats) => stats,
     };
-    let shown_any = rank_and_mastery(ui, stats) | form_and_games(ui, ally, stats);
+    let shown_any = rank_and_mastery(ui, stats) | form_and_games(ui, ally, stats, queue);
     if !shown_any {
         weak_line(ui, "no data");
     }
@@ -318,11 +319,17 @@ fn rank_and_mastery(ui: &mut Ui, stats: &PlayerStats) -> bool {
 }
 
 /// `W W L W L · 9 games 56% · 6.0/3.0/8.0`; false when no games are known.
-fn form_and_games(ui: &mut Ui, ally: &Ally, stats: &PlayerStats) -> bool {
+fn form_and_games(ui: &mut Ui, ally: &Ally, stats: &PlayerStats, queue: Option<i64>) -> bool {
     let recent = stats.recent.as_deref().unwrap_or_default();
     if recent.is_empty() {
         return false;
     }
+    // Without a queue the games are of any queue.
+    let in_queue = if queue.is_some() {
+        " in this queue"
+    } else {
+        ""
+    };
     let colors = style::colors(ui);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
@@ -338,7 +345,7 @@ fn form_and_games(ui: &mut Ui, ally: &Ally, stats: &PlayerStats) -> bool {
             ui.spacing_mut().item_spacing.x = 6.0;
             dot(ui);
             let sample = format!(
-                "on {}, in their last {} games in this queue",
+                "on {}, in their last {} games{in_queue}",
                 champion.name, games.out_of
             );
             ui.label(format::record(games))
@@ -349,7 +356,7 @@ fn form_and_games(ui: &mut Ui, ally: &Ally, stats: &PlayerStats) -> bool {
         }
     })
     .response
-    .on_hover_text("Their last games in this queue, newest first");
+    .on_hover_text(format!("Their last games{in_queue}, newest first"));
     true
 }
 
@@ -733,6 +740,104 @@ mod tests {
         });
         assert!(shown.iter().any(|t| t == "(hidden)"), "{shown:?}");
         assert!(!shown.iter().any(|t| t == "no data"), "{shown:?}");
+    }
+
+    /// The texts on screen while the pointer is on the text `over`.
+    fn hovered(queue: Option<i64>, ally: Ally, over: &str) -> Vec<String> {
+        fn find(shape: &egui::Shape, texts: &mut Vec<(String, egui::Pos2)>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    // Where the glyphs are: a wrapped label's galley starts
+                    // at the start of its line.
+                    let middle = text.visual_bounding_rect().center();
+                    texts.push((text.galley.text().to_owned(), middle));
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| find(s, texts)),
+                _ => {}
+            }
+        }
+        let at = Instant::now();
+        let select = ChampSelect {
+            queue,
+            timer: Timer {
+                phase: "BAN_PICK".into(),
+                left: Duration::from_secs(20),
+                at,
+            },
+            my_bans: vec![],
+            their_bans: vec![],
+            allies: vec![ally],
+            enemies: vec![],
+        };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| {
+            style.interaction.tooltip_delay = 0.0;
+            style.interaction.show_tooltips_only_when_still = false;
+        });
+        let mut textures = Textures::default();
+        let icons = HashMap::new();
+        let mut pointer = None;
+        let mut texts = Vec::new();
+        // The first frames lay everything out, the rest show the tooltip.
+        for frame in 0..6 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(380.0, 640.0),
+                )),
+                time: Some(f64::from(frame)),
+                events: pointer.into_iter().map(egui::Event::PointerMoved).collect(),
+                ..egui::RawInput::default()
+            };
+            let mut pictures = Pictures::new(&mut textures, &icons);
+            let mut output = ctx.run_ui(input, |ui| champ_select(ui, &select, &mut pictures, at));
+            texts.clear();
+            for clipped in &output.shapes {
+                find(&clipped.shape, &mut texts);
+            }
+            output.textures_delta.clear();
+            if frame == 1 {
+                let found = texts.iter().find(|(text, _)| text == over);
+                pointer = Some(found.expect("the text to point at").1);
+            }
+        }
+        texts.into_iter().map(|(text, _)| text).collect()
+    }
+
+    #[test]
+    fn hover_texts_name_the_queue_only_when_it_is_known() {
+        let ally = Ally {
+            champion: Some(champion(1)),
+            riot_id: Some("Alice#EUW1".into()),
+            lookup: Lookup::Done(PlayerStats {
+                rank: None,
+                mastery: None,
+                recent: Some(vec![true]),
+                on_champion: Some(ChampionStats {
+                    games: 9,
+                    wins: 5,
+                    kills: 6.0,
+                    deaths: 3.0,
+                    assists: 8.0,
+                    out_of: 15,
+                }),
+            }),
+            ..Ally::default()
+        };
+        let sample = "on Champion 1, in their last 15 games";
+        for (queue, suffix) in [(Some(420), " in this queue"), (None, "")] {
+            for (over, tooltip) in [
+                ("9 games 56%", format!("Wins {sample}{suffix}")),
+                (
+                    "6.0/3.0/8.0",
+                    format!("Average kills / deaths / assists {sample}{suffix}"),
+                ),
+                ("W", format!("Their last games{suffix}, newest first")),
+            ] {
+                let shown = hovered(queue, ally.clone(), over);
+                assert!(shown.contains(&tooltip), "{tooltip:?} in {shown:?}");
+            }
+        }
     }
 
     fn with_clock(left: Duration, at: Instant) -> Snapshot {
