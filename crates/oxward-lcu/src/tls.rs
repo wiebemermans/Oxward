@@ -31,9 +31,15 @@ const RIOT_ROOT_PEM: &[u8] = include_bytes!("../certs/riotgames.pem");
 /// the game's certificate on port 2999 lists is undocumented and still
 /// unchecked.
 pub(crate) fn connector() -> Result<TlsConnector> {
-    let riot_root = Certificate::from_pem(RIOT_ROOT_PEM)?;
+    connector_for(RIOT_ROOT_PEM)
+}
+
+/// [`connector`] for any root, so a test can check these settings with a
+/// server it holds the key of.
+fn connector_for(root_pem: &[u8]) -> Result<TlsConnector> {
+    let root = Certificate::from_pem(root_pem)?;
     Ok(TlsConnector::builder()
-        .add_root_certificate(riot_root)
+        .add_root_certificate(root)
         .disable_built_in_roots(true)
         // The host name is checked too: the client's certificate lists
         // `127.0.0.1` and `localhost` (checked against a live client,
@@ -43,7 +49,45 @@ pub(crate) fn connector() -> Result<TlsConnector> {
 
 #[cfg(test)]
 mod tests {
+    use std::net::{TcpListener, TcpStream};
+    use std::thread;
+
+    use native_tls::{Identity, TlsAcceptor};
+
     use super::*;
+
+    /// The self-signed test certificate of `tests/tls.rs`, which lists
+    /// `localhost` and `127.0.0.1`.
+    const TEST_CERT: &[u8] = include_bytes!("../tests/fixtures/tls/not-riot.pem");
+    const TEST_KEY: &[u8] = include_bytes!("../tests/fixtures/tls/not-riot.key");
+
+    /// Whether a connection succeeds to a server with the test certificate,
+    /// when `host` is the name asked for.
+    fn connects_as(host: &str) -> bool {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let identity = Identity::from_pkcs8(TEST_CERT, TEST_KEY).unwrap();
+        let acceptor = TlsAcceptor::new(identity).unwrap();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            // Fails when the client hangs up, which is up to the client.
+            let _ = acceptor.accept(stream);
+        });
+        let stream = TcpStream::connect(address).unwrap();
+        let connected = connector_for(TEST_CERT)
+            .unwrap()
+            .connect(host, stream)
+            .is_ok();
+        server.join().unwrap();
+        connected
+    }
+
+    #[test]
+    fn a_wrong_host_name_is_refused() {
+        // The root is trusted, so only the name can be what is wrong.
+        assert!(connects_as("localhost"));
+        assert!(!connects_as("oxward.invalid"));
+    }
 
     #[test]
     fn riot_root_parses() {
