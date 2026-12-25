@@ -235,8 +235,10 @@ impl PlayerLookup {
     /// cached yet.
     ///
     /// Of the older ones, up to [`RECENT_GAMES`], those that happen to be
-    /// cached come along for free, also past one that isn't. So asking for a
-    /// few again never returns less than was known.
+    /// cached come along for free, also past one that isn't, so a gap in the
+    /// cache doesn't hide what is behind it. With more than `count` new
+    /// games, the result skips the older of those: it is then not an unbroken
+    /// run of games until they are loaded too.
     pub async fn recent(
         &mut self,
         id: &RiotId,
