@@ -817,7 +817,7 @@ mod redact {
         }
         match key {
             // The client's own states: `InProgress`, `VISIBLE`, `ARAM`, `pick`.
-            "phase" | "nameVisibilityType" | "gameMode" | "type" => true,
+            "phase" | "nameVisibilityType" | "gameMode" | "type" | "selectedRole" => true,
             "championName" | "rawChampionName" | "skinName" | "rawSkinName" => true,
             "displayName" | "rawDisplayName" | "rawDescription" => has_raw_display_name,
             "team" | "position" | "assignedPosition" | "selectedPosition" => {
@@ -893,6 +893,9 @@ mod redact {
         to: String,
         /// Digits only: matches must not touch other digits.
         whole_number: bool,
+        /// A name or tag: someone else's is only replaced where it stands
+        /// alone, so that it can't rewrite the game's words.
+        name_or_tag: bool,
     }
 
     /// An original value of the signed-in player, for the safety check.
@@ -1257,6 +1260,12 @@ mod redact {
             }
         }
 
+        /// Whether this is a value of the signed-in player.
+        fn is_own(&self, original: &str) -> bool {
+            let original = original.to_lowercase();
+            self.forbidden.iter().any(|f| f.value == original)
+        }
+
         fn finish_text(&self, text: &str) -> String {
             let mut out = String::with_capacity(text.len());
             let mut at = 0;
@@ -1270,7 +1279,11 @@ mod redact {
                     continue;
                 }
                 for r in &self.replacements {
-                    if matches_at(text, at, r) {
+                    if matches_at(text, at, r)
+                        && (!r.name_or_tag
+                            || stands_alone(text, at, r.from.len())
+                            || self.is_own(&r.from))
+                    {
                         out.push_str(&r.to);
                         at += r.from.len();
                         continue 'scan;
@@ -1312,6 +1325,7 @@ mod redact {
                     from: original.to_owned(),
                     to: placeholder.clone(),
                     whole_number,
+                    name_or_tag: matches!(pool.prefix, "Player" | "TAG"),
                 });
                 replacements.sort_by_key(|r| std::cmp::Reverse(r.from.len()));
             }
@@ -1336,6 +1350,14 @@ mod redact {
                 && !after.is_some_and(|b| b.is_ascii_digit());
         }
         true
+    }
+
+    /// Whether no letter or digit, in any script, touches the `length` bytes
+    /// at byte `at` of `text`.
+    fn stands_alone(text: &str, at: usize, length: usize) -> bool {
+        let before = text[..at].chars().next_back();
+        let after = text[at + length..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
     }
 
     /// Removes the stand-ins the redactor itself writes (`Player3`, `TAG1`,
@@ -1491,6 +1513,90 @@ mod redact {
             );
             assert_eq!(out["myTeam"][0]["playerAlias"], "Player1");
             assert_eq!(out["myTeam"][1]["playerAlias"], "");
+        }
+
+        /// The strings of `before` that differ in `after`, outside the fields
+        /// that hold an identity (those get new stand-ins).
+        fn changed(before: &Value, after: &Value, out: &mut Vec<(String, String)>) {
+            match (before, after) {
+                (Value::Array(a), Value::Array(b)) => {
+                    a.iter().zip(b).for_each(|(a, b)| changed(a, b, out));
+                }
+                (Value::Object(a), Value::Object(b)) => {
+                    for (key, child) in a {
+                        if identity_key(key, true).is_none() {
+                            changed(child, &b[key], out);
+                        }
+                    }
+                }
+                (Value::String(a), Value::String(b)) if a != b => {
+                    out.push((a.clone(), b.clone()));
+                }
+                _ => {}
+            }
+        }
+
+        #[test]
+        fn a_tag_that_is_part_of_a_game_word_leaves_the_recordings_alone() {
+            let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+            let frames: Vec<Value> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+                .flat_map(|path| {
+                    let text = std::fs::read_to_string(path).unwrap();
+                    text.lines()
+                        .map(|line| serde_json::from_str(line).unwrap())
+                        .collect::<Vec<Value>>()
+                })
+                .collect();
+            assert!(!frames.is_empty());
+
+            for tag in ["Sim", "Ram", "Dodge", "Pro", "VIS", "TOP"] {
+                let mut r = Redactor::default();
+                redact(&mut r, json!({"gameName": "Stranger", "tagLine": tag}));
+                let mut differences = Vec::new();
+                for frame in &frames {
+                    let uri = frame[2]["uri"].as_str().unwrap();
+                    let data = &frame[2]["data"];
+                    let out = r.redact(uri, data.clone()).1;
+                    // A bare name, so it gets a new stand-in like any other.
+                    if uri != ACTIVE_PLAYER_NAME_PATH {
+                        changed(data, &out, &mut differences);
+                    }
+                }
+                differences.sort();
+                differences.dedup();
+                assert!(differences.is_empty(), "{tag}: {differences:?}");
+            }
+        }
+
+        #[test]
+        fn names_of_others_go_where_they_stand_alone() {
+            let mut r = Redactor::default();
+            let out = redact(
+                &mut r,
+                json!({
+                    "players": [
+                        {"gameName": "Jane Doe"},
+                        {"gameName": "Bob", "tagLine": "EUW"},
+                        {"gameName": "\u{d64d}\u{ae38}\u{b3d9}"},
+                    ],
+                    "text": "Jane Doe, Bob#EUW and Bob: (\u{d64d}\u{ae38}\u{b3d9}) Bobby",
+                }),
+            );
+            assert_eq!(
+                out["text"],
+                "Player1, Player2#TAG1 and Player2: (Player3) Bobby"
+            );
+        }
+
+        #[test]
+        fn the_own_name_goes_even_inside_a_word() {
+            let mut r = Redactor::default();
+            r.learn_identity(&json!({"gameName": "Bob"}));
+            let out = redact(&mut r, json!({"text": "xBoby"}));
+            assert_eq!(out["text"], "xPlayer1y");
         }
 
         #[test]
