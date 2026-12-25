@@ -89,9 +89,10 @@ in its Memory column. The full working set also counts Windows DLL pages that
 are shared with other programs.
 
 The first two rows are the terminal version. A window drawn with OpenGL
-costs more: the graphics driver's share alone is most of the 25 MB. Each
-champion icon on screen adds 0.1–0.2 MB of driver memory, so a full champ
-select should come to about 34 MB.
+costs more: the graphics driver's share alone is most of the 25 MB. Champion
+and item icons have since moved to one shared texture (1 MB), because each
+texture of its own cost 0.1–0.2 MB of driver memory; memory has not been
+measured again since then.
 
 **Known limitation:** resizing the window by dragging its edge spikes the
 memory. On a 200 % screen the graphics driver keeps about 1 MB for every

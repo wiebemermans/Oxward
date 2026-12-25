@@ -48,18 +48,19 @@ const RECENT: u64 = 4;
 /// that run behind it.
 #[derive(Default)]
 pub struct Demo {
-    /// How many times each ally has been seen in a champ select so far.
+    /// How many times each player on screen, in champ select or a game, has
+    /// been seen so far.
     seen: HashMap<RiotId, u32>,
 }
 
 impl Demo {
-    /// Call after every event. An ally first seen now shows `loading...`;
+    /// Call after every event. A player first seen now shows `loading...`;
     /// the next call gives rank and mastery, the one after that also their
-    /// form, and the one after that the older games. One ally in six fails instead. Only the allies the game shows
-    /// by name are filled in.
+    /// form, and the one after that the older games. One player in six fails
+    /// instead. Only the players the game shows by name are filled in.
     pub fn apply(&mut self, state: &mut State) {
         let allies = state.wanted_champions();
-        // A new champ select starts from the beginning again.
+        // Someone who left the screen starts from the beginning again.
         self.seen
             .retain(|id, _| allies.iter().any(|(ally, _)| ally == id));
         let mut shown: Vec<i64> = allies.iter().map(|(_, champion)| *champion).collect();

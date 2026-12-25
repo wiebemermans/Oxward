@@ -27,9 +27,9 @@ const RIOT_ROOT_PEM: &[u8] = include_bytes!("../certs/riotgames.pem");
 /// (Schannel) backend validates against the given roots and then requires
 /// that root to be in the final certificate chain.
 ///
-/// The host name check is confirmed for the League Client only. Which names
-/// the game's certificate on port 2999 lists is undocumented and still
-/// unchecked.
+/// The host name is checked too. The certificates of the League Client and of
+/// the game on port 2999 both list `127.0.0.1` and `localhost`; Riot doesn't
+/// document that, it was checked with both running.
 pub(crate) fn connector() -> Result<TlsConnector> {
     connector_for(RIOT_ROOT_PEM)
 }

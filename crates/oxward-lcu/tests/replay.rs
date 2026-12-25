@@ -3,7 +3,7 @@
 //!
 //! Every line of a recording is one WAMP event frame. The recordings are
 //! committed to a public repository, so this also guards their privacy and
-//! their size. With no recordings yet, every test passes trivially.
+//! their size, and the privacy of the hand-made player list next to them.
 
 use std::path::{Path, PathBuf};
 
