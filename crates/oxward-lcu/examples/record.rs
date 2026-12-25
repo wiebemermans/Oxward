@@ -800,7 +800,13 @@ mod redact {
         let Some(text) = value.as_str() else {
             return false;
         };
+        // Asset paths: a name can't hold the `/` of one.
+        if text.contains("lol-game-data/") {
+            return true;
+        }
         match key {
+            // The client's own states: `InProgress`, `VISIBLE`, `ARAM`, `pick`.
+            "phase" | "nameVisibilityType" | "gameMode" | "type" => true,
             "championName" | "rawChampionName" | "skinName" | "rawSkinName" => true,
             "displayName" | "rawDisplayName" | "rawDescription" => has_raw_display_name,
             "team" | "position" | "assignedPosition" | "selectedPosition" => {
@@ -808,6 +814,11 @@ mod redact {
             }
             _ => false,
         }
+    }
+
+    /// The gameflow phase, such as `InProgress`.
+    fn is_phase(uri: &str, data: &Value) -> bool {
+        uri == super::GAMEFLOW_PHASE_PATH && data.is_string()
     }
 
     /// The champion's name and key of a player row, lowercase. Empty for any
@@ -987,6 +998,10 @@ mod redact {
 
         /// Redacts one frame's `uri` and `data`.
         pub fn redact(&mut self, uri: &str, mut data: Value) -> (String, Value) {
+            // The phase is a bare string, so no key says that it is game data.
+            if is_phase(uri, &data) {
+                return (uri.to_owned(), data);
+            }
             if uri == ACTIVE_PLAYER_NAME_PATH {
                 self.active_player_name(&mut data);
             } else {
@@ -1037,6 +1052,9 @@ mod redact {
             if super::FIXED_PATHS.contains(&uri) {
                 checked[1] = Value::Null;
                 checked[2]["uri"] = Value::Null;
+            }
+            if is_phase(uri, &checked[2]["data"]) {
+                checked[2]["data"] = Value::Null;
             }
             blank_game_data(&mut checked);
             let mut text = String::new();
@@ -2404,6 +2422,67 @@ mod tests {
         assert_eq!(lines.len(), 3, "phase, list, name");
         assert_no_real_names(&lines[1]);
         assert!(!lines[2].contains("Me Myself"));
+    }
+
+    /// Names and tags that are also parts of the game's own words.
+    const WORDLIKE: [(&str, &str); 3] = [("Vis", "Pro"), ("Ram", "lol"), ("Pic", "Game")];
+
+    /// What the client says in its own words. None of it may change.
+    fn game_words() -> Value {
+        json!({
+            "phase": "InProgress",
+            "nameVisibilityType": "VISIBLE",
+            "gameMode": "ARAM",
+            "type": "pick",
+            "iconPath": "/lol-game-data/assets/v1/profile-icons/1.jpg",
+        })
+    }
+
+    fn assert_game_words_survive(own: Option<(&str, &str)>) {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut recorder, path) = recorder_in(dir.path());
+        if let Some((name, tag)) = own {
+            recorder
+                .redactor
+                .learn_identity(&json!({"gameName": name, "tagLine": tag}));
+        }
+        let players: Vec<Value> = WORDLIKE
+            .iter()
+            .map(|(name, tag)| json!({"gameName": name, "tagLine": tag}))
+            .collect();
+        recorder
+            .record("/players", "Update", Value::Array(players))
+            .unwrap();
+        recorder
+            .record(GAMEFLOW_PHASE_PATH, "Update", json!("InProgress"))
+            .unwrap();
+        recorder.record("/words", "Update", game_words()).unwrap();
+        recorder
+            .record("/chat", "Update", json!({"body": "gg Vis, Pro play"}))
+            .unwrap();
+
+        let data: Vec<Value> = lines(&path)
+            .iter()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap()[2]["data"].clone())
+            .collect();
+        assert_eq!(data[1], "InProgress");
+        assert_eq!(data[2], game_words());
+        // A real name in free text still goes.
+        let chat = data[3]["body"].as_str().unwrap();
+        assert!(!chat.contains("Vis") && !chat.contains("Pro"), "{chat}");
+    }
+
+    #[test]
+    fn names_of_others_leave_game_words_alone() {
+        assert_game_words_survive(None);
+    }
+
+    #[test]
+    fn game_words_holding_the_own_name_are_no_leak() {
+        // Words of the values only: a name inside a field name is another matter.
+        for own in [("Prog", "SIBL"), ("ARAM", "pick"), ("Progress", "lol")] {
+            assert_game_words_survive(Some(own));
+        }
     }
 
     #[test]
