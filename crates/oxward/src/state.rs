@@ -1080,8 +1080,12 @@ mod tests {
             state.player_info(RiotId::new("Sneaky", "SNK"), PlayerInfo::default());
             assert!(state.players.is_empty());
 
+            // What a view prints. The snapshot's own `Debug` leaves every name
+            // out, so it would prove nothing here.
+            let printed = text::game(&state.snapshot().game.expect("a game"));
+            assert!(printed.contains("Me#M"), "{printed}");
             let shown: Vec<_> = players(&state).into_iter().map(|p| p.riot_id).collect();
-            let everything = format!("{shown:?} {:?}", state.snapshot());
+            let everything = format!("{shown:?} {printed}");
             for secret in ["Sneaky", "SNK", "Lurker", "LRK"] {
                 assert!(!everything.contains(secret), "{secret}");
             }
