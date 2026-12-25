@@ -205,6 +205,9 @@ async fn catch_up(client: &LcuClient, state: &mut State) {
             Ok(session) => state.champ_select(session),
             Err(e) => debug!("could not read champ select: {e}"),
         }
+    } else {
+        // Its end is an event too, missed if the connection dropped then.
+        state.end_champ_select();
     }
 }
 
@@ -342,6 +345,30 @@ mod tests {
         answer("/lol-summoner/v1/current-summoner", account).await;
         read_account(&client, &mut state).await;
         assert!(!state.needs_me());
+    }
+
+    #[tokio::test]
+    async fn catching_up_ends_a_champ_select_whose_end_was_missed() {
+        use serde_json::{from_value, json};
+        use wiremock::matchers::path;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let phase = ResponseTemplate::new(200).set_body_json("InProgress");
+        Mock::given(path(GAMEFLOW_PHASE_PATH))
+            .respond_with(phase)
+            .mount(&server)
+            .await;
+        let port = server.address().port();
+        let lockfile = format!("LeagueClient:1:{port}:pw:http");
+        let client = LcuClient::new(Credentials::parse(&lockfile).unwrap()).unwrap();
+        let mut state = State::new(Champions::default());
+        state.connected();
+        state.champ_select(from_value(json!({"myTeam": [{"cellId": 0}]})).unwrap());
+        assert!(state.in_champ_select());
+
+        catch_up(&client, &mut state).await;
+        assert!(!state.in_champ_select());
     }
 
     fn failing() -> std::future::Ready<oxward_lcu::Result<()>> {

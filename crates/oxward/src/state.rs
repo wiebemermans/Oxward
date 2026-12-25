@@ -338,7 +338,7 @@ impl State {
         pictures
     }
 
-    fn end_champ_select(&mut self) {
+    pub fn end_champ_select(&mut self) {
         self.session = None;
         self.forget_unwanted();
     }
