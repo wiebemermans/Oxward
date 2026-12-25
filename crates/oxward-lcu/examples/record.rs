@@ -702,6 +702,36 @@ mod redact {
         "ORDER", "CHAOS", "TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY", "NONE", "top", "jungle",
         "middle", "bottom", "utility",
     ];
+    /// The words of the recordings (and `ARAM`) in those fields. A player
+    /// whose name or tag is one of these doesn't stop the recording there.
+    const KNOWN_GAME_WORDS: [&str; 26] = [
+        "ARAM",
+        "BAN_PICK",
+        "CLASSIC",
+        "ChampSelect",
+        "EndOfGame",
+        "FINALIZATION",
+        "GAME_STARTING",
+        "GameStart",
+        "HIDDEN",
+        "InProgress",
+        "KIWI",
+        "Lobby",
+        "Matchmaking",
+        "NORMAL",
+        "None",
+        "PLANNING",
+        "PRACTICETOOL",
+        "PreEndOfGame",
+        "ReadyCheck",
+        "Reconnect",
+        "TerminatedInError",
+        "VISIBLE",
+        "WaitingForStats",
+        "ban",
+        "pick",
+        "ten_bans_reveal",
+    ];
     /// The field names of the game's player list, which the safety check skips
     /// there: a player tagged "BOT" is not in `isBot`, and must not stop the
     /// recording in the middle of a game.
@@ -812,7 +842,7 @@ mod redact {
             return false;
         };
         // Asset paths: a name can't hold the `/` of one.
-        if text.contains("lol-game-data/") {
+        if text.trim_start_matches('/').starts_with("lol-game-data/") {
             return true;
         }
         match key {
@@ -1062,6 +1092,9 @@ mod redact {
             } else {
                 &[]
             };
+            if let Some(kind) = self.own_game_word(uri, &frame[2]["data"]) {
+                return Some(kind);
+            }
             let mut checked = frame.clone();
             if super::FIXED_PATHS.contains(&uri) {
                 checked[1] = Value::Null;
@@ -1074,6 +1107,37 @@ mod redact {
             let mut text = String::new();
             keys_and_values(&checked, known_keys, &mut text);
             self.leak_in_text(&text)
+        }
+
+        /// The fields with the game's words are left out of the search, so
+        /// here one that is nothing but the own name or tag is looked for.
+        fn own_game_word(&self, key: &str, value: &Value) -> Option<&'static str> {
+            match value {
+                Value::Array(items) => items.iter().find_map(|item| self.own_game_word(key, item)),
+                Value::Object(map) => map
+                    .iter()
+                    .find_map(|(key, child)| self.own_game_word(key, child)),
+                Value::String(text) => {
+                    let game_word = matches!(
+                        key,
+                        "phase"
+                            | "nameVisibilityType"
+                            | "gameMode"
+                            | "type"
+                            | "selectedRole"
+                            | super::GAMEFLOW_PHASE_PATH
+                    );
+                    if !game_word || KNOWN_GAME_WORDS.contains(&text.as_str()) {
+                        return None;
+                    }
+                    let text = text.to_lowercase();
+                    self.forbidden
+                        .iter()
+                        .find(|f| f.value == text)
+                        .map(|f| f.kind)
+                }
+                _ => None,
+            }
         }
 
         /// Searches `text` as it is. Names match without regard to case,
@@ -2692,6 +2756,47 @@ mod tests {
         assert_eq!(server.received_requests().await.unwrap().len(), 3);
         let frame = json!([8, "x", {"uri": "/x", "data": "euw9"}]);
         assert_eq!(recorder.redactor.leak(&frame), Some("tagLine"));
+    }
+
+    /// The fields with the game's words are not searched, so a value that is
+    /// the own name must stop the recording all the same.
+    #[test]
+    fn the_own_name_as_a_whole_game_word_is_a_leak() {
+        for (uri, data) in [
+            ("/x", json!({"phase": "Me Myself"})),
+            ("/x", json!({"a": [{"type": "me myself"}]})),
+            ("/x", json!({"gameMode": "EUW9"})),
+            (GAMEFLOW_PHASE_PATH, json!("Me Myself")),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut recorder, path) = recorder_in(dir.path());
+            recorder
+                .redactor
+                .learn_identity(&json!({"gameName": "Me Myself", "tagLine": "EUW9"}));
+            let result = recorder.record(uri, "Update", data.clone());
+            assert!(
+                matches!(result, Err(Failure::Leak(_))),
+                "{data}: {result:?}"
+            );
+            assert!(lines(&path).is_empty());
+        }
+    }
+
+    #[test]
+    fn only_a_path_to_the_game_data_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut recorder, path) = recorder_in(dir.path());
+        recorder
+            .redactor
+            .learn_identity(&json!({"gameName": "Me Myself"}));
+        recorder
+            .record(
+                "/x",
+                "Update",
+                json!({"text": "Me Myself sent lol-game-data/"}),
+            )
+            .unwrap();
+        assert!(!lines(&path)[0].contains("Me Myself"));
     }
 
     #[test]
