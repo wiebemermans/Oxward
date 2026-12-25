@@ -2498,6 +2498,46 @@ mod tests {
         }
     }
 
+    /// The first snapshot is written while connecting, so the signed-in player
+    /// has to be known before it.
+    #[tokio::test]
+    async fn identifies_before_the_first_snapshot() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        for (at, body) in [
+            (
+                CURRENT_SUMMONER_PATH,
+                json!({"gameName": "Me Myself", "tagLine": "EUW9"}),
+            ),
+            (GAMEFLOW_PHASE_PATH, json!("InProgress")),
+            // A field no rule knows: only knowing the name removes it.
+            (GAMEFLOW_SESSION_PATH, json!({"somethingNew": "Me Myself"})),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(at))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(&server)
+                .await;
+        }
+        let lockfile = format!("LeagueClient:1:{}:pw:http", server.address().port());
+        let client = LcuClient::new(Credentials::parse(&lockfile).unwrap()).unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let (mut recorder, file) = recorder_in(dir.path());
+        recorder
+            .handle(ConnectionEvent::Connected(client))
+            .await
+            .unwrap();
+
+        assert!(recorder.next_poll().is_some());
+        let lines = lines(&file);
+        assert_eq!(lines.len(), 2, "phase and session");
+        assert!(!lines.iter().any(|line| line.contains("Me Myself")));
+        assert!(lines[1].contains("Player1"));
+    }
+
     #[test]
     fn a_leak_is_not_written() {
         let dir = tempfile::tempdir().unwrap();
