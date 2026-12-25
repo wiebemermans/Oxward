@@ -1,7 +1,7 @@
 //! Integration tests for the REST client against a fake LCU (a local plain
 //! HTTP server; the lockfile's `http` protocol points the client at it).
 
-use oxward_lcu::{Credentials, Error, LcuClient};
+use oxward_lcu::{Credentials, Error, LcuClient, items};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use wiremock::matchers::{body_json, header, method, path};
@@ -210,4 +210,45 @@ async fn malformed_json_reply_becomes_json_error() {
 
     let result = client_for(&server).get::<Item>("/broken").await;
     assert!(matches!(result, Err(Error::Json { .. })), "{result:?}");
+}
+
+/// The HTTP client resolves `..` before sending, so a path that only looks
+/// like it is in the assets folder is left out.
+#[tokio::test]
+async fn item_icon_paths_stay_inside_the_assets_folder() {
+    let inside = [
+        "/lol-game-data/assets/ASSETS/Items/Icons2D/1001_Boots.png",
+        "/lol-game-data/assets/ASSETS/Items/Icons2D/A name with..dots.png",
+    ];
+    let outside = [
+        "/lol-summoner/v1/current-summoner",
+        // Appended to the client's address, this would name another host.
+        "@example.invalid/lol-game-data/assets/1001.png",
+        "/lol-game-data/assets/../../lol-summoner/v1/current-summoner",
+        "/lol-game-data/assets/%2e%2e/%2E%2E/lol-summoner/v1/current-summoner",
+        "/lol-game-data/assets/.%2e/.%2E/lol-summoner/v1/current-summoner",
+        r"/lol-game-data/assets/..\..\lol-summoner/v1/current-summoner",
+        "/lol-game-data/assets/..%2F..%2Flol-summoner/v1/current-summoner",
+        "/lol-game-data/assets/..%5c..%5clol-summoner/v1/current-summoner",
+    ];
+    let list: Vec<_> = inside
+        .iter()
+        .chain(&outside)
+        .zip(1..)
+        .map(|(path, id)| json!({"id": id, "iconPath": path}))
+        .collect();
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(items::ITEMS_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(list))
+        .mount(&server)
+        .await;
+
+    let paths = items::icon_paths(&client_for(&server)).await.unwrap();
+
+    let mut kept: Vec<i64> = paths.keys().copied().collect();
+    kept.sort_unstable();
+    assert_eq!(kept, [1, 2]);
+    assert_eq!(paths[&1], inside[0]);
+    assert_eq!(paths[&2], inside[1]);
 }

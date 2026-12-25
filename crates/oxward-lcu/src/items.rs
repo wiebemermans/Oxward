@@ -28,6 +28,24 @@ pub async fn icon_paths(client: &LcuClient) -> Result<HashMap<i64, String>> {
     Ok(items
         .into_iter()
         .filter_map(|item| Some((item.id, item.icon_path?)))
-        .filter(|(id, path)| *id > 0 && path.starts_with(ASSETS_ROOT))
+        .filter(|(id, path)| *id > 0 && is_asset(path))
         .collect())
+}
+
+/// Whether asking for `path` stays in the assets folder. The HTTP client
+/// resolves `..` (also written `%2e%2e`, or with backslashes) before sending,
+/// so it is the resolved path that counts. An encoded slash is left for the
+/// server to decode, so no real path has one.
+fn is_asset(path: &str) -> bool {
+    // Without this, the path could change the host of the address.
+    if !path.starts_with(ASSETS_ROOT) {
+        return false;
+    }
+    // Any host will do: only the path is looked at.
+    let Ok(url) = reqwest::Url::parse(&format!("http://localhost{path}")) else {
+        return false;
+    };
+    let sent = url.path();
+    let lower = sent.to_ascii_lowercase();
+    sent.starts_with(ASSETS_ROOT) && !lower.contains("%2f") && !lower.contains("%5c")
 }
