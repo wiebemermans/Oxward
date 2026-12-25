@@ -178,10 +178,6 @@ async fn load_champions(
 /// Saves the names for replays, which have no client to ask. Best effort:
 /// a replay only shows ids without them.
 fn save_champion_names(champions: &Champions) {
-    // Nothing to replace an earlier file with.
-    if champions.is_empty() {
-        return;
-    }
     let Some(path) = champion_cache::default_path() else {
         return;
     };
