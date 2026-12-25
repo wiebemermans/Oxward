@@ -17,6 +17,7 @@
 //! module only through [`Player::shown_id`].
 
 use std::fmt;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -192,6 +193,15 @@ impl Player {
         self.shown_id().map(|(name, tag)| format!("{name}#{tag}"))
     }
 
+    /// A number that keeps rows apart that look alike, to sort them the same
+    /// way every time: a hash of the Riot ID, also of a hidden one. For
+    /// sorting only, never to show, log or compare with anything else.
+    pub fn sort_key(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        (&self.riot_id_game_name, &self.riot_id_tag_line).hash(&mut hasher);
+        hasher.finish()
+    }
+
     /// Whether this is the player signed in to the client, whose Riot ID these
     /// are. It also finds them while names are hidden, when their row looks like
     /// everyone else's.
@@ -279,6 +289,20 @@ mod tests {
                 ..player("Player1", "TAG1")
             });
         }
+    }
+
+    #[test]
+    fn the_sort_key_tells_hidden_players_apart() {
+        let hidden = |name: &str, tag: &str| {
+            Player {
+                summoner_name: "Wukong".into(),
+                ..player(name, tag)
+            }
+            .sort_key()
+        };
+        assert_eq!(hidden("Player1", "TAG1"), hidden("Player1", "TAG1"));
+        assert_ne!(hidden("Player1", "TAG1"), hidden("Player2", "TAG1"));
+        assert_ne!(hidden("Player1", "TAG1"), hidden("Player1", "TAG2"));
     }
 
     #[test]

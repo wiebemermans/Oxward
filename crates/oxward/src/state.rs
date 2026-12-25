@@ -225,7 +225,10 @@ impl State {
         }
         // The reply changes its order during the game. Without a fixed one,
         // that would start the lookups over.
-        players.sort_by_cached_key(|p| (position_order(&p.position), p.champion_name.clone()));
+        players.sort_by_cached_key(|p| {
+            let champion = p.champion_name.clone();
+            (position_order(&p.position), champion, p.sort_key())
+        });
         let queue = match &self.game {
             Some(game) => game.queue,
             None => self.flow.queue(),
@@ -1256,6 +1259,36 @@ mod tests {
             // Nobody new to ask for, so losing the answer would be for good.
             assert!(state.players.contains_key(&id));
             assert!(matches!(players(&state)[0].lookup, Lookup::Done(_)));
+        }
+
+        /// In One for All a team plays one champion, without positions in the
+        /// reply to tell the rows apart.
+        #[test]
+        fn rows_of_the_same_champion_keep_their_places() {
+            let lux = |id: &str, shown: &str, level: i64| {
+                let mut row = row(id, shown, "ORDER", "", "Lux");
+                row["level"] = json!(level);
+                row
+            };
+            let mut rows = vec![
+                lux("Alice#A", "Alice#A", 3),
+                lux("Bob#B", "Bob#B", 4),
+                lux("Sneaky#SNK", "Lux", 5),
+                lux("Lurker#LRK", "Lux", 6),
+                lux("Carol#C", "Carol#C", 7),
+            ];
+            let mut state = in_game(None);
+            state.handle(&flow("ONEFORALL"));
+            state.handle(&list(&rows));
+            let (game, wanted) = (state.snapshot().game, state.wanted());
+            assert_eq!(wanted.players.len(), 3);
+            for _ in 0..rows.len() {
+                rows.rotate_left(1);
+                rows.swap(0, 1);
+                state.handle(&list(&rows));
+                assert_eq!(state.snapshot().game, game);
+                assert_eq!(state.wanted(), wanted);
+            }
         }
 
         /// The order of the recordings: the game has started, champ select
