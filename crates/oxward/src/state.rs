@@ -177,11 +177,12 @@ impl State {
 
     pub fn set_phase(&mut self, phase: &str) {
         let phase = phase_from_client(phase);
-        if !shows_game(&phase) {
+        let shows = shows_game(&phase);
+        self.phase = Some(phase);
+        if !shows {
             self.game = None;
             self.forget_unwanted();
         }
-        self.phase = Some(phase);
     }
 
     /// The queue or mode changed.
@@ -268,6 +269,10 @@ impl State {
     /// stay: when champ select turns into a game with the same players, nobody
     /// asks for them again.
     fn forget_unwanted(&mut self) {
+        // Champ select ends before the game has a list of players.
+        if self.session.is_none() && self.game.is_none() && self.wants_game() {
+            return;
+        }
         let wanted = self.wanted().players;
         self.players.retain(|id, _| wanted.contains(id));
     }
@@ -1251,6 +1256,49 @@ mod tests {
             // Nobody new to ask for, so losing the answer would be for good.
             assert!(state.players.contains_key(&id));
             assert!(matches!(players(&state)[0].lookup, Lookup::Done(_)));
+        }
+
+        /// The order of the recordings: the game has started, champ select
+        /// ends, and only then is there a list of players.
+        #[test]
+        fn lookups_wait_for_the_first_list_after_champ_select() {
+            let id = RiotId::new("Player1", "TAG1");
+            let started = || {
+                let mut state = in_game(None);
+                state.set_phase("ChampSelect");
+                state.champ_select(session(103));
+                state.player_info(RiotId::new("Player1", "TAG1"), PlayerInfo::default());
+                state.set_phase("GameStart");
+                state.set_phase("InProgress");
+                state.end_champ_select();
+                state
+            };
+            let mut state = started();
+            state.handle(&list(&[row(
+                "Player1#TAG1",
+                "Player1#TAG1",
+                "ORDER",
+                "",
+                "Ahri",
+            )]));
+            assert!(matches!(players(&state)[0].lookup, Lookup::Done(_)));
+
+            // The game never got going: nothing is kept for it.
+            let mut state = started();
+            assert!(state.players.contains_key(&id));
+            state.set_phase("Lobby");
+            assert!(state.players.is_empty());
+            let mut state = started();
+            state.disconnected();
+            assert!(state.players.is_empty());
+
+            // A dodge ends champ select without a game.
+            let mut state = in_game(None);
+            state.set_phase("ChampSelect");
+            state.champ_select(session(103));
+            state.player_info(id, PlayerInfo::default());
+            state.end_champ_select();
+            assert!(state.players.is_empty());
         }
     }
 
