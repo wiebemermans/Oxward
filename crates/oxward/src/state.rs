@@ -224,15 +224,17 @@ impl State {
             return;
         }
         // The reply changes its order during the game. Without a fixed one,
-        // that would start the lookups over. Rows that look alike go by the
-        // name on the scoreboard. Hidden players keep the order of the reply:
-        // nothing about them may depend on their name.
+        // that would start the lookups over. Of the rows that look alike, the
+        // own one comes first and the others go by the name on the scoreboard.
+        // Hidden players keep the order of the reply: nothing about them may
+        // depend on their name.
         players.sort_by_cached_key(|p| {
             let shown = p.riot_id();
             let champion = p.champion_name.clone();
             (
                 position_order(&p.position),
                 champion,
+                !self.is_me(p),
                 shown.is_none(),
                 shown,
             )
@@ -1308,6 +1310,15 @@ mod tests {
                 let hidden: Vec<u64> = reply.filter(|l| [5, 6].contains(l)).collect();
                 assert_eq!(levels[3..], hidden);
                 assert_eq!(state.wanted(), wanted);
+            }
+
+            // With all names hidden, the own row still has a fixed place.
+            let mut state = in_game(Some("Lurker#LRK"));
+            state.handle(&flow("ONEFORALL"));
+            for _ in 0..rows.len() {
+                rows.rotate_left(1);
+                state.handle(&list(&rows));
+                assert_eq!(levels(&state)[0], 6);
             }
         }
 
