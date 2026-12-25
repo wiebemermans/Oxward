@@ -694,7 +694,14 @@ mod redact {
         "encryptionkey",
         "serverip",
     ];
-    const TIME_SUFFIXES: [&str; 4] = ["EpochMs", "Timestamp", "timestamp", "TimeMs"];
+    const TIME_SUFFIXES: [&str; 6] = [
+        "EpochMs",
+        "Timestamp",
+        "timestamp",
+        "TimeMs",
+        "gameCreation",
+        "gameStartTime",
+    ];
     const GAME_ID_KEYS: [&str; 3] = ["gameId", "reconnectGameId", "platformGameId"];
     /// The game's own words for teams and positions. The game spells the
     /// positions in capitals, the client's champ select in lowercase.
@@ -1285,19 +1292,32 @@ mod redact {
             }
         }
 
-        /// Shifts epoch milliseconds so the recording starts at a fixed
-        /// time, keeping the differences between timestamps.
+        /// Shifts epoch milliseconds, as a number or as text, so the
+        /// recording starts at a fixed time, keeping the differences between
+        /// timestamps.
         fn time(&mut self, value: &mut Value) {
             match value {
                 Value::Number(n) => {
-                    if let Some(millis) = n.as_i64().filter(|m| *m > MIN_EPOCH_MS) {
-                        let first = *self.first_time.get_or_insert(millis);
-                        *value = Value::from(millis - first + FIRST_FAKE_TIME);
+                    if let Some(shifted) = n.as_i64().and_then(|m| self.shifted(m)) {
+                        *value = Value::from(shifted);
+                    }
+                }
+                Value::String(text) if is_digits(text) => {
+                    if let Some(shifted) = text.parse().ok().and_then(|m| self.shifted(m)) {
+                        *text = mark(&shifted.to_string());
                     }
                 }
                 Value::Array(_) | Value::Object(_) => self.walk(value),
                 _ => {}
             }
+        }
+
+        /// The new time for `millis`, if it looks like epoch milliseconds.
+        fn shifted(&mut self, millis: i64) -> Option<i64> {
+            (millis > MIN_EPOCH_MS).then(|| {
+                let first = *self.first_time.get_or_insert(millis);
+                millis - first + FIRST_FAKE_TIME
+            })
         }
 
         /// Pass two: replaces every original the redactor has seen inside
@@ -1879,6 +1899,26 @@ mod redact {
             // Durations and small numbers are untouched.
             assert_eq!(first["timer"]["adjustedTimeLeftInPhase"], 27_000);
             assert_eq!(second["tiny"]["startTimeMs"], 5);
+        }
+
+        #[test]
+        fn game_times_and_times_as_text_shift_too() {
+            let mut r = Redactor::default();
+            let out = redact(
+                &mut r,
+                json!({
+                    "gameCreation": 1_765_000_000_000_i64,
+                    "gameStartTime": 1_765_000_004_500_i64,
+                    "startTimestamp": "1765000010000",
+                    "gameStartTimestamp": "",
+                    "other": {"gameStartTime": "12"},
+                }),
+            );
+            assert_eq!(out["gameCreation"], 1_700_000_000_000_i64);
+            assert_eq!(out["gameStartTime"], 1_700_000_004_500_i64);
+            assert_eq!(out["startTimestamp"], "1700000010000");
+            assert_eq!(out["gameStartTimestamp"], "");
+            assert_eq!(out["other"]["gameStartTime"], "12");
         }
 
         #[test]
