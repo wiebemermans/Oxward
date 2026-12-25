@@ -234,8 +234,9 @@ impl PlayerLookup {
     /// [`RECENT_GAMES`]: one request for the list plus one per match not
     /// cached yet.
     ///
-    /// Older games that happen to be cached come along for free, so asking
-    /// for a few again never returns less than was known.
+    /// Of the older ones, up to [`RECENT_GAMES`], those that happen to be
+    /// cached come along for free, also past one that isn't. So asking for a
+    /// few again never returns less than was known.
     pub async fn recent(
         &mut self,
         id: &RiotId,
@@ -261,7 +262,7 @@ impl PlayerLookup {
         for (n, match_id) in (0u32..).zip(&ids) {
             if self.matches.get(match_id.as_str()).is_none() {
                 if n >= count {
-                    break;
+                    continue;
                 }
                 let region = self.platform.match_region();
                 match self.client.match_by_id(region, match_id).await {
