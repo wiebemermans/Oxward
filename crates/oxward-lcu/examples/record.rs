@@ -216,10 +216,21 @@ struct Game {
 }
 
 /// A player list that is due to be written.
-#[derive(Debug, PartialEq)]
+#[derive(PartialEq)]
 enum PlayerList {
     Complete(Vec<Value>),
     Trimmed(Vec<Value>),
+}
+
+/// The rows hold real Riot IDs, so only their number is shown.
+impl std::fmt::Debug for PlayerList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (kind, rows) = match self {
+            Self::Complete(rows) => ("Complete", rows),
+            Self::Trimmed(rows) => ("Trimmed", rows),
+        };
+        write!(f, "{kind}({} players)", rows.len())
+    }
 }
 
 impl GameClock {
@@ -2388,6 +2399,19 @@ mod tests {
         assert_eq!(clock.next_poll(), Some(after(start, 6)));
         clock.phase("WaitingForStats", after(start, 3));
         assert_eq!(clock.next_poll(), None);
+    }
+
+    #[test]
+    fn a_player_lists_debug_shows_no_names() {
+        let rows = vec![json!({"riotId": "Alice#EUW", "summonerName": "Alice#EUW"})];
+        for list in [
+            PlayerList::Complete(rows.clone()),
+            PlayerList::Trimmed(rows),
+        ] {
+            let text = format!("{list:?}");
+            assert!(!text.contains("Alice") && !text.contains("EUW"), "{text}");
+            assert!(text.contains('1'), "{text}");
+        }
     }
 
     #[test]
