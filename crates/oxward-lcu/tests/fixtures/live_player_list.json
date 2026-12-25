@@ -49,15 +49,18 @@
     "runes": {
       "keystone": {
         "displayName": "Conqueror",
-        "id": 8010
+        "id": 8010,
+        "rawDisplayName": "perk_displayname_Conqueror"
       },
       "primaryRuneTree": {
         "displayName": "Precision",
-        "id": 8000
+        "id": 8000,
+        "rawDisplayName": "perk_displayname_Precision"
       },
       "secondaryRuneTree": {
         "displayName": "Resolve",
-        "id": 8400
+        "id": 8400,
+        "rawDisplayName": "perk_displayname_Resolve"
       }
     },
     "scores": {
@@ -109,15 +112,18 @@
     "runes": {
       "keystone": {
         "displayName": "Conqueror",
-        "id": 8010
+        "id": 8010,
+        "rawDisplayName": "perk_displayname_Conqueror"
       },
       "primaryRuneTree": {
         "displayName": "Precision",
-        "id": 8000
+        "id": 8000,
+        "rawDisplayName": "perk_displayname_Precision"
       },
       "secondaryRuneTree": {
         "displayName": "Resolve",
-        "id": 8400
+        "id": 8400,
+        "rawDisplayName": "perk_displayname_Resolve"
       }
     },
     "scores": {
@@ -157,15 +163,18 @@
     "runes": {
       "keystone": {
         "displayName": "Conqueror",
-        "id": 8010
+        "id": 8010,
+        "rawDisplayName": "perk_displayname_Conqueror"
       },
       "primaryRuneTree": {
         "displayName": "Precision",
-        "id": 8000
+        "id": 8000,
+        "rawDisplayName": "perk_displayname_Precision"
       },
       "secondaryRuneTree": {
         "displayName": "Resolve",
-        "id": 8400
+        "id": 8400,
+        "rawDisplayName": "perk_displayname_Resolve"
       }
     },
     "scores": {
@@ -205,15 +214,18 @@
     "runes": {
       "keystone": {
         "displayName": "Conqueror",
-        "id": 8010
+        "id": 8010,
+        "rawDisplayName": "perk_displayname_Conqueror"
       },
       "primaryRuneTree": {
         "displayName": "Precision",
-        "id": 8000
+        "id": 8000,
+        "rawDisplayName": "perk_displayname_Precision"
       },
       "secondaryRuneTree": {
         "displayName": "Resolve",
-        "id": 8400
+        "id": 8400,
+        "rawDisplayName": "perk_displayname_Resolve"
       }
     },
     "scores": {
@@ -253,15 +265,18 @@
     "runes": {
       "keystone": {
         "displayName": "Conqueror",
-        "id": 8010
+        "id": 8010,
+        "rawDisplayName": "perk_displayname_Conqueror"
       },
       "primaryRuneTree": {
         "displayName": "Precision",
-        "id": 8000
+        "id": 8000,
+        "rawDisplayName": "perk_displayname_Precision"
       },
       "secondaryRuneTree": {
         "displayName": "Resolve",
-        "id": 8400
+        "id": 8400,
+        "rawDisplayName": "perk_displayname_Resolve"
       }
     },
     "scores": {
@@ -301,15 +316,18 @@
     "runes": {
       "keystone": {
         "displayName": "Conqueror",
-        "id": 8010
+        "id": 8010,
+        "rawDisplayName": "perk_displayname_Conqueror"
       },
       "primaryRuneTree": {
         "displayName": "Precision",
-        "id": 8000
+        "id": 8000,
+        "rawDisplayName": "perk_displayname_Precision"
       },
       "secondaryRuneTree": {
         "displayName": "Resolve",
-        "id": 8400
+        "id": 8400,
+        "rawDisplayName": "perk_displayname_Resolve"
       }
     },
     "scores": {
@@ -349,15 +367,18 @@
     "runes": {
       "keystone": {
         "displayName": "Conqueror",
-        "id": 8010
+        "id": 8010,
+        "rawDisplayName": "perk_displayname_Conqueror"
       },
       "primaryRuneTree": {
         "displayName": "Precision",
-        "id": 8000
+        "id": 8000,
+        "rawDisplayName": "perk_displayname_Precision"
       },
       "secondaryRuneTree": {
         "displayName": "Resolve",
-        "id": 8400
+        "id": 8400,
+        "rawDisplayName": "perk_displayname_Resolve"
       }
     },
     "scores": {
@@ -397,15 +418,18 @@
     "runes": {
       "keystone": {
         "displayName": "Conqueror",
-        "id": 8010
+        "id": 8010,
+        "rawDisplayName": "perk_displayname_Conqueror"
       },
       "primaryRuneTree": {
         "displayName": "Precision",
-        "id": 8000
+        "id": 8000,
+        "rawDisplayName": "perk_displayname_Precision"
       },
       "secondaryRuneTree": {
         "displayName": "Resolve",
-        "id": 8400
+        "id": 8400,
+        "rawDisplayName": "perk_displayname_Resolve"
       }
     },
     "scores": {
@@ -445,15 +469,18 @@
     "runes": {
       "keystone": {
         "displayName": "Conqueror",
-        "id": 8010
+        "id": 8010,
+        "rawDisplayName": "perk_displayname_Conqueror"
       },
       "primaryRuneTree": {
         "displayName": "Precision",
-        "id": 8000
+        "id": 8000,
+        "rawDisplayName": "perk_displayname_Precision"
       },
       "secondaryRuneTree": {
         "displayName": "Resolve",
-        "id": 8400
+        "id": 8400,
+        "rawDisplayName": "perk_displayname_Resolve"
       }
     },
     "scores": {
@@ -493,15 +520,18 @@
     "runes": {
       "keystone": {
         "displayName": "Conqueror",
-        "id": 8010
+        "id": 8010,
+        "rawDisplayName": "perk_displayname_Conqueror"
       },
       "primaryRuneTree": {
         "displayName": "Precision",
-        "id": 8000
+        "id": 8000,
+        "rawDisplayName": "perk_displayname_Precision"
       },
       "secondaryRuneTree": {
         "displayName": "Resolve",
-        "id": 8400
+        "id": 8400,
+        "rawDisplayName": "perk_displayname_Resolve"
       }
     },
     "scores": {
