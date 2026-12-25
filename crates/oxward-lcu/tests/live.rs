@@ -1,10 +1,11 @@
 //! Integration tests for the game's local API against a fake game (a local
 //! plain HTTP server).
 
-use std::net::TcpListener;
+use std::io::Read;
+use std::net::{Shutdown, TcpListener};
 
 use oxward_lcu::live::{ACTIVE_PLAYER_NAME_PATH, PLAYER_LIST_PATH};
-use oxward_lcu::{Error, LiveClient};
+use oxward_lcu::{Credentials, Error, EventStream, LiveClient};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -142,4 +143,45 @@ async fn a_refused_connection_is_not_a_certificate_problem() {
 
     assert!(matches!(error, Error::Http(_)), "{error:?}");
     assert!(!error.is_certificate_problem(), "{error:?}");
+}
+
+/// A server that goes away in the middle of the TLS handshake, as a game that
+/// is closing does. With `read_hello` it closes neatly; without, the unread
+/// bytes make the system reset the connection.
+fn hang_up_during_handshake(read_hello: bool) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        // Waits for the client hello without taking it.
+        let mut hello = [0u8; 4096];
+        stream.peek(&mut hello).unwrap();
+        if read_hello {
+            let _ = stream.read(&mut hello);
+            let _ = stream.shutdown(Shutdown::Write);
+            // Until the client hangs up too.
+            while stream.read(&mut hello).is_ok_and(|read| read > 0) {}
+        }
+    });
+    port
+}
+
+#[tokio::test]
+async fn a_dropped_handshake_is_not_a_certificate_problem() {
+    for read_hello in [true, false] {
+        let port = hang_up_during_handshake(read_hello);
+        let client = LiveClient::with_base_url(format!("https://127.0.0.1:{port}")).unwrap();
+        let error = client.player_list().await.unwrap_err();
+        assert!(matches!(error, Error::Http(_)), "{error:?}");
+        assert!(!error.is_certificate_problem(), "{read_hello}: {error:?}");
+
+        let port = hang_up_during_handshake(read_hello);
+        let lockfile = format!("LeagueClient:1:{port}:pw:https");
+        let credentials = Credentials::parse(&lockfile).unwrap();
+        let error = EventStream::connect(&credentials, &[])
+            .await
+            .err()
+            .expect("no server to talk to");
+        assert!(!error.is_certificate_problem(), "{read_hello}: {error:?}");
+    }
 }

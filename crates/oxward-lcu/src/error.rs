@@ -57,18 +57,21 @@ impl From<serde_json::Error> for Error {
 }
 
 impl Error {
-    /// Whether a TLS handshake or certificate check failed. A refused
-    /// connection, a timeout or an HTTP status is not one: those can mean a
-    /// server that is still starting, this means something is broken.
+    /// Whether a TLS handshake or certificate check failed. A refused or
+    /// dropped connection, a timeout or an HTTP status is not one: those can
+    /// mean a server that is starting or stopping, this means something is
+    /// broken.
     pub fn is_certificate_problem(&self) -> bool {
         let mut next: Option<&(dyn std::error::Error + 'static)> = Some(self);
         while let Some(error) = next {
             // The WebSocket library boxes the `native_tls::Error` and doesn't
             // report it as a `source()`.
-            if error.is::<native_tls::Error>()
-                || matches!(error.downcast_ref(), Some(TlsError::Native(_)))
-            {
-                return true;
+            let tls = match error.downcast_ref() {
+                Some(TlsError::Native(tls)) => Some(&**tls),
+                _ => error.downcast_ref::<native_tls::Error>(),
+            };
+            if let Some(tls) = tls {
+                return !connection_dropped(tls);
             }
             // The `source()` of a custom `io::Error` skips the error it wraps,
             // so look inside it first.
@@ -82,6 +85,31 @@ impl Error {
         }
         false
     }
+}
+
+/// Whether a handshake failed only because the connection went away.
+fn connection_dropped(error: &native_tls::Error) -> bool {
+    use std::io::ErrorKind;
+
+    // OpenSSL keeps the I/O error as the source.
+    let io = std::error::Error::source(error).and_then(|e| e.downcast_ref::<std::io::Error>());
+    io.is_some_and(|e| {
+        matches!(
+            e.kind(),
+            ErrorKind::ConnectionReset
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::BrokenPipe
+                | ErrorKind::UnexpectedEof
+        )
+    }) || says_dropped(&error.to_string())
+}
+
+/// Schannel, and OpenSSL at an end of file, only tell by their message.
+fn says_dropped(message: &str) -> bool {
+    // Windows: connection aborted (10053) and reset (10054).
+    message.ends_with("(os error 10053)")
+        || message.ends_with("(os error 10054)")
+        || message.to_ascii_lowercase().contains("unexpected eof")
 }
 
 #[cfg(test)]
@@ -104,5 +132,18 @@ mod tests {
         assert!(!format!("{error:?}").contains("Alice"));
         // Nor through the chain that `{e:#}` prints.
         assert!(std::error::Error::source(&error).is_none());
+    }
+
+    #[test]
+    fn a_dropped_connection_is_told_by_its_message() {
+        let os = |code| std::io::Error::from_raw_os_error(code).to_string();
+        assert!(says_dropped(&os(10053)));
+        assert!(says_dropped(&os(10054)));
+        assert!(says_dropped("unexpected EOF during handshake"));
+        // CERT_E_UNTRUSTEDROOT and CERT_E_CN_NO_MATCH: real certificate
+        // problems.
+        assert!(!says_dropped(&os(0x800B_0109_u32.cast_signed())));
+        assert!(!says_dropped(&os(0x800B_010F_u32.cast_signed())));
+        assert!(!says_dropped("certificate verify failed"));
     }
 }
