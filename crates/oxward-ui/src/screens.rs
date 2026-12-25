@@ -534,7 +534,7 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
 
-    use crate::model::{ChampSelect, Icon, Picture, Timer};
+    use crate::model::{ChampSelect, ChampionStats, Icon, Mastery, Picture, Timer};
     use crate::textures::Textures;
 
     use super::*;
@@ -632,6 +632,107 @@ mod tests {
         frame(&icons, &mut textures);
         frame(&icons, &mut textures);
         assert_eq!(textures.uploaded(), 2);
+    }
+
+    /// Every text champ select draws for one ally.
+    fn texts(ally: Ally) -> Vec<String> {
+        fn collect(shape: &egui::Shape, found: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => found.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, found)),
+                _ => {}
+            }
+        }
+        let at = Instant::now();
+        let select = ChampSelect {
+            queue: Some(420),
+            timer: Timer {
+                phase: "BAN_PICK".into(),
+                left: Duration::from_secs(20),
+                at,
+            },
+            my_bans: vec![],
+            their_bans: vec![],
+            allies: vec![ally],
+            enemies: vec![],
+        };
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(380.0, 640.0),
+            )),
+            ..egui::RawInput::default()
+        };
+        let mut textures = Textures::default();
+        let icons = HashMap::new();
+        let mut pictures = Pictures::new(&mut textures, &icons);
+        let mut output = egui::Context::default()
+            .run_ui(input, |ui| champ_select(ui, &select, &mut pictures, at));
+        let mut found = Vec::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut found);
+        }
+        output.textures_delta.clear();
+        found
+    }
+
+    #[test]
+    fn an_allys_lines_show_what_is_known_and_nothing_else() {
+        let known = PlayerStats {
+            rank: None,
+            mastery: Some(Mastery {
+                level: 7,
+                points: 312_000,
+            }),
+            recent: Some(vec![true, false]),
+            on_champion: Some(ChampionStats {
+                games: 9,
+                wins: 5,
+                kills: 6.0,
+                deaths: 3.0,
+                assists: 8.0,
+                out_of: 15,
+            }),
+        };
+        let ally = Ally {
+            champion: Some(champion(1)),
+            riot_id: Some("Alice#EUW1".into()),
+            lookup: Lookup::Done(known.clone()),
+            ..Ally::default()
+        };
+        let shown = texts(ally.clone());
+        let has = |text: &str| shown.iter().any(|t| t == text);
+        for text in [
+            "Alice#EUW1",
+            "M7 312k",
+            "W",
+            "L",
+            "9 games 56%",
+            "6.0/3.0/8.0",
+        ] {
+            assert!(has(text), "{text} in {shown:?}");
+        }
+        // A rank that didn't load is left out, not shown as unranked.
+        assert!(!has("Unranked"), "{shown:?}");
+        assert!(!has("(hidden)"), "{shown:?}");
+
+        let unranked = Lookup::Done(PlayerStats {
+            rank: Some(Rank::Unranked),
+            ..known
+        });
+        let shown = texts(Ally {
+            lookup: unranked,
+            ..ally
+        });
+        assert!(shown.iter().any(|t| t == "Unranked"), "{shown:?}");
+
+        // A hidden player: no name, and no lines under it.
+        let shown = texts(Ally {
+            champion: Some(champion(1)),
+            ..Ally::default()
+        });
+        assert!(shown.iter().any(|t| t == "(hidden)"), "{shown:?}");
+        assert!(!shown.iter().any(|t| t == "no data"), "{shown:?}");
     }
 
     fn with_clock(left: Duration, at: Instant) -> Snapshot {
