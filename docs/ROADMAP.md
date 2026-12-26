@@ -51,6 +51,9 @@ From the game's own
       "Hide other players' names" on
 - [ ] Switches automatically when the game phase is `InProgress`
 - [x] Bug: bans didn't show in a draft champ select
+- [ ] Screenshot of the window for the Oxward page on the personal site: demo
+      champ select (`--replay crates/oxward-lcu/tests/fixtures/aram_mayhem.jsonl
+      --demo`), without real names and without champion icons (Riot's artwork)
 
 **Not allowed:** enemy cooldown timers, jungle timers, anything the game doesn't
 show you.
