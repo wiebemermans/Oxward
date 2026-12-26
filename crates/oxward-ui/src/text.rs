@@ -217,7 +217,7 @@ mod tests {
                 tier: "GOLD".into(),
                 division: "II".into(),
                 lp: 45,
-                flex: false,
+                instead: None,
             }),
             mastery: Some(Mastery {
                 level: 7,

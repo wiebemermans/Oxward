@@ -112,8 +112,8 @@ pub struct PlayerInfo {
 }
 
 impl PlayerInfo {
-    /// The rank to show while playing `queue`: `Some(Some(entry))`,
-    /// `Some(None)` when unranked there, `None` when the ranks didn't load.
+    /// The rank to show while playing `queue` (see [`league::for_queue`]):
+    /// `Some(None)` when unranked, `None` when the ranks didn't load.
     pub fn rank(&self, queue: Option<i64>) -> Option<Option<&LeagueEntry>> {
         self.ranks.as_deref().map(|e| league::for_queue(e, queue))
     }

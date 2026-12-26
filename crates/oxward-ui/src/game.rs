@@ -520,7 +520,7 @@ mod tests {
 
     use crate::model::{
         self, ChampSelect, Champion, ChampionStats, Client, Mastery, Phase, Picture, Position,
-        Rank, Snapshot, Timer,
+        Rank, RankedQueue, Snapshot, Timer,
     };
     use crate::settings::Theme;
     use crate::testing::{Drawn, Icon, Text, draw};
@@ -541,18 +541,18 @@ mod tests {
         Position::Support,
     ];
 
-    fn ranked(tier: &str, division: &str, lp: i32, flex: bool) -> Rank {
+    fn ranked(tier: &str, division: &str, lp: i32, instead: Option<RankedQueue>) -> Rank {
         Rank::Ranked {
             tier: tier.into(),
             division: division.into(),
             lp,
-            flex,
+            instead,
         }
     }
 
     fn stats() -> PlayerStats {
         PlayerStats {
-            rank: Some(ranked("GOLD", "II", 45, false)),
+            rank: Some(ranked("GOLD", "II", 45, None)),
             mastery: Some(Mastery {
                 level: 7,
                 points: 312_000,
@@ -634,9 +634,9 @@ mod tests {
             }
             let mut stats = stats();
             stats.rank = Some(if n % 2 == 0 {
-                ranked("GRANDMASTER", "I", 1234, false)
+                ranked("GRANDMASTER", "I", 1234, None)
             } else {
-                ranked("EMERALD", "III", 99, true)
+                ranked("EMERALD", "III", 99, Some(RankedQueue::Solo))
             });
             stats.mastery = Some(Mastery {
                 level: 10,
@@ -741,7 +741,7 @@ mod tests {
                 let third = "M10 1.2M · WWLWL · 15 games 100%";
                 assert_eq!(all(&drawn, third).len(), 10, "{:#?}", drawn.texts);
                 assert_eq!(all(&drawn, "Grandmaster 1234 LP").len(), 5);
-                assert_eq!(all(&drawn, "Emerald III 99 LP (flex)").len(), 5);
+                assert_eq!(all(&drawn, "Emerald III 99 LP (solo)").len(), 5);
                 assert_eq!(all(&drawn, "Nunu & Willump").len(), 5);
                 assert_eq!(all(&drawn, "Aurelion Sol").len(), 5);
                 // The last player ends above the status bar.

@@ -20,7 +20,7 @@ Early prototype. Oxward is a small window that:
 - shows champ select live: positions, picks, hovers and bans, with champion
   icons from the client itself
 - adds a line per visible ally: rank (flex in flex games, otherwise
-  solo/duo), mastery on the champion they picked, W/L of their last 5 games,
+  solo/duo, or the other one if that is all they have), mastery on the champion they picked, W/L of their last 5 games,
   and their win rate and K/D/A on that champion over their last 15 games in
   the queue (wins and losses instead of a percentage below 5 games)
 - shows a live panel during the game, made for a second screen: both teams

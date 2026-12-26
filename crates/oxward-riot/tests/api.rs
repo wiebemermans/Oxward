@@ -144,7 +144,7 @@ async fn league_entries_parse_the_reply_and_use_the_platform_host() {
             losses: 52,
         }
     );
-    assert_eq!(league::preferred(&entries), Some(solo));
+    assert_eq!(league::for_queue(&entries, None), Some(solo));
 }
 
 #[tokio::test]
@@ -161,26 +161,38 @@ async fn an_unranked_player_gets_an_empty_list() {
         .await
         .unwrap();
     assert!(entries.is_empty());
-    assert_eq!(league::preferred(&entries), None);
+    assert_eq!(league::for_queue(&entries, None), None);
 }
 
 #[test]
-fn preferred_picks_solo_then_flex_and_ignores_other_queues() {
+fn shows_the_rank_of_the_queue_or_else_the_other_one() {
     let solo = entry(RANKED_SOLO, "GOLD");
     let flex = entry(RANKED_FLEX, "SILVER");
     let cherry = entry("CHERRY", "");
+    let (solo_queue, flex_queue, normal) = (Some(420), Some(440), Some(400));
 
     // Order in the reply doesn't matter.
-    let all = [cherry.clone(), flex.clone(), solo.clone()];
-    assert_eq!(league::preferred(&all), Some(&solo));
-    let all = [solo.clone(), flex.clone()];
-    assert_eq!(league::preferred(&all), Some(&solo));
+    for both in [
+        [cherry.clone(), flex.clone(), solo.clone()],
+        [solo.clone(), flex.clone(), cherry.clone()],
+    ] {
+        for queue in [solo_queue, normal, None] {
+            assert_eq!(league::for_queue(&both, queue), Some(&solo), "{queue:?}");
+        }
+        assert_eq!(league::for_queue(&both, flex_queue), Some(&flex));
+    }
 
-    let no_solo = [cherry.clone(), flex.clone()];
-    assert_eq!(league::preferred(&no_solo), Some(&flex));
-
-    assert_eq!(league::preferred(&[cherry]), None);
-    assert_eq!(league::preferred(&[]), None);
+    let only_flex = [cherry.clone(), flex.clone()];
+    let only_solo = [cherry.clone(), solo.clone()];
+    for queue in [solo_queue, flex_queue, normal, None] {
+        assert_eq!(league::for_queue(&only_flex, queue), Some(&flex));
+        assert_eq!(league::for_queue(&only_solo, queue), Some(&solo));
+        assert_eq!(
+            league::for_queue(std::slice::from_ref(&cherry), queue),
+            None
+        );
+        assert_eq!(league::for_queue(&[], queue), None);
+    }
 }
 
 // ---- champion-mastery-v4 ----

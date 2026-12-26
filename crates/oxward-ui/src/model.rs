@@ -428,10 +428,17 @@ pub enum Rank {
         /// `I` to `IV`; apex tiers have one but don't show it.
         division: String,
         lp: i32,
-        /// The flex rank, shown in another queue because the player has no
-        /// solo/duo rank.
-        flex: bool,
+        /// The queue of this rank, when it isn't the one you would expect: that
+        /// of the game, or solo/duo in a queue without ranks. The player then
+        /// has no rank there.
+        instead: Option<RankedQueue>,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RankedQueue {
+    Solo,
+    Flex,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

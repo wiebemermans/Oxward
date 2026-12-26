@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use crate::model::{ChampionStats, Mastery, Phase, Position, Rank};
+use crate::model::{ChampionStats, Mastery, Phase, Position, Rank, RankedQueue};
 
 /// `in a lobby`, `in queue`, `champ select`, ... for "Phase: ...".
 pub fn phase(phase: &Phase) -> &str {
@@ -32,13 +32,14 @@ pub fn position(position: &Position) -> &str {
     }
 }
 
-/// `Gold II 45 LP`, `Master 120 LP`, `Silver I 0 LP (flex)` or `Unranked`.
+/// `Gold II 45 LP`, `Master 120 LP`, `Silver I 0 LP (flex)` for the rank of
+/// another queue, or `Unranked`.
 pub fn rank(rank: &Rank) -> String {
     let Rank::Ranked {
         tier,
         division,
         lp,
-        flex,
+        instead,
     } = rank
     else {
         return "Unranked".to_owned();
@@ -49,9 +50,11 @@ pub fn rank(rank: &Rank) -> String {
         let _ = write!(out, " {division}");
     }
     let _ = write!(out, " {lp} LP");
-    if *flex {
-        out.push_str(" (flex)");
-    }
+    out.push_str(match instead {
+        None => "",
+        Some(RankedQueue::Solo) => " (solo)",
+        Some(RankedQueue::Flex) => " (flex)",
+    });
     out
 }
 
@@ -195,25 +198,24 @@ pub fn timer_step(step: &str) -> &str {
 mod tests {
     use super::*;
 
-    fn ranked(tier: &str, division: &str, lp: i32, flex: bool) -> Rank {
+    fn ranked(tier: &str, division: &str, lp: i32, instead: Option<RankedQueue>) -> Rank {
         Rank::Ranked {
             tier: tier.into(),
             division: division.into(),
             lp,
-            flex,
+            instead,
         }
     }
 
     #[test]
     fn describes_ranks() {
         assert_eq!(rank(&Rank::Unranked), "Unranked");
-        assert_eq!(rank(&ranked("GOLD", "II", 45, false)), "Gold II 45 LP");
-        assert_eq!(rank(&ranked("MASTER", "I", 120, false)), "Master 120 LP");
-        assert_eq!(
-            rank(&ranked("SILVER", "I", 0, true)),
-            "Silver I 0 LP (flex)"
-        );
-        assert_eq!(rank(&ranked("EMERALD", "", 3, false)), "Emerald 3 LP");
+        assert_eq!(rank(&ranked("GOLD", "II", 45, None)), "Gold II 45 LP");
+        assert_eq!(rank(&ranked("MASTER", "I", 120, None)), "Master 120 LP");
+        let silver = |instead| rank(&ranked("SILVER", "I", 0, Some(instead)));
+        assert_eq!(silver(RankedQueue::Flex), "Silver I 0 LP (flex)");
+        assert_eq!(silver(RankedQueue::Solo), "Silver I 0 LP (solo)");
+        assert_eq!(rank(&ranked("EMERALD", "", 3, None)), "Emerald 3 LP");
     }
 
     #[test]

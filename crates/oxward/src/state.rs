@@ -13,8 +13,8 @@ use oxward_riot::league::{FLEX_QUEUE_ID, LeagueEntry, RANKED_FLEX};
 use oxward_riot::players::{FORM_GAMES, PlayerInfo, RiotId};
 use oxward_ui::model::{
     Ally, ChampSelect, Champion, ChampionStats, Client, Enemy, Game, GamePlayer, Icon, Item,
-    Lookup, Mastery, Phase, Picture, PlayerStats, Position, Rank, RiotStatus, Side, Snapshot,
-    Source, Team, Timer,
+    Lookup, Mastery, Phase, Picture, PlayerStats, Position, Rank, RankedQueue, RiotStatus, Side,
+    Snapshot, Source, Team, Timer,
 };
 use serde_json::Value;
 use tracing::debug;
@@ -685,15 +685,23 @@ fn player_stats(info: &PlayerInfo, champion_id: i64, queue: Option<i64>) -> Play
     }
 }
 
-/// "(flex)" only shows outside the flex queue, where it isn't obvious.
+/// Says which queue the rank is from when it isn't the obvious one.
 fn rank(entry: Option<&LeagueEntry>, queue: Option<i64>) -> Rank {
+    let expected = match queue {
+        Some(FLEX_QUEUE_ID) => RankedQueue::Flex,
+        _ => RankedQueue::Solo,
+    };
+    let from = |entry: &LeagueEntry| match entry.queue_type.as_str() {
+        RANKED_FLEX => RankedQueue::Flex,
+        _ => RankedQueue::Solo,
+    };
     match entry {
         None => Rank::Unranked,
         Some(entry) => Rank::Ranked {
             tier: entry.tier.clone(),
             division: entry.rank.clone(),
             lp: entry.league_points,
-            flex: entry.queue_type == RANKED_FLEX && queue != Some(FLEX_QUEUE_ID),
+            instead: Some(from(entry)).filter(|&queue| queue != expected),
         },
     }
 }
@@ -800,7 +808,7 @@ mod tests {
         let solo = entry(RANKED_SOLO, "GOLD", "II", 45);
         let flex = entry(RANKED_FLEX, "SILVER", "I", 10);
         let info = PlayerInfo {
-            ranks: Some(vec![solo, flex.clone()]),
+            ranks: Some(vec![solo.clone(), flex.clone()]),
             ..PlayerInfo::default()
         };
         let shown = |info: &PlayerInfo, queue| {
@@ -812,15 +820,24 @@ mod tests {
         assert_eq!(shown(&info, Some(400)).as_deref(), Some("Gold II 45 LP"));
         assert_eq!(shown(&info, None).as_deref(), Some("Gold II 45 LP"));
 
-        let flex_only = PlayerInfo {
-            ranks: Some(vec![flex]),
+        // Another queue's rank says more than "Unranked".
+        let only = |entry: &LeagueEntry| PlayerInfo {
+            ranks: Some(vec![entry.clone()]),
             ..PlayerInfo::default()
         };
-        assert_eq!(shown(&flex_only, Some(420)).as_deref(), Some("Unranked"));
+        for queue in [Some(420), Some(450), None] {
+            let shown = shown(&only(&flex), queue);
+            assert_eq!(shown.as_deref(), Some("Silver I 10 LP (flex)"));
+        }
         assert_eq!(
-            shown(&flex_only, Some(450)).as_deref(),
-            Some("Silver I 10 LP (flex)")
+            shown(&only(&solo), Some(440)).as_deref(),
+            Some("Gold II 45 LP (solo)")
         );
+        let unranked = PlayerInfo {
+            ranks: Some(vec![]),
+            ..PlayerInfo::default()
+        };
+        assert_eq!(shown(&unranked, Some(440)).as_deref(), Some("Unranked"));
     }
 
     #[test]
