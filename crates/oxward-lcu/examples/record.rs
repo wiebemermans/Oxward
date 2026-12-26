@@ -216,10 +216,21 @@ struct Game {
 }
 
 /// A player list that is due to be written.
-#[derive(Debug, PartialEq)]
+#[derive(PartialEq)]
 enum PlayerList {
     Complete(Vec<Value>),
     Trimmed(Vec<Value>),
+}
+
+/// The rows hold real Riot IDs, so only their number is shown.
+impl std::fmt::Debug for PlayerList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (kind, rows) = match self {
+            Self::Complete(rows) => ("Complete", rows),
+            Self::Trimmed(rows) => ("Trimmed", rows),
+        };
+        write!(f, "{kind}({} players)", rows.len())
+    }
 }
 
 impl GameClock {
@@ -341,6 +352,14 @@ fn trimmed(mut rows: Vec<Value>) -> Value {
     Value::Array(rows)
 }
 
+/// Whether a `current-summoner` reply says who is signed in. Ids alone would
+/// leave the safety check without a name or tag to look for.
+fn has_riot_id(summoner: &Value) -> bool {
+    ["gameName", "tagLine"]
+        .iter()
+        .all(|key| summoner[key].as_str().is_some_and(|text| !text.is_empty()))
+}
+
 /// An error with everything that caused it, joined by `: `.
 fn error_chain(error: &dyn std::error::Error) -> String {
     let mut text = error.to_string();
@@ -404,11 +423,13 @@ impl Recorder {
         loop {
             // Never print the reply: it holds the player's identity.
             let problem = match client.get::<Value>(CURRENT_SUMMONER_PATH).await {
-                Ok(summoner) if self.redactor.learn_identity(&summoner) > 0 => {
+                Ok(summoner)
+                    if has_riot_id(&summoner) && self.redactor.learn_identity(&summoner) > 0 =>
+                {
                     self.identified_for = Some(client.credentials().clone());
                     return;
                 }
-                Ok(_) => "the reply held no player identity".to_owned(),
+                Ok(_) => "the reply held no name and tag yet".to_owned(),
                 Err(e) => e.to_string(),
             };
             if !told {
@@ -684,13 +705,50 @@ mod redact {
         "encryptionkey",
         "serverip",
     ];
-    const TIME_SUFFIXES: [&str; 4] = ["EpochMs", "Timestamp", "timestamp", "TimeMs"];
+    const TIME_SUFFIXES: [&str; 6] = [
+        "EpochMs",
+        "Timestamp",
+        "timestamp",
+        "TimeMs",
+        "gameCreation",
+        "gameStartTime",
+    ];
     const GAME_ID_KEYS: [&str; 3] = ["gameId", "reconnectGameId", "platformGameId"];
     /// The game's own words for teams and positions. The game spells the
     /// positions in capitals, the client's champ select in lowercase.
     const GAME_CONSTANTS: [&str; 13] = [
         "ORDER", "CHAOS", "TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY", "NONE", "top", "jungle",
         "middle", "bottom", "utility",
+    ];
+    /// The words of the recordings (and `ARAM`) in those fields. A player
+    /// whose name or tag is one of these doesn't stop the recording there.
+    const KNOWN_GAME_WORDS: [&str; 26] = [
+        "ARAM",
+        "BAN_PICK",
+        "CLASSIC",
+        "ChampSelect",
+        "EndOfGame",
+        "FINALIZATION",
+        "GAME_STARTING",
+        "GameStart",
+        "HIDDEN",
+        "InProgress",
+        "KIWI",
+        "Lobby",
+        "Matchmaking",
+        "NORMAL",
+        "None",
+        "PLANNING",
+        "PRACTICETOOL",
+        "PreEndOfGame",
+        "ReadyCheck",
+        "Reconnect",
+        "TerminatedInError",
+        "VISIBLE",
+        "WaitingForStats",
+        "ban",
+        "pick",
+        "ten_bans_reveal",
     ];
     /// The field names of the game's player list, which the safety check skips
     /// there: a player tagged "BOT" is not in `isBot`, and must not stop the
@@ -758,11 +816,12 @@ mod redact {
     /// ids of whoever left champ select.
     /// The game's own API spells the tag `riotIdTagLine`, and repeats the
     /// whole Riot ID in `riotId` and `summonerName`.
-    const IDENTITY_KEYS: [(&str, Kind); 17] = [
+    const IDENTITY_KEYS: [(&str, Kind); 18] = [
         ("gameName", Kind::Name),
         ("summonerName", Kind::Name),
         ("displayName", Kind::Name),
         ("internalName", Kind::Name),
+        ("playerAlias", Kind::Name),
         ("summonerInternalName", Kind::Name),
         ("riotIdGameName", Kind::Name),
         ("tagLine", Kind::Tag),
@@ -800,7 +859,13 @@ mod redact {
         let Some(text) = value.as_str() else {
             return false;
         };
+        // Asset paths: a name can't hold the `/` of one.
+        if text.trim_start_matches('/').starts_with("lol-game-data/") {
+            return true;
+        }
         match key {
+            // The client's own states: `InProgress`, `VISIBLE`, `ARAM`, `pick`.
+            "phase" | "nameVisibilityType" | "gameMode" | "type" | "selectedRole" => true,
             "championName" | "rawChampionName" | "skinName" | "rawSkinName" => true,
             "displayName" | "rawDisplayName" | "rawDescription" => has_raw_display_name,
             "team" | "position" | "assignedPosition" | "selectedPosition" => {
@@ -808,6 +873,11 @@ mod redact {
             }
             _ => false,
         }
+    }
+
+    /// The gameflow phase, such as `InProgress`.
+    fn is_phase(uri: &str, data: &Value) -> bool {
+        uri == super::GAMEFLOW_PHASE_PATH && data.is_string()
     }
 
     /// The champion's name and key of a player row, lowercase. Empty for any
@@ -871,6 +941,9 @@ mod redact {
         to: String,
         /// Digits only: matches must not touch other digits.
         whole_number: bool,
+        /// A name or tag: someone else's is only replaced where it stands
+        /// alone, so that it can't rewrite the game's words.
+        name_or_tag: bool,
     }
 
     /// An original value of the signed-in player, for the safety check.
@@ -987,6 +1060,10 @@ mod redact {
 
         /// Redacts one frame's `uri` and `data`.
         pub fn redact(&mut self, uri: &str, mut data: Value) -> (String, Value) {
+            // The phase is a bare string, so no key says that it is game data.
+            if is_phase(uri, &data) {
+                return (uri.to_owned(), data);
+            }
             if uri == ACTIVE_PLAYER_NAME_PATH {
                 self.active_player_name(&mut data);
             } else {
@@ -1033,15 +1110,52 @@ mod redact {
             } else {
                 &[]
             };
+            if let Some(kind) = self.own_game_word(uri, &frame[2]["data"]) {
+                return Some(kind);
+            }
             let mut checked = frame.clone();
             if super::FIXED_PATHS.contains(&uri) {
                 checked[1] = Value::Null;
                 checked[2]["uri"] = Value::Null;
             }
+            if is_phase(uri, &checked[2]["data"]) {
+                checked[2]["data"] = Value::Null;
+            }
             blank_game_data(&mut checked);
             let mut text = String::new();
             keys_and_values(&checked, known_keys, &mut text);
             self.leak_in_text(&text)
+        }
+
+        /// The fields with the game's words are left out of the search, so
+        /// here one that is nothing but the own name or tag is looked for.
+        fn own_game_word(&self, key: &str, value: &Value) -> Option<&'static str> {
+            match value {
+                Value::Array(items) => items.iter().find_map(|item| self.own_game_word(key, item)),
+                Value::Object(map) => map
+                    .iter()
+                    .find_map(|(key, child)| self.own_game_word(key, child)),
+                Value::String(text) => {
+                    let game_word = matches!(
+                        key,
+                        "phase"
+                            | "nameVisibilityType"
+                            | "gameMode"
+                            | "type"
+                            | "selectedRole"
+                            | super::GAMEFLOW_PHASE_PATH
+                    );
+                    if !game_word || KNOWN_GAME_WORDS.contains(&text.as_str()) {
+                        return None;
+                    }
+                    let text = text.to_lowercase();
+                    self.forbidden
+                        .iter()
+                        .find(|f| f.value == text)
+                        .map(|f| f.kind)
+                }
+                _ => None,
+            }
         }
 
         /// Searches `text` as it is. Names match without regard to case,
@@ -1189,19 +1303,32 @@ mod redact {
             }
         }
 
-        /// Shifts epoch milliseconds so the recording starts at a fixed
-        /// time, keeping the differences between timestamps.
+        /// Shifts epoch milliseconds, as a number or as text, so the
+        /// recording starts at a fixed time, keeping the differences between
+        /// timestamps.
         fn time(&mut self, value: &mut Value) {
             match value {
                 Value::Number(n) => {
-                    if let Some(millis) = n.as_i64().filter(|m| *m > MIN_EPOCH_MS) {
-                        let first = *self.first_time.get_or_insert(millis);
-                        *value = Value::from(millis - first + FIRST_FAKE_TIME);
+                    if let Some(shifted) = n.as_i64().and_then(|m| self.shifted(m)) {
+                        *value = Value::from(shifted);
+                    }
+                }
+                Value::String(text) if is_digits(text) => {
+                    if let Some(shifted) = text.parse().ok().and_then(|m| self.shifted(m)) {
+                        *text = mark(&shifted.to_string());
                     }
                 }
                 Value::Array(_) | Value::Object(_) => self.walk(value),
                 _ => {}
             }
+        }
+
+        /// The new time for `millis`, if it looks like epoch milliseconds.
+        fn shifted(&mut self, millis: i64) -> Option<i64> {
+            (millis > MIN_EPOCH_MS).then(|| {
+                let first = *self.first_time.get_or_insert(millis);
+                millis - first + FIRST_FAKE_TIME
+            })
         }
 
         /// Pass two: replaces every original the redactor has seen inside
@@ -1228,6 +1355,12 @@ mod redact {
             }
         }
 
+        /// Whether this is a value of the signed-in player.
+        fn is_own(&self, original: &str) -> bool {
+            let original = original.to_lowercase();
+            self.forbidden.iter().any(|f| f.value == original)
+        }
+
         fn finish_text(&self, text: &str) -> String {
             let mut out = String::with_capacity(text.len());
             let mut at = 0;
@@ -1241,7 +1374,11 @@ mod redact {
                     continue;
                 }
                 for r in &self.replacements {
-                    if matches_at(text, at, r) {
+                    if matches_at(text, at, r)
+                        && (!r.name_or_tag
+                            || stands_alone(text, at, r.from.len())
+                            || self.is_own(&r.from))
+                    {
                         out.push_str(&r.to);
                         at += r.from.len();
                         continue 'scan;
@@ -1283,6 +1420,7 @@ mod redact {
                     from: original.to_owned(),
                     to: placeholder.clone(),
                     whole_number,
+                    name_or_tag: matches!(pool.prefix, "Player" | "TAG"),
                 });
                 replacements.sort_by_key(|r| std::cmp::Reverse(r.from.len()));
             }
@@ -1307,6 +1445,14 @@ mod redact {
                 && !after.is_some_and(|b| b.is_ascii_digit());
         }
         true
+    }
+
+    /// Whether no letter or digit, in any script, touches the `length` bytes
+    /// at byte `at` of `text`.
+    fn stands_alone(text: &str, at: usize, length: usize) -> bool {
+        let before = text[..at].chars().next_back();
+        let after = text[at + length..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
     }
 
     /// Removes the stand-ins the redactor itself writes (`Player3`, `TAG1`,
@@ -1450,6 +1596,102 @@ mod redact {
             assert_eq!(out["other"]["list"][0][0]["displayName"], "Player2");
             assert_eq!(out["other"]["list"][0][0]["accountId"], 1002);
             assert!(!out.to_string().contains("Alice"));
+        }
+
+        /// Always empty in the recordings so far, but it is a player's name.
+        #[test]
+        fn the_player_alias_is_a_name() {
+            let mut r = Redactor::default();
+            let out = redact(
+                &mut r,
+                json!({"myTeam": [{"playerAlias": "Alice Smith"}, {"playerAlias": ""}]}),
+            );
+            assert_eq!(out["myTeam"][0]["playerAlias"], "Player1");
+            assert_eq!(out["myTeam"][1]["playerAlias"], "");
+        }
+
+        /// The strings of `before` that differ in `after`, outside the fields
+        /// that hold an identity (those get new stand-ins).
+        fn changed(before: &Value, after: &Value, out: &mut Vec<(String, String)>) {
+            match (before, after) {
+                (Value::Array(a), Value::Array(b)) => {
+                    a.iter().zip(b).for_each(|(a, b)| changed(a, b, out));
+                }
+                (Value::Object(a), Value::Object(b)) => {
+                    for (key, child) in a {
+                        if identity_key(key, true).is_none() {
+                            changed(child, &b[key], out);
+                        }
+                    }
+                }
+                (Value::String(a), Value::String(b)) if a != b => {
+                    out.push((a.clone(), b.clone()));
+                }
+                _ => {}
+            }
+        }
+
+        #[test]
+        fn a_tag_that_is_part_of_a_game_word_leaves_the_recordings_alone() {
+            let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+            let frames: Vec<Value> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+                .flat_map(|path| {
+                    let text = std::fs::read_to_string(path).unwrap();
+                    text.lines()
+                        .map(|line| serde_json::from_str(line).unwrap())
+                        .collect::<Vec<Value>>()
+                })
+                .collect();
+            assert!(!frames.is_empty());
+
+            for tag in ["Sim", "Ram", "Dodge", "Pro", "VIS", "TOP"] {
+                let mut r = Redactor::default();
+                redact(&mut r, json!({"gameName": "Stranger", "tagLine": tag}));
+                let mut differences = Vec::new();
+                for frame in &frames {
+                    let uri = frame[2]["uri"].as_str().unwrap();
+                    let data = &frame[2]["data"];
+                    let out = r.redact(uri, data.clone()).1;
+                    // A bare name, so it gets a new stand-in like any other.
+                    if uri != ACTIVE_PLAYER_NAME_PATH {
+                        changed(data, &out, &mut differences);
+                    }
+                }
+                differences.sort();
+                differences.dedup();
+                assert!(differences.is_empty(), "{tag}: {differences:?}");
+            }
+        }
+
+        #[test]
+        fn names_of_others_go_where_they_stand_alone() {
+            let mut r = Redactor::default();
+            let out = redact(
+                &mut r,
+                json!({
+                    "players": [
+                        {"gameName": "Jane Doe"},
+                        {"gameName": "Bob", "tagLine": "EUW"},
+                        {"gameName": "\u{d64d}\u{ae38}\u{b3d9}"},
+                    ],
+                    "text": "Jane Doe, Bob#EUW and Bob: (\u{d64d}\u{ae38}\u{b3d9}) Bobby",
+                }),
+            );
+            assert_eq!(
+                out["text"],
+                "Player1, Player2#TAG1 and Player2: (Player3) Bobby"
+            );
+        }
+
+        #[test]
+        fn the_own_name_goes_even_inside_a_word() {
+            let mut r = Redactor::default();
+            r.learn_identity(&json!({"gameName": "Bob"}));
+            let out = redact(&mut r, json!({"text": "xBoby"}));
+            assert_eq!(out["text"], "xPlayer1y");
         }
 
         #[test]
@@ -1668,6 +1910,26 @@ mod redact {
             // Durations and small numbers are untouched.
             assert_eq!(first["timer"]["adjustedTimeLeftInPhase"], 27_000);
             assert_eq!(second["tiny"]["startTimeMs"], 5);
+        }
+
+        #[test]
+        fn game_times_and_times_as_text_shift_too() {
+            let mut r = Redactor::default();
+            let out = redact(
+                &mut r,
+                json!({
+                    "gameCreation": 1_765_000_000_000_i64,
+                    "gameStartTime": 1_765_000_004_500_i64,
+                    "startTimestamp": "1765000010000",
+                    "gameStartTimestamp": "",
+                    "other": {"gameStartTime": "12"},
+                }),
+            );
+            assert_eq!(out["gameCreation"], 1_700_000_000_000_i64);
+            assert_eq!(out["gameStartTime"], 1_700_000_004_500_i64);
+            assert_eq!(out["startTimestamp"], "1700000010000");
+            assert_eq!(out["gameStartTimestamp"], "");
+            assert_eq!(out["other"]["gameStartTime"], "12");
         }
 
         #[test]
@@ -2140,6 +2402,19 @@ mod tests {
     }
 
     #[test]
+    fn a_player_lists_debug_shows_no_names() {
+        let rows = vec![json!({"riotId": "Alice#EUW", "summonerName": "Alice#EUW"})];
+        for list in [
+            PlayerList::Complete(rows.clone()),
+            PlayerList::Trimmed(rows),
+        ] {
+            let text = format!("{list:?}");
+            assert!(!text.contains("Alice") && !text.contains("EUW"), "{text}");
+            assert!(text.contains('1'), "{text}");
+        }
+    }
+
+    #[test]
     fn writes_the_first_list_then_one_every_four_minutes() {
         let start = Instant::now();
         let mut clock = GameClock::default();
@@ -2404,6 +2679,189 @@ mod tests {
         assert_eq!(lines.len(), 3, "phase, list, name");
         assert_no_real_names(&lines[1]);
         assert!(!lines[2].contains("Me Myself"));
+    }
+
+    /// Names and tags that are also parts of the game's own words.
+    const WORDLIKE: [(&str, &str); 3] = [("Vis", "Pro"), ("Ram", "lol"), ("Pic", "Game")];
+
+    /// What the client says in its own words. None of it may change.
+    fn game_words() -> Value {
+        json!({
+            "phase": "InProgress",
+            "nameVisibilityType": "VISIBLE",
+            "gameMode": "ARAM",
+            "type": "pick",
+            "iconPath": "/lol-game-data/assets/v1/profile-icons/1.jpg",
+        })
+    }
+
+    fn assert_game_words_survive(own: Option<(&str, &str)>) {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut recorder, path) = recorder_in(dir.path());
+        if let Some((name, tag)) = own {
+            recorder
+                .redactor
+                .learn_identity(&json!({"gameName": name, "tagLine": tag}));
+        }
+        let players: Vec<Value> = WORDLIKE
+            .iter()
+            .map(|(name, tag)| json!({"gameName": name, "tagLine": tag}))
+            .collect();
+        recorder
+            .record("/players", "Update", Value::Array(players))
+            .unwrap();
+        recorder
+            .record(GAMEFLOW_PHASE_PATH, "Update", json!("InProgress"))
+            .unwrap();
+        recorder.record("/words", "Update", game_words()).unwrap();
+        recorder
+            .record("/chat", "Update", json!({"body": "gg Vis, Pro play"}))
+            .unwrap();
+
+        let data: Vec<Value> = lines(&path)
+            .iter()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap()[2]["data"].clone())
+            .collect();
+        assert_eq!(data[1], "InProgress");
+        assert_eq!(data[2], game_words());
+        // A real name in free text still goes.
+        let chat = data[3]["body"].as_str().unwrap();
+        assert!(!chat.contains("Vis") && !chat.contains("Pro"), "{chat}");
+    }
+
+    #[test]
+    fn names_of_others_leave_game_words_alone() {
+        assert_game_words_survive(None);
+    }
+
+    #[test]
+    fn game_words_holding_the_own_name_are_no_leak() {
+        // Words of the values only: a name inside a field name is another matter.
+        for own in [("Prog", "SIBL"), ("ARAM", "pick"), ("Progress", "lol")] {
+            assert_game_words_survive(Some(own));
+        }
+    }
+
+    /// The first snapshot is written while connecting, so the signed-in player
+    /// has to be known before it.
+    #[tokio::test]
+    async fn identifies_before_the_first_snapshot() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        for (at, body) in [
+            (
+                CURRENT_SUMMONER_PATH,
+                json!({"gameName": "Me Myself", "tagLine": "EUW9"}),
+            ),
+            (GAMEFLOW_PHASE_PATH, json!("InProgress")),
+            // A field no rule knows: only knowing the name removes it.
+            (GAMEFLOW_SESSION_PATH, json!({"somethingNew": "Me Myself"})),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(at))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(&server)
+                .await;
+        }
+        let lockfile = format!("LeagueClient:1:{}:pw:http", server.address().port());
+        let client = LcuClient::new(Credentials::parse(&lockfile).unwrap()).unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let (mut recorder, file) = recorder_in(dir.path());
+        recorder
+            .handle(ConnectionEvent::Connected(client))
+            .await
+            .unwrap();
+
+        assert!(recorder.next_poll().is_some());
+        let lines = lines(&file);
+        assert_eq!(lines.len(), 2, "phase and session");
+        assert!(!lines.iter().any(|line| line.contains("Me Myself")));
+        assert!(lines[1].contains("Player1"));
+    }
+
+    /// Ids alone leave the safety check without the name it has to look for.
+    #[tokio::test]
+    async fn waits_for_the_name_and_the_tag() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        // Each partial reply once, in this order, then the whole one.
+        for body in [
+            json!({"accountId": 12_345_678}),
+            json!({"accountId": 12_345_678, "gameName": "Me Myself", "tagLine": ""}),
+            json!({"accountId": 12_345_678, "gameName": "", "tagLine": "EUW9"}),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(CURRENT_SUMMONER_PATH))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path(CURRENT_SUMMONER_PATH))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"gameName": "Me Myself", "tagLine": "EUW9"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let lockfile = format!("LeagueClient:1:{}:pw:http", server.address().port());
+        let client = LcuClient::new(Credentials::parse(&lockfile).unwrap()).unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let (mut recorder, _) = recorder_in(dir.path());
+        recorder.identify(&client).await;
+
+        assert_eq!(server.received_requests().await.unwrap().len(), 4);
+        let frame = json!([8, "x", {"uri": "/x", "data": "euw9"}]);
+        assert_eq!(recorder.redactor.leak(&frame), Some("tagLine"));
+    }
+
+    /// The fields with the game's words are not searched, so a value that is
+    /// the own name must stop the recording all the same.
+    #[test]
+    fn the_own_name_as_a_whole_game_word_is_a_leak() {
+        for (uri, data) in [
+            ("/x", json!({"phase": "Me Myself"})),
+            ("/x", json!({"a": [{"type": "me myself"}]})),
+            ("/x", json!({"gameMode": "EUW9"})),
+            (GAMEFLOW_PHASE_PATH, json!("Me Myself")),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut recorder, path) = recorder_in(dir.path());
+            recorder
+                .redactor
+                .learn_identity(&json!({"gameName": "Me Myself", "tagLine": "EUW9"}));
+            let result = recorder.record(uri, "Update", data.clone());
+            assert!(
+                matches!(result, Err(Failure::Leak(_))),
+                "{data}: {result:?}"
+            );
+            assert!(lines(&path).is_empty());
+        }
+    }
+
+    #[test]
+    fn only_a_path_to_the_game_data_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut recorder, path) = recorder_in(dir.path());
+        recorder
+            .redactor
+            .learn_identity(&json!({"gameName": "Me Myself"}));
+        recorder
+            .record(
+                "/x",
+                "Update",
+                json!({"text": "Me Myself sent lol-game-data/"}),
+            )
+            .unwrap();
+        assert!(!lines(&path)[0].contains("Me Myself"));
     }
 
     #[test]

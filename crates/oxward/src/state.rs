@@ -187,11 +187,12 @@ impl State {
 
     pub fn set_phase(&mut self, phase: &str) {
         let phase = phase_from_client(phase);
-        if !shows_game(&phase) {
+        let shows = shows_game(&phase);
+        self.phase = Some(phase);
+        if !shows {
             self.game = None;
             self.forget_unwanted();
         }
-        self.phase = Some(phase);
     }
 
     /// The queue or mode changed.
@@ -233,8 +234,21 @@ impl State {
             return;
         }
         // The reply changes its order during the game. Without a fixed one,
-        // that would start the lookups over.
-        players.sort_by_cached_key(|p| (position_order(&p.position), p.champion_name.clone()));
+        // that would start the lookups over. Of the rows that look alike, the
+        // own one comes first and the others go by the name on the scoreboard.
+        // Hidden players keep the order of the reply: nothing about them may
+        // depend on their name.
+        players.sort_by_cached_key(|p| {
+            let shown = p.riot_id();
+            let champion = p.champion_name.clone();
+            (
+                position_order(&p.position),
+                champion,
+                !self.is_me(p),
+                shown.is_none(),
+                shown,
+            )
+        });
         let queue = match &self.game {
             Some(game) => game.queue,
             None => self.flow.queue(),
@@ -278,6 +292,10 @@ impl State {
     /// stay: when champ select turns into a game with the same players, nobody
     /// asks for them again.
     fn forget_unwanted(&mut self) {
+        // Champ select ends before the game has a list of players.
+        if self.session.is_none() && self.game.is_none() && self.wants_game() {
+            return;
+        }
         let wanted = self.wanted().players;
         self.players.retain(|id, _| wanted.contains(id));
     }
@@ -348,7 +366,7 @@ impl State {
         pictures
     }
 
-    fn end_champ_select(&mut self) {
+    pub fn end_champ_select(&mut self) {
         self.session = None;
         self.forget_unwanted();
     }
@@ -1112,8 +1130,12 @@ mod tests {
             state.player_info(RiotId::new("Sneaky", "SNK"), PlayerInfo::default());
             assert!(state.players.is_empty());
 
+            // What a view prints. The snapshot's own `Debug` leaves every name
+            // out, so it would prove nothing here.
+            let printed = text::game(&state.snapshot().game.expect("a game"));
+            assert!(printed.contains("Me#M"), "{printed}");
             let shown: Vec<_> = players(&state).into_iter().map(|p| p.riot_id).collect();
-            let everything = format!("{shown:?} {:?}", state.snapshot());
+            let everything = format!("{shown:?} {printed}");
             for secret in ["Sneaky", "SNK", "Lurker", "LRK"] {
                 assert!(!everything.contains(secret), "{secret}");
             }
@@ -1407,6 +1429,96 @@ mod tests {
             // Nobody new to ask for, so losing the answer would be for good.
             assert!(state.players.contains_key(&id));
             assert!(matches!(players(&state)[0].lookup, Lookup::Done(_)));
+        }
+
+        /// In One for All a team plays one champion, without positions in the
+        /// reply to tell the rows apart.
+        #[test]
+        fn rows_of_the_same_champion_keep_their_places() {
+            let lux = |id: &str, shown: &str, level: i64| {
+                let mut row = row(id, shown, "ORDER", "", "Lux");
+                row["level"] = json!(level);
+                row
+            };
+            let mut rows = vec![
+                lux("Alice#A", "Alice#A", 3),
+                lux("Bob#B", "Bob#B", 4),
+                lux("Sneaky#SNK", "Lux", 5),
+                lux("Lurker#LRK", "Lux", 6),
+                lux("Carol#C", "Carol#C", 7),
+            ];
+            let mut state = in_game(None);
+            state.handle(&flow("ONEFORALL"));
+            state.handle(&list(&rows));
+            let levels = |state: &State| -> Vec<u64> {
+                players(state).iter().map(|p| u64::from(p.level)).collect()
+            };
+            let wanted = state.wanted();
+            assert_eq!(wanted.players.len(), 3);
+            for _ in 0..rows.len() {
+                rows.rotate_left(1);
+                rows.swap(0, 1);
+                state.handle(&list(&rows));
+                let levels = levels(&state);
+                assert_eq!(levels[..3], [3, 4, 7]);
+                // Hidden players come last, in the order of the reply.
+                let reply = rows.iter().map(|r| r["level"].as_u64().unwrap());
+                let hidden: Vec<u64> = reply.filter(|l| [5, 6].contains(l)).collect();
+                assert_eq!(levels[3..], hidden);
+                assert_eq!(state.wanted(), wanted);
+            }
+
+            // With all names hidden, the own row still has a fixed place.
+            let mut state = in_game(Some("Lurker#LRK"));
+            state.handle(&flow("ONEFORALL"));
+            for _ in 0..rows.len() {
+                rows.rotate_left(1);
+                state.handle(&list(&rows));
+                assert_eq!(levels(&state)[0], 6);
+            }
+        }
+
+        /// The order of the recordings: the game has started, champ select
+        /// ends, and only then is there a list of players.
+        #[test]
+        fn lookups_wait_for_the_first_list_after_champ_select() {
+            let id = RiotId::new("Player1", "TAG1");
+            let started = || {
+                let mut state = in_game(None);
+                state.set_phase("ChampSelect");
+                state.champ_select(session(103));
+                state.player_info(RiotId::new("Player1", "TAG1"), PlayerInfo::default());
+                state.set_phase("GameStart");
+                state.set_phase("InProgress");
+                state.end_champ_select();
+                state
+            };
+            let mut state = started();
+            state.handle(&list(&[row(
+                "Player1#TAG1",
+                "Player1#TAG1",
+                "ORDER",
+                "",
+                "Ahri",
+            )]));
+            assert!(matches!(players(&state)[0].lookup, Lookup::Done(_)));
+
+            // The game never got going: nothing is kept for it.
+            let mut state = started();
+            assert!(state.players.contains_key(&id));
+            state.set_phase("Lobby");
+            assert!(state.players.is_empty());
+            let mut state = started();
+            state.disconnected();
+            assert!(state.players.is_empty());
+
+            // A dodge ends champ select without a game.
+            let mut state = in_game(None);
+            state.set_phase("ChampSelect");
+            state.champ_select(session(103));
+            state.player_info(id, PlayerInfo::default());
+            state.end_champ_select();
+            assert!(state.players.is_empty());
         }
     }
 

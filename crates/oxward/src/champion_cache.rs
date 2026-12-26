@@ -19,8 +19,12 @@ pub fn default_path() -> Option<PathBuf> {
 }
 
 /// Writes the names as a JSON array of `{"id", "name"}` plus `"alias"` where
-/// there is one, sorted by id, creating the folder if needed.
+/// there is one, sorted by id, creating the folder if needed. An empty list
+/// is not written: it would only replace the names of an earlier run.
 pub fn save(path: &Path, champions: &Champions) -> Result<()> {
+    if champions.is_empty() {
+        return Ok(());
+    }
     let mut pairs: Vec<(i64, &str)> = champions.iter().collect();
     pairs.sort_unstable();
     let list: Vec<Value> = pairs
@@ -92,6 +96,15 @@ mod tests {
             std::fs::read_to_string(&path).unwrap(),
             r#"[{"id":103,"name":"Ahri"},{"id":222,"name":"Jinx"}]"#
         );
+    }
+
+    #[test]
+    fn an_empty_list_leaves_the_saved_names_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        save(&path, &champions()).unwrap();
+        save(&path, &Champions::default()).unwrap();
+        assert_eq!(load(&path).unwrap().len(), 2);
     }
 
     #[test]

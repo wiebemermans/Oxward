@@ -3,7 +3,7 @@
 //!
 //! Every line of a recording is one WAMP event frame. The recordings are
 //! committed to a public repository, so this also guards their privacy and
-//! their size. With no recordings yet, every test passes trivially.
+//! their size, and the privacy of the hand-made player list next to them.
 
 use std::path::{Path, PathBuf};
 
@@ -17,6 +17,23 @@ const GAMEFLOW_PHASE_PATH: &str = "/lol-gameflow/v1/gameflow-phase";
 const MAX_BYTES: u64 = 300 * 1024;
 /// The recorder's stand-ins for numeric ids stay below this.
 const MAX_FAKE_ID: u64 = 1_000_000;
+/// Its stand-ins for game ids start here, far above the ids of other things.
+const FIRST_FAKE_GAME_ID: u64 = 7_000_000_000;
+/// The recorder's rule for keys that hold a secret (any case) and for game ids.
+const SECRET_WORDS: [&str; 9] = [
+    "password",
+    "token",
+    "jwt",
+    "chatid",
+    "secret",
+    "auth",
+    "spectatorkey",
+    "encryptionkey",
+    "serverip",
+];
+const GAME_ID_KEYS: [&str; 3] = ["gameId", "reconnectGameId", "platformGameId"];
+/// A player list made by hand, in the shape the game sends it.
+const PLAYER_LIST_FIXTURE: &str = "live_player_list.json";
 
 fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -160,6 +177,37 @@ fn is_fake_id(value: &Value) -> bool {
     }
 }
 
+fn is_secret_key(key: &str) -> bool {
+    let key = key.to_lowercase();
+    SECRET_WORDS.iter().any(|word| key.contains(word))
+}
+
+/// Nothing is left of a secret: empty, zero or the recorder's `redacted`.
+fn is_scrubbed(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.is_empty() || text == "redacted",
+        Value::Number(n) => n.as_f64() == Some(0.0),
+        Value::Array(items) => items.iter().all(is_scrubbed),
+        Value::Object(map) => map.values().all(is_scrubbed),
+        _ => true,
+    }
+}
+
+/// Zero or a stand-in, as a number or a string.
+fn is_fake_game_id(value: &Value) -> bool {
+    let fake = |id: Option<u64>| {
+        id.is_some_and(|id| {
+            id == 0 || (FIRST_FAKE_GAME_ID..FIRST_FAKE_GAME_ID + MAX_FAKE_ID).contains(&id)
+        })
+    };
+    match value {
+        Value::Number(n) => fake(n.as_u64()),
+        Value::String(text) => text.is_empty() || fake(text.parse().ok()),
+        Value::Array(items) => items.iter().all(is_fake_game_id),
+        _ => true,
+    }
+}
+
 /// The usual spelling: 8-4-4-4-12 hexadecimal digits.
 fn is_uuid(text: &str) -> bool {
     text.len() == 36
@@ -182,7 +230,13 @@ fn privacy_problems(value: &Value, path: &mut Vec<String>, found: &mut Vec<Strin
             }
         }
         Value::Object(map) => {
-            let champions = row_champions(map);
+            let mut champions = row_champions(map);
+            // The game names a bot after its champion.
+            if map.get("isBot") == Some(&Value::Bool(true)) {
+                let bots: Vec<String> = champions.iter().map(|c| format!("{c} bot")).collect();
+                champions.extend(bots);
+            }
+            let has_identity = map.contains_key("puuid") || map.contains_key("summonerId");
             for (key, child) in map {
                 path.push(key.clone());
                 // Empty (a hidden player) is fine, anything else must be a
@@ -196,6 +250,7 @@ fn privacy_problems(value: &Value, path: &mut Vec<String>, found: &mut Vec<Strin
                     | "riotIdGameName"
                     | "riotId"
                     | "internalName"
+                    | "playerAlias"
                     | "summonerInternalName"
                     | "displayName" => text.is_some_and(|text| !is_redacted_name(text, &champions)),
                     "tagLine" | "riotIdTagLine" | "riotIdTagline" => {
@@ -204,7 +259,18 @@ fn privacy_problems(value: &Value, path: &mut Vec<String>, found: &mut Vec<Strin
                     "puuid" | "obfuscatedPuuid" => {
                         text.is_some_and(|text| !is_stand_in(text, "puuid-"))
                     }
-                    "summonerId" | "accountId" | "playerId" | "dodgeIds" => !is_fake_id(child),
+                    // Champions and queues have a `name` too.
+                    "name" if has_identity => {
+                        text.is_some_and(|text| !is_redacted_name(text, &champions))
+                    }
+                    "summonerId"
+                    | "obfuscatedSummonerId"
+                    | "accountId"
+                    | "playerId"
+                    | "profileIconId"
+                    | "dodgeIds" => !is_fake_id(child),
+                    key if GAME_ID_KEYS.contains(&key) => !is_fake_game_id(child),
+                    key if is_secret_key(key) => !is_scrubbed(child),
                     _ => false,
                 };
                 if leaked {
@@ -272,6 +338,19 @@ fn recordings_hold_no_real_identities() {
     }
 }
 
+#[test]
+fn the_player_list_fixture_holds_no_real_identities() {
+    let text = std::fs::read_to_string(fixtures_dir().join(PLAYER_LIST_FIXTURE)).unwrap();
+    let data: Value = serde_json::from_str(&text).unwrap();
+    // As the frame it would be in a recording.
+    let frame = serde_json::json!([8, "", {"uri": PLAYER_LIST_PATH, "data": data}]);
+    let problems = recording_problems(&[(1, frame)]);
+    assert!(
+        problems.is_empty(),
+        "{PLAYER_LIST_FIXTURE}: not placeholders: {problems:?}"
+    );
+}
+
 /// The recordings themselves are checked above; this checks the checker, so
 /// a change to it can't make the guard pass everything.
 #[test]
@@ -303,6 +382,7 @@ fn the_privacy_guard_catches_real_looking_values() {
         "internalName",
         "summonerInternalName",
         "displayName",
+        "playerAlias",
     ] {
         for good in ["", "Player1", "Player12#TAG3", "Player1#", "#TAG1"] {
             let json = format!(r#"{{"{key}":"{good}"}}"#);
@@ -326,6 +406,58 @@ fn the_privacy_guard_catches_real_looking_values() {
         assert_eq!(check(&format!(r#"{{"{key}":"2345678901"}}"#)), [key]);
     }
     assert_eq!(check(r#"{"dodgeIds":[1001,2345678901]}"#), ["dodgeIds"]);
+    for key in ["obfuscatedSummonerId", "profileIconId"] {
+        assert!(check(&format!(r#"{{"{key}":0}}"#)).is_empty());
+        assert!(check(&format!(r#"{{"{key}":1001}}"#)).is_empty());
+        assert_eq!(check(&format!(r#"{{"{key}":2345678901}}"#)), [key]);
+    }
+
+    // A `name` is a player's only next to their ids.
+    assert!(check(r#"{"name":"ARAM: Mayhem"}"#).is_empty());
+    assert!(check(r#"{"name":"Player1","puuid":"puuid-1"}"#).is_empty());
+    for id in [r#""puuid":"puuid-1""#, r#""summonerId":1001"#] {
+        assert_eq!(check(&format!(r#"{{"name":"Alice",{id}}}"#)), ["name"]);
+    }
+
+    for key in ["gameId", "reconnectGameId", "platformGameId"] {
+        for good in ["0", "\"\"", "7000000001", "\"7000000002\""] {
+            let json = format!(r#"{{"{key}":{good}}}"#);
+            assert!(check(&json).is_empty(), "{json}");
+        }
+        for bad in ["6912345678", "\"EUW1_6912345678\"", "[6912345678]"] {
+            let json = format!(r#"{{"{key}":{bad}}}"#);
+            assert_eq!(check(&json), [key], "{json}");
+        }
+    }
+
+    // Anything under a secret's key is emptied, whatever its shape.
+    for key in [
+        "password",
+        "idToken",
+        "jwt",
+        "multiUserChatId",
+        "clientSecret",
+        "authKey",
+        "spectatorKey",
+        "encryptionKey",
+        "observerServerIp",
+    ] {
+        for good in [
+            "\"\"",
+            "\"redacted\"",
+            "0",
+            "null",
+            "false",
+            r#"{"a":["redacted",0]}"#,
+        ] {
+            let json = format!(r#"{{"{key}":{good}}}"#);
+            assert!(check(&json).is_empty(), "{json}");
+        }
+        for bad in ["\"10.0.0.1\"", "42", r#"{"a":["x"]}"#] {
+            let json = format!(r#"{{"{key}":{bad}}}"#);
+            assert_eq!(check(&json), [key], "{json}");
+        }
+    }
 
     assert!(check(r#"{"id":"uuid-1"}"#).is_empty());
     assert_eq!(
@@ -343,6 +475,15 @@ fn the_privacy_guard_catches_real_looking_values() {
     }
     for bad in ["Ahri", "Wukong#EUW"] {
         let json = format!(r#"{{{row},"riotId":"{bad}"}}"#);
+        assert_eq!(check(&json), ["riotId"], "{json}");
+    }
+    // A bot is named after its champion.
+    assert!(check(&format!(r#"{{{row},"isBot":true,"riotId":"Wukong Bot"}}"#)).is_empty());
+    for bad in [
+        r#""isBot":false,"riotId":"Wukong Bot""#,
+        r#""isBot":true,"riotId":"Ahri Bot""#,
+    ] {
+        let json = format!("{{{row},{bad}}}");
         assert_eq!(check(&json), ["riotId"], "{json}");
     }
     let other_row = format!(r#"[{{{row}}},{{"championName":"Ahri","riotId":"Wukong"}}]"#);

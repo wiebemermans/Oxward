@@ -256,3 +256,46 @@ async fn the_item_list_gives_each_items_icon_path_and_full_price() {
     ]);
     assert_eq!(items, expected);
 }
+
+/// The HTTP client resolves `..` before sending, so a path that only looks
+/// like it is in the assets folder is left out.
+#[tokio::test]
+async fn item_icon_paths_stay_inside_the_assets_folder() {
+    let inside = [
+        "/lol-game-data/assets/ASSETS/Items/Icons2D/1001_Boots.png",
+        "/lol-game-data/assets/ASSETS/Items/Icons2D/A name with..dots.png",
+    ];
+    let outside = [
+        "/lol-summoner/v1/current-summoner",
+        // Appended to the client's address, this would name another host.
+        "@example.invalid/lol-game-data/assets/1001.png",
+        "/lol-game-data/assets/../../lol-summoner/v1/current-summoner",
+        "/lol-game-data/assets/%2e%2e/%2E%2E/lol-summoner/v1/current-summoner",
+        "/lol-game-data/assets/.%2e/.%2E/lol-summoner/v1/current-summoner",
+        r"/lol-game-data/assets/..\..\lol-summoner/v1/current-summoner",
+        "/lol-game-data/assets/..%2F..%2Flol-summoner/v1/current-summoner",
+        "/lol-game-data/assets/..%5c..%5clol-summoner/v1/current-summoner",
+    ];
+    let list: Vec<_> = inside
+        .iter()
+        .chain(&outside)
+        .zip(1..)
+        .map(|(path, id)| json!({"id": id, "iconPath": path}))
+        .collect();
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(items::ITEMS_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(list))
+        .mount(&server)
+        .await;
+
+    let items = items::fetch(&client_for(&server)).await.unwrap();
+
+    assert_eq!(items.len(), inside.len() + outside.len());
+    let mut kept: Vec<(i64, &str)> = items
+        .iter()
+        .filter_map(|(id, item)| Some((*id, item.icon_path.as_deref()?)))
+        .collect();
+    kept.sort_unstable();
+    assert_eq!(kept, [(1, inside[0]), (2, inside[1])]);
+}

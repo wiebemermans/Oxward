@@ -61,7 +61,8 @@ const PRICE: u64 = 7;
 /// that run behind it, and made-up icons and item prices.
 #[derive(Default)]
 pub struct Demo {
-    /// How many times each ally has been seen in a champ select so far.
+    /// How many times each player on screen, in champ select or a game, has
+    /// been seen so far.
     seen: HashMap<RiotId, u32>,
     /// The pictures that have their icon.
     drawn: HashSet<Picture>,
@@ -70,15 +71,15 @@ pub struct Demo {
 }
 
 impl Demo {
-    /// Call after every event. An ally first seen now shows `loading...`;
+    /// Call after every event. A player first seen now shows `loading...`;
     /// the next call gives rank and mastery, the one after that also their
-    /// form, and the one after that the older games. One ally in six fails
-    /// instead. Only the allies the game shows by name are filled in. Icons
+    /// form, and the one after that the older games. One player in six fails
+    /// instead. Only the players the game shows by name are filled in. Icons
     /// and item prices for what is on screen are there at once.
     pub fn apply(&mut self, state: &mut State) {
         self.pictures(state);
         let allies = state.wanted_champions();
-        // A new champ select starts from the beginning again.
+        // Someone who left the screen starts from the beginning again.
         self.seen
             .retain(|id, _| allies.iter().any(|(ally, _)| ally == id));
         let mut shown: Vec<i64> = allies.iter().map(|(_, champion)| *champion).collect();

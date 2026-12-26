@@ -233,7 +233,10 @@ fn save_settings(path: Option<&Path>, settings: &Settings) {
 /// `oxward.old.log`. Panics are logged too, so a crash leaves a trace.
 fn init_logging() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "oxward=info,oxward_lcu=info".into());
+        .unwrap_or_else(|_| "oxward=info,oxward_lcu=info".into())
+        // The WebSocket library logs the client's password and every message,
+        // names included, at trace level. This wins over `RUST_LOG`.
+        .add_directive("tungstenite=info".parse().expect("a valid directive"));
     let logger = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_target(false);

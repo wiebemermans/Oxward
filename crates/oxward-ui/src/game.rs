@@ -167,7 +167,7 @@ pub fn show(ui: &mut Ui, game: &Game, pictures: &mut Pictures) {
                 let lead = game.item_lead().filter(|_| index == 0);
                 team_line(ui, columns, name, team, lead, knows_me);
                 for player in &team.players {
-                    player_block(ui, columns, player, pictures);
+                    player_block(ui, columns, player, game.queue, pictures);
                     ui.add_space(PLAYER_GAP);
                 }
             }
@@ -237,7 +237,13 @@ fn item_value(ui: &Ui, value: Option<u32>) -> RichText {
     }
 }
 
-fn player_block(ui: &mut Ui, columns: Columns, player: &GamePlayer, pictures: &mut Pictures) {
+fn player_block(
+    ui: &mut Ui,
+    columns: Columns,
+    player: &GamePlayer,
+    queue: Option<i64>,
+    pictures: &mut Pictures,
+) {
     // Without a name there is nothing to look up, so nothing from a lookup is
     // shown, whatever the snapshot holds.
     let lookup = match player.riot_id {
@@ -269,7 +275,7 @@ fn player_block(ui: &mut Ui, columns: Columns, player: &GamePlayer, pictures: &m
     numbers(ui, columns, block, player);
     name_line(ui, columns, block, player, lookup);
     if let Lookup::Done(stats) = lookup {
-        history(ui, columns, block, player, stats);
+        history(ui, columns, block, player, stats, queue);
     }
     let (left, top) = if columns.wide {
         (columns.width - ITEMS_WIDTH, 0.0)
@@ -387,7 +393,14 @@ fn is_empty(stats: &PlayerStats) -> bool {
 
 /// The third line, such as `M7 312k · WWLWL · 9 games 56%`, leaving out what
 /// isn't known.
-fn history(ui: &mut Ui, columns: Columns, block: Block, player: &GamePlayer, stats: &PlayerStats) {
+fn history(
+    ui: &mut Ui,
+    columns: Columns,
+    block: Block,
+    player: &GamePlayer,
+    stats: &PlayerStats,
+    queue: Option<i64>,
+) {
     let colors = style::colors(ui);
     let (plain, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
     let mut line = LayoutJob::default();
@@ -416,7 +429,8 @@ fn history(ui: &mut Ui, columns: Columns, block: Block, player: &GamePlayer, sta
             let (letter, color) = player::letter(win, colors);
             add(&mut line, letter, color);
         }
-        hover.push("W/L: their last games in this queue, newest first".to_owned());
+        let in_queue = player::in_queue(queue);
+        hover.push(format!("W/L: their last games{in_queue}, newest first"));
     }
     if let Some(games) = &stats.on_champion {
         separate(&mut line);
@@ -425,7 +439,7 @@ fn history(ui: &mut Ui, columns: Columns, block: Block, player: &GamePlayer, sta
             .champion
             .as_ref()
             .map_or("this champion", |c| c.name.as_str());
-        let sample = player::sample(champion, games);
+        let sample = player::sample(champion, games, queue);
         hover.push(format!("Record: wins {sample}"));
         hover.push(format!(
             "Average kills / deaths / assists: {}",

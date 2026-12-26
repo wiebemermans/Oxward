@@ -8,9 +8,10 @@ use oxward_riot::account::Account;
 use oxward_riot::league::{self, LeagueEntry, RANKED_FLEX, RANKED_SOLO};
 use oxward_riot::mastery::ChampionMastery;
 use oxward_riot::matches::{Info, Match, Metadata, Participant};
+use oxward_riot::players::{PlayerLookup, RiotId};
 use oxward_riot::{ApiKey, Error, Platform, Region, RiotClient, Target};
 use serde_json::Value;
-use wiremock::matchers::{header, method, path, query_param, query_param_is_missing};
+use wiremock::matchers::{header, method, path, path_regex, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const ACCOUNT: &str = include_str!("fixtures/account.json");
@@ -369,6 +370,40 @@ fn models_default_missing_fields_and_ignore_unknown_ones() {
     assert_eq!(game.info.participants[0].kills, 3);
     assert_eq!(game.info.participants[0].puuid, "");
     assert_eq!(game.metadata.match_id, "");
+}
+
+// ---- PlayerLookup ----
+
+/// A match that once failed to load leaves a gap in the cache. The games
+/// behind it are still known, so they stay.
+#[tokio::test]
+async fn asking_for_fewer_games_again_returns_no_less_than_is_known() {
+    let server = MockServer::start().await;
+    Mock::given(path_regex("/accounts/by-riot-id/"))
+        .respond_with(json(ACCOUNT))
+        .mount(&server)
+        .await;
+    Mock::given(path_regex("/ids$"))
+        .respond_with(json(MATCH_IDS))
+        .mount(&server)
+        .await;
+    // The third match fails the first time (mounted first, so it wins).
+    Mock::given(path("/europe/lol/match/v5/matches/EUW1_1000000003"))
+        .respond_with(ResponseTemplate::new(500))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(path_regex("/matches/EUW1_[0-9]+$"))
+        .respond_with(json(MATCH))
+        .mount(&server)
+        .await;
+    let mut lookup = PlayerLookup::new(client(&server), Platform::Euw1);
+    let id = RiotId::new("Player1", "TAG1");
+
+    let all = lookup.recent(&id, None, 15).await.unwrap();
+    assert_eq!(all.len(), 4, "five games, one of which failed");
+    let few = lookup.recent(&id, None, 1).await.unwrap();
+    assert_eq!(few.len(), 4);
 }
 
 // ---- fixtures ----

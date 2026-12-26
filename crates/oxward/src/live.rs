@@ -39,7 +39,7 @@ impl Live {
     }
 
     /// `base_url` is `None` for the real game; tests give a fake server.
-    fn spawn(base_url: Option<String>, interval: Duration) -> Self {
+    pub(crate) fn spawn(base_url: Option<String>, interval: Duration) -> Self {
         let (wanted_tx, wanted_rx) = watch::channel(false);
         let (arrived_tx, arrived_rx) = mpsc::channel(1);
         Self {

@@ -91,6 +91,7 @@ Measured with `scripts/measure.ps1` (release build, Windows 11, 10–60 s runs):
 | 2026-12-23 | 0.1.0 (live panel) | League closed, waiting | 22.8 MB | 87.3 MB | 0.01 % |
 | 2026-12-23 | 0.1.0 (live panel) | Replayed champ select, demo data and icons | 29.0 MB | 93.9 MB | 0.03 % |
 | 2026-12-23 | 0.1.0 (live panel) | Replayed game with the live panel, demo data and icons | 38 MB (peak 42.3 MB) | 107.3 MB | 0.06 % |
+| 2026-12-26 | 0.1.0 (window) | Replayed champ select, demo data, no icons | 27.5 MB | 97.7 MB | 0.04 % |
 
 "Memory (Task Manager)" is the private working set: what Task Manager shows
 in its Memory column. The full working set also counts Windows DLL pages that

@@ -78,11 +78,22 @@ pub fn letter(win: bool, colors: &Colors) -> (&'static str, Color32) {
     }
 }
 
+/// Which games the recent ones are, after "their last games" in a hover text.
+/// Without a queue they are of any queue.
+pub fn in_queue(queue: Option<i64>) -> &'static str {
+    if queue.is_some() {
+        " in this queue"
+    } else {
+        ""
+    }
+}
+
 /// Which games a record on a champion counts, for its hover text.
-pub fn sample(champion: &str, games: &ChampionStats) -> String {
+pub fn sample(champion: &str, games: &ChampionStats, queue: Option<i64>) -> String {
     format!(
-        "on {champion}, in their last {} games in this queue",
-        games.out_of
+        "on {champion}, in their last {} games{}",
+        games.out_of,
+        in_queue(queue)
     )
 }
 

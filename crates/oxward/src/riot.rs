@@ -1,8 +1,8 @@
-//! Riot API lookups for the players in champ select, run as a background
-//! task so the champ select view never waits for them.
+//! Riot API lookups for the players shown by name in champ select or in a
+//! game, run as a background task so the view never waits for them.
 //!
 //! The view says who it wants over a `watch` channel; results come back over
-//! an `mpsc` channel as each stage arrives. Allies first get rank and
+//! an `mpsc` channel as each stage arrives. Everyone first gets rank and
 //! mastery, then recent games.
 
 use oxward_lcu::LcuClient;
@@ -95,7 +95,8 @@ pub struct Riot {
     platform_override: Option<Platform>,
     task: Option<Task>,
     /// Starting failed for a reason that may pass (the client didn't say
-    /// which server it is on yet), so try again at the next champ select.
+    /// which server it is on yet), so try again once there is a champ select
+    /// or a game.
     retry: bool,
     /// The client's server isn't one Oxward knows.
     unknown_server: bool,

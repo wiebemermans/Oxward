@@ -299,6 +299,93 @@ mod tests {
         }
     }
 
+    /// An upload of a part of the atlas: where, and its size and pixels.
+    fn part(delta: &ImageDelta) -> ([usize; 2], [usize; 2], Vec<Color32>) {
+        let egui::ImageData::Color(image) = &delta.image;
+        let at = delta.pos.expect("a part of the atlas");
+        (at, image.resolution(), image.pixels().to_vec())
+    }
+
+    #[test]
+    fn each_icon_is_copied_into_its_own_cell() {
+        // Every icon its own colour, more than a row of them.
+        let colour = |id: i64| [id as u8, 1, 2, 255];
+        let icons: HashMap<_, _> = (0..=CELLS as i64)
+            .map(|id| {
+                let rgba = colour(id).repeat(4);
+                let icon = Icon {
+                    size: 2,
+                    rgba: Arc::from(rgba),
+                };
+                (Item(id), icon)
+            })
+            .collect();
+        let pixels = |id: i64| {
+            let [r, g, b, a] = colour(id);
+            vec![Color32::from_rgba_premultiplied(r, g, b, a); 16]
+        };
+        let mut textures = Textures::default();
+        let ctx = Context::default();
+        uploads(&ctx);
+
+        frame(&ctx, &mut textures, &icons, 0..12);
+        let made = uploads(&ctx);
+        for (id, delta) in made[0][1..].iter().enumerate() {
+            let at = [id % 10 * 50, id / 10 * 50];
+            assert_eq!(part(delta), (at, [4, 4], pixels(id as i64)), "item {id}");
+        }
+        assert_eq!(made[0].len(), 13);
+
+        // A cell that is taken over gets the new pixels, in its own place.
+        frame(&ctx, &mut textures, &icons, 0..CELLS as i64);
+        frame(
+            &ctx,
+            &mut textures,
+            &icons,
+            (0..CELLS as i64).filter(|&id| id != 23),
+        );
+        uploads(&ctx);
+        frame(&ctx, &mut textures, &icons, [CELLS as i64]);
+        assert_eq!(
+            part(&uploads(&ctx)[0][0]),
+            ([150, 100], [4, 4], pixels(CELLS as i64))
+        );
+    }
+
+    #[test]
+    fn a_see_through_icon_stays_see_through() {
+        // Clear, half and solid: stored with the colour times the alpha.
+        let rgba = [
+            [200, 100, 50, 0],
+            [200, 100, 0, 128],
+            [0, 200, 100, 128],
+            [200, 100, 50, 255],
+        ];
+        let icon = Icon {
+            size: 2,
+            rgba: Arc::from(rgba.concat()),
+        };
+        let icons = HashMap::from([(Item(0), icon)]);
+        let mut textures = Textures::default();
+        let ctx = Context::default();
+        uploads(&ctx);
+        frame(&ctx, &mut textures, &icons, [0]);
+
+        let (_, _, pixels) = part(&uploads(&ctx)[0][1]);
+        let stored = Color32::from_rgba_premultiplied;
+        let clear = Color32::TRANSPARENT;
+        let half = stored(100, 50, 0, 128);
+        let other = stored(0, 100, 50, 128);
+        let solid = stored(200, 100, 50, 255);
+        #[rustfmt::skip]
+        assert_eq!(pixels, [
+            clear, clear, half, half,
+            clear, clear, half, half,
+            other, other, solid, solid,
+            other, other, solid, solid,
+        ]);
+    }
+
     #[test]
     fn many_icons_share_one_texture_and_are_uploaded_once() {
         let icons = items(80);
