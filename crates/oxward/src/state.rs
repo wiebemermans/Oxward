@@ -540,7 +540,7 @@ impl State {
             creep_score_is_minimum: self.creep_score_is_minimum(player),
             items: self.items(player),
             item_value: self.item_value(player),
-            item_value_is_minimum: self.item_value_is_minimum(player),
+            item_value_missing: self.item_value_missing(player),
         }
     }
 
@@ -587,14 +587,19 @@ impl State {
         })
     }
 
-    /// Whether the player may hold more than [`item_value`](Self::item_value)
-    /// counts. The role quest moves a bot laner's boots to a slot that the
-    /// game's API leaves out (docs/recording.md). Boots that aren't in the list
-    /// may be there, or not bought yet: the API doesn't tell the two apart.
-    fn item_value_is_minimum(&self, player: &live::Player) -> bool {
-        let is_boots = |item: &live::Item| self.shop.boots.contains(&item.item_id);
-        position_from_client(&player.position) == Position::Bottom
-            && !player.items.iter().any(is_boots)
+    /// How much [`item_value`](Self::item_value) may be too low at most. The
+    /// role quest moves a bot laner's boots to a slot that the game's API leaves
+    /// out (docs/recording.md). Boots that aren't in the list may be there, or
+    /// not bought yet: the API doesn't tell the two apart. So it is the price of
+    /// the most expensive pair.
+    fn item_value_missing(&self, player: &live::Player) -> u32 {
+        let Shop { prices, boots } = &self.shop;
+        let has_boots = player.items.iter().any(|i| boots.contains(&i.item_id));
+        if position_from_client(&player.position) != Position::Bottom || has_boots {
+            return 0;
+        }
+        let known = boots.iter().filter_map(|id| prices.get(id));
+        known.copied().max().unwrap_or(u32::MAX)
     }
 
     /// `id` is `None` for a player who may not be looked up.
@@ -1332,7 +1337,10 @@ mod tests {
             let values = |state: &State| -> Vec<Option<u32>> {
                 players(state).iter().map(|p| p.item_value).collect()
             };
-            let lead = |state: &State| state.snapshot().game.unwrap().item_lead();
+            let lead = |state: &State| {
+                let lead = state.snapshot().game.unwrap().item_lead();
+                lead.map(|lead| lead.value)
+            };
 
             // Until the prices are in, also for somebody without items: a 0
             // would look like a price.
@@ -1368,29 +1376,33 @@ mod tests {
         }
 
         #[test]
-        fn a_bot_laners_item_value_is_a_minimum_without_boots() {
+        fn a_bot_laner_without_boots_may_have_the_most_expensive_pair() {
             let mut state = in_game(Some("Me#M"));
             state.set_shop(Shop {
-                prices: HashMap::from([(1001, 300), (1055, 450)]),
-                boots: HashSet::from([1001]),
+                prices: HashMap::from([(1001, 300), (3111, 1_250), (3006, 1_100), (3031, 3_500)]),
+                boots: HashSet::from([1001, 3006, 3111]),
             });
-            // Whether it is a minimum, for each item list of `position`.
-            let mut minimum = |position: &str| -> Vec<bool> {
-                let lists = [vec![1055], vec![1055, 1001], vec![]];
-                let shown = lists.map(|ids| {
+            // What may be missing, for each item list of `position`.
+            let missing = |state: &mut State, position: &str| {
+                [vec![3031], vec![3031, 1001], vec![]].map(|ids: Vec<i64>| {
                     let mut row = row("Me#M", "Me#M", "ORDER", position, "Ahri");
                     row["items"] = ids.iter().map(|id| json!({"itemID": id})).collect();
                     state.handle(&list(&[row]));
-                    let player = players(&state).remove(0);
-                    assert!(player.item_value.is_some());
-                    player.item_value_is_minimum
-                });
-                shown.into()
+                    players(state)[0].item_value_missing
+                })
             };
-            assert_eq!(minimum("BOTTOM"), [true, false, true]);
+            assert_eq!(missing(&mut state, "BOTTOM"), [1_250, 0, 1_250]);
             for position in ["TOP", "JUNGLE", "MIDDLE", "UTILITY", "NONE", ""] {
-                assert_eq!(minimum(position), [false; 3], "{position}");
+                assert_eq!(missing(&mut state, position), [0; 3], "{position}");
             }
+
+            // A list that doesn't say which items are boots: anything is
+            // possible, so no lead is certain.
+            state.set_shop(Shop {
+                prices: HashMap::from([(1001, 300), (3031, 3_500)]),
+                ..Shop::default()
+            });
+            assert_eq!(missing(&mut state, "BOTTOM"), [u32::MAX; 3]);
         }
 
         #[test]
@@ -1725,9 +1737,9 @@ mod tests {
                     .map(|(game, _)| &game.teams[team].players)
                     .inspect(|players| {
                         let others = players.iter().filter(|p| p.position != Position::Bottom);
-                        assert!(others.into_iter().all(|p| !p.item_value_is_minimum));
+                        assert!(others.into_iter().all(|p| p.item_value_missing == 0));
                     })
-                    .map(|players| players[3].item_value_is_minimum)
+                    .map(|players| players[3].item_value_missing > 0)
                     .collect();
                 minimum.dedup();
                 assert_eq!(minimum, [true, false, true], "team {team}");

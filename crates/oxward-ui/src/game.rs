@@ -12,7 +12,7 @@ use eframe::egui::{
 };
 
 use crate::format;
-use crate::model::{Game, GamePlayer, Item, Lookup, PlayerStats, Side, Team};
+use crate::model::{Game, GamePlayer, Item, ItemLead, Lookup, PlayerStats, Side, Team};
 use crate::player;
 use crate::style;
 use crate::textures::Pictures;
@@ -66,7 +66,7 @@ const VALUE_HOVER: &str = "What their items cost in the shop, not their gold. \
 const CS_HOVER: &str = "The game rounds this down to tens. 20+ means at least 20: \
                         for other junglers the game leaves out most of their camps.";
 const LEAD_HOVER: &str = "How much more this team's items cost than the other team's. \
-                          Without a colour, a bot laner's boots may be missing from it.";
+                          Without a colour, a bot laner's missing boots could turn it around.";
 
 /// Where the columns are, in points from the left edge of the panel. The
 /// numbers are given by their right edges, which they line up on.
@@ -152,9 +152,6 @@ pub fn show(ui: &mut Ui, game: &Game, pictures: &mut Pictures) {
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let columns = Columns::new(ui.available_width());
-            // Too low a total can put the wrong team ahead, and red or green
-            // would say so at a glance.
-            let certain = !game.teams.iter().any(Team::item_value_is_minimum);
             let mut drawn_a_team = false;
             for (index, team) in game.teams.iter().enumerate() {
                 if team.players.is_empty() {
@@ -170,7 +167,7 @@ pub fn show(ui: &mut Ui, game: &Game, pictures: &mut Pictures) {
                     (false, _, Side::Red) => "Red team",
                 };
                 let lead = game.item_lead().filter(|_| index == 0);
-                team_line(ui, columns, name, team, lead, knows_me && certain);
+                team_line(ui, columns, name, team, lead, knows_me);
                 for player in &team.players {
                     player_block(ui, columns, player, game.queue, pictures);
                     ui.add_space(PLAYER_GAP);
@@ -199,14 +196,15 @@ fn header(ui: &mut Ui, queue: Option<i64>) {
 }
 
 /// A team's name and totals; `lead` is how far ahead it is in item value,
-/// `colored` when one of the teams is the player's and the values are right.
+/// coloured only when one of the teams is the player's (`knows_me`) and the
+/// lead is certain: red or green at a glance must not be the wrong one.
 fn team_line(
     ui: &mut Ui,
     columns: Columns,
     name: &str,
     team: &Team,
-    lead: Option<i64>,
-    colored: bool,
+    lead: Option<ItemLead>,
+    knows_me: bool,
 ) {
     let block = Block::allocate(ui, columns.width, TEAM_LINE);
     let column = |right: f32, width: f32| block.rect(right - width, right, 0.0, TEAM_LINE);
@@ -218,7 +216,7 @@ fn team_line(
     let score = RichText::new(format::score(team.score()));
     let score = score.size(14.0).color(number_color(ui));
     number(ui, column(columns.kda, KDA_WIDTH), score);
-    let value = item_value(ui, team.item_value(), team.item_value_is_minimum()).size(14.0);
+    let value = item_value(ui, team.item_value(), team.item_value_missing()).size(14.0);
     number(ui, column(columns.value, VALUE_WIDTH), value);
 
     let Some(lead) = lead else { return };
@@ -227,18 +225,24 @@ fn team_line(
     } else {
         name.rect.right() - block.0.left() + COLUMN_GAP
     };
-    let mut value = RichText::new(format::gold_lead(lead)).size(14.0);
-    if colored && lead != 0 {
+    let mut value = RichText::new(format::gold_lead(lead.value)).size(14.0);
+    if knows_me && lead.certain {
         let colors = style::colors(ui);
-        value = value.color(if lead > 0 { colors.win } else { colors.loss });
+        value = value.color(if lead.value > 0 {
+            colors.win
+        } else {
+            colors.loss
+        });
     }
     text(ui, block.rect(left, columns.width, 0.0, TEAM_LINE), value).on_hover_text(LEAD_HOVER);
 }
 
-fn item_value(ui: &Ui, value: Option<u32>, is_minimum: bool) -> RichText {
+/// `missing` is how much the value may be too low at most.
+fn item_value(ui: &Ui, value: Option<u32>, missing: u32) -> RichText {
     let Some(value) = value else {
         return RichText::new("–").weak();
     };
+    let is_minimum = missing > 0;
     let text = RichText::new(format::item_value(value, is_minimum));
     if is_minimum {
         text.weak()
@@ -356,7 +360,7 @@ fn numbers(ui: &mut Ui, columns: Columns, block: Block, player: &GamePlayer) {
         creeps.color(number_color(ui))
     };
     number(ui, column(columns.cs, CS_WIDTH), creeps);
-    let value = item_value(ui, player.item_value, player.item_value_is_minimum).size(15.0);
+    let value = item_value(ui, player.item_value, player.item_value_missing).size(15.0);
     number(ui, column(columns.value, VALUE_WIDTH), value);
 }
 
@@ -625,7 +629,9 @@ mod tests {
             (player.kills, player.deaths, player.assists) = (24, 18, 32);
             player.creep_score = 340;
             player.item_value = Some(18_500);
-            player.item_value_is_minimum = player.position == Position::Bottom;
+            if player.position == Position::Bottom {
+                player.item_value_missing = 1_250;
+            }
             let mut stats = stats();
             stats.rank = Some(if n % 2 == 0 {
                 ranked("GRANDMASTER", "I", 1234, false)
@@ -864,18 +870,30 @@ mod tests {
     }
 
     #[test]
-    fn a_minimum_item_value_is_weak_and_takes_the_colour_from_the_lead() {
+    fn a_minimum_item_value_is_weak() {
         let theming = theming();
         // A bot laner of either team, worth 5.3k and 5.8k.
         for (team, value, total) in [(0, "5.3k+", "26.0k+"), (1, "5.8k+", "28.5k+")] {
             let mut game = game();
-            game.teams[team].players[3].item_value_is_minimum = true;
+            game.teams[team].players[3].item_value_missing = 1_250;
             let drawn = draw(&snapshot(game), DEFAULT, 1.0);
             assert_eq!(one(&drawn, value).color, theming.weak);
             assert_eq!(one(&drawn, total).color, theming.weak);
             assert_eq!(one(&drawn, "5.0k").color, theming.number);
+        }
+    }
+
+    #[test]
+    fn the_item_lead_has_no_colour_while_missing_items_could_turn_it_around() {
+        let theming = theming();
+        // Your team is 2.5k behind, and may have this much more.
+        for (missing, certain) in [(1_250, true), (2_499, true), (2_500, false)] {
+            let mut game = game();
+            game.teams[0].players[3].item_value_missing = missing;
+            let drawn = draw(&snapshot(game), DEFAULT, 1.0);
             let lead = one(&drawn, "-2.5k").color;
-            assert!(lead != theming.win && lead != theming.loss);
+            assert_eq!(lead == theming.loss, certain, "{missing}");
+            assert_ne!(lead, theming.win);
         }
     }
 

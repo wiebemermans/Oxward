@@ -231,23 +231,37 @@ pub struct Game {
 }
 
 impl Game {
-    /// How much more the first team's items cost than the second's; negative
-    /// when they cost less. `None` while either isn't known, and when one of
-    /// the teams has nobody in it, as in the practice tool.
-    ///
-    /// The wrong team can be ahead when a team's value
-    /// [is a minimum](Team::item_value_is_minimum).
+    /// How much more the first team's items cost than the second's. `None`
+    /// while either isn't known, and when one of the teams has nobody in it, as
+    /// in the practice tool.
     ///
     /// The one place that compares the teams. Riot leaves gold out of the
     /// game's API on purpose and may object to this, so it must stay easy to
     /// take out (see docs/release.md).
-    pub fn item_lead(&self) -> Option<i64> {
+    pub fn item_lead(&self) -> Option<ItemLead> {
         let [first, second] = &self.teams;
         if first.players.is_empty() || second.players.is_empty() {
             return None;
         }
-        Some(i64::from(first.item_value()?) - i64::from(second.item_value()?))
+        let value = i64::from(first.item_value()?) - i64::from(second.item_value()?);
+        // Only what the team that is behind may have on top can turn it around.
+        let behind = if value > 0 { second } else { first };
+        Some(ItemLead {
+            value,
+            certain: value.abs() > i64::from(behind.item_value_missing()),
+        })
     }
+}
+
+/// How far the first team of a [`Game`] is ahead in item value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemLead {
+    /// Negative when it is behind.
+    pub value: i64,
+    /// Whether the team that seems ahead really is, whatever the items cost
+    /// that the game [leaves out](GamePlayer::item_value_missing). Never when
+    /// the two are even.
+    pub certain: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -274,10 +288,11 @@ impl Team {
             .try_fold(0_u32, |sum, p| Some(sum.saturating_add(p.item_value?)))
     }
 
-    /// Whether [`item_value`](Self::item_value) may be too low, because one of
-    /// the players' is.
-    pub fn item_value_is_minimum(&self) -> bool {
-        self.players.iter().any(|p| p.item_value_is_minimum)
+    /// How much [`item_value`](Self::item_value) may be too low at most.
+    pub fn item_value_missing(&self) -> u32 {
+        self.players
+            .iter()
+            .fold(0, |sum, p| sum.saturating_add(p.item_value_missing))
     }
 }
 
@@ -318,9 +333,10 @@ pub struct GamePlayer {
     /// What [`items`](Self::items) cost in the shop. Not the player's gold: the
     /// game doesn't say how much anyone has. `None` while a price is missing.
     pub item_value: Option<u32>,
-    /// The game may leave out one of this player's items, so
-    /// [`item_value`](Self::item_value) is only the least they cost.
-    pub item_value_is_minimum: bool,
+    /// The most that [`item_value`](Self::item_value) may be too low, when the
+    /// game may leave out one of this player's items. 0 when it is right, and
+    /// [`u32::MAX`] when there is no telling.
+    pub item_value_missing: u32,
 }
 
 impl GamePlayer {
@@ -349,7 +365,7 @@ impl fmt::Debug for GamePlayer {
             .field("creep_score_is_minimum", &self.creep_score_is_minimum)
             .field("items", &self.items)
             .field("item_value", &self.item_value)
-            .field("item_value_is_minimum", &self.item_value_is_minimum)
+            .field("item_value_missing", &self.item_value_missing)
             .finish()
     }
 }
@@ -488,9 +504,11 @@ mod tests {
         assert_eq!(unknown.item_value(), None);
 
         let mut minimum = blue;
-        assert!(!minimum.item_value_is_minimum());
-        minimum.players[2].item_value_is_minimum = true;
-        assert!(minimum.item_value_is_minimum());
+        assert_eq!(minimum.item_value_missing(), 0);
+        minimum.players[2].item_value_missing = 1_250;
+        assert_eq!(minimum.item_value_missing(), 1_250);
+        minimum.players[1].item_value_missing = u32::MAX;
+        assert_eq!(minimum.item_value_missing(), u32::MAX);
     }
 
     #[test]
@@ -501,6 +519,7 @@ mod tests {
                 teams: [team(Side::Red, first), team(Side::Blue, second)],
             }
             .item_lead()
+            .map(|lead| lead.value)
         };
         assert_eq!(lead(&[Some(5_000)], &[Some(1_900)]), Some(3_100));
         assert_eq!(lead(&[Some(1_900)], &[Some(5_000)]), Some(-3_100));
@@ -509,6 +528,33 @@ mod tests {
         assert_eq!(lead(&[None], &[Some(5_000)]), None);
         // Nobody to be ahead of.
         assert_eq!(lead(&[Some(5_000)], &[]), None);
+    }
+
+    #[test]
+    fn the_item_lead_is_certain_when_what_is_missing_cannot_turn_it_around() {
+        // The values of the two teams, and how much each may be too low.
+        let certain = |values: [u32; 2], missing: [u32; 2]| {
+            let mut teams = values.map(|value| team(Side::Blue, &[Some(value), Some(0)]));
+            for (team, missing) in teams.iter_mut().zip(missing) {
+                team.players[1].item_value_missing = missing;
+            }
+            let game = Game { queue: None, teams };
+            game.item_lead().unwrap().certain
+        };
+        assert!(certain([5_100, 5_000], [0, 0]));
+        assert!(certain([5_000, 5_100], [0, 0]));
+        assert!(!certain([5_000, 5_000], [0, 0]), "even");
+
+        // Ahead: only what the other team misses counts.
+        assert!(certain([6_251, 5_000], [0, 1_250]));
+        assert!(!certain([6_250, 5_000], [0, 1_250]), "could be even");
+        assert!(certain([5_100, 5_000], [1_250, 0]));
+        // Behind: only what your own team misses does.
+        assert!(certain([5_000, 6_251], [1_250, 0]));
+        assert!(!certain([5_000, 6_100], [1_250, 0]));
+        assert!(certain([5_000, 5_100], [0, 1_250]));
+
+        assert!(!certain([90_000, 5_000], [0, u32::MAX]), "no telling");
     }
 
     #[test]
