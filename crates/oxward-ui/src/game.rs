@@ -5,10 +5,8 @@
 //! block allocated for them. egui's own rows are at least 20 points high, too
 //! much for ten players in one window.
 
-use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
-    self, Align, Color32, FontId, Label, Layout, Rect, Response, RichText, Ui, UiBuilder, Vec2,
-    WidgetText,
+    self, Align, Color32, Label, Layout, Rect, Response, RichText, Ui, UiBuilder, Vec2, WidgetText,
 };
 
 use crate::format;
@@ -25,10 +23,14 @@ const WIDE: f32 = 420.0;
 const KDA_WIDTH: f32 = 62.0;
 const CS_WIDTH: f32 = 34.0;
 const VALUE_WIDTH: f32 = 45.0;
-/// Between two number columns.
+/// Between two number columns, at least.
 const COLUMN_GAP: f32 = 8.0;
-/// Between the item value and the items.
+/// Between the item value and the items, at least.
 const ITEMS_GAP: f32 = 10.0;
+/// From this width on, each gap takes an eighth of the extra width, up to
+/// [`MAX_EXTRA_GAP`]; the rest goes to the names.
+const ROOMY: f32 = 464.0;
+const MAX_EXTRA_GAP: f32 = 12.0;
 
 /// The position and level column.
 const SIDE_WIDTH: f32 = 30.0;
@@ -37,14 +39,15 @@ const ICON: f32 = 32.0;
 /// Where a player's text starts: clear of the icon.
 const TEXT_LEFT: f32 = 76.0;
 
-/// The three lines of a player: names and numbers, Riot ID and rank, and what
-/// they did with this champion and lately.
-const LINE_1: f32 = 19.0;
-const LINE_2: f32 = 17.0;
-const LINE_3: f32 = 16.0;
+/// The two lines of a player: names and numbers, and Riot ID, mastery and rank.
+/// Together a little less than the two rows of items beside them.
+const LINE_1: f32 = 23.0;
+const LINE_2: f32 = 21.0;
 const TEAM_LINE: f32 = 22.0;
 /// Extra room between two players.
-const PLAYER_GAP: f32 = 2.0;
+const PLAYER_GAP: f32 = 6.0;
+/// Between a Riot ID, the mastery and the rank.
+const DETAIL_GAP: f32 = 10.0;
 /// Room kept after a Riot ID for `you`.
 const YOU_WIDTH: f32 = 24.0;
 
@@ -82,13 +85,15 @@ struct Columns {
 impl Columns {
     fn new(width: f32) -> Self {
         let wide = width >= WIDE;
+        let extra = ((width - ROOMY) / 8.0).clamp(0.0, MAX_EXTRA_GAP);
         let value = if wide {
-            width - ITEMS_WIDTH - ITEMS_GAP
+            width - ITEMS_WIDTH - ITEMS_GAP - extra
         } else {
             width
         };
-        let cs = value - VALUE_WIDTH - COLUMN_GAP;
-        let kda = cs - CS_WIDTH - COLUMN_GAP;
+        let gap = COLUMN_GAP + extra;
+        let cs = value - VALUE_WIDTH - gap;
+        let kda = cs - CS_WIDTH - gap;
         Self {
             width,
             wide,
@@ -169,7 +174,7 @@ pub fn show(ui: &mut Ui, game: &Game, pictures: &mut Pictures) {
                 let lead = game.item_lead().filter(|_| index == 0);
                 team_line(ui, columns, name, team, lead, knows_me);
                 for player in &team.players {
-                    player_block(ui, columns, player, game.queue, pictures);
+                    player_block(ui, columns, player, pictures);
                     ui.add_space(PLAYER_GAP);
                 }
             }
@@ -251,24 +256,14 @@ fn item_value(ui: &Ui, value: Option<u32>, missing: u32) -> RichText {
     }
 }
 
-fn player_block(
-    ui: &mut Ui,
-    columns: Columns,
-    player: &GamePlayer,
-    queue: Option<i64>,
-    pictures: &mut Pictures,
-) {
+fn player_block(ui: &mut Ui, columns: Columns, player: &GamePlayer, pictures: &mut Pictures) {
     // Without a name there is nothing to look up, so nothing from a lookup is
     // shown, whatever the snapshot holds.
     let lookup = match player.riot_id {
         Some(_) => &player.lookup,
         None => &Lookup::Off,
     };
-    // Kept while loading, so rows don't jump when the data arrives.
-    let mut lines = LINE_1 + LINE_2;
-    if *lookup != Lookup::Off {
-        lines += LINE_3;
-    }
+    let lines = LINE_1 + LINE_2;
     let height = if columns.wide {
         lines.max(ITEMS_HEIGHT)
     } else {
@@ -288,9 +283,6 @@ fn player_block(
     champion(ui, block, player, pictures);
     numbers(ui, columns, block, player);
     name_line(ui, columns, block, player, lookup);
-    if let Lookup::Done(stats) = lookup {
-        history(ui, columns, block, player, stats, queue);
-    }
     let (left, top) = if columns.wide {
         (columns.width - ITEMS_WIDTH, 0.0)
     } else {
@@ -318,7 +310,12 @@ fn side_column(ui: &mut Ui, block: Block, player: &GamePlayer) {
 fn champion(ui: &mut Ui, block: Block, player: &GamePlayer, pictures: &mut Pictures) {
     let mut ui = child(
         ui,
-        block.rect(ICON_LEFT, ICON_LEFT + ICON, 2.0, ICON),
+        block.rect(
+            ICON_LEFT,
+            ICON_LEFT + ICON,
+            (LINE_1 + LINE_2 - ICON) / 2.0,
+            ICON,
+        ),
         Align::Min,
     );
     let tint = if player.dead {
@@ -364,21 +361,33 @@ fn numbers(ui: &mut Ui, columns: Columns, block: Block, player: &GamePlayer) {
     number(ui, column(columns.value, VALUE_WIDTH), value);
 }
 
-/// The second line: who it is, and their rank or why there is none.
+/// The second line: who it is, their mastery on this champion, and their rank
+/// or why there is none.
 fn name_line(ui: &mut Ui, columns: Columns, block: Block, player: &GamePlayer, lookup: &Lookup) {
-    let rank = match lookup {
-        Lookup::Off => None,
-        Lookup::Loading => Some(RichText::new("loading…").weak()),
-        Lookup::Done(stats) if !is_empty(stats) => {
-            stats.rank.as_ref().map(|rank| player::rank(ui, rank))
-        }
-        Lookup::Failed | Lookup::Done(_) => Some(RichText::new("no data").weak()),
+    let (mastery, rank) = match lookup {
+        Lookup::Off => (None, None),
+        Lookup::Loading => (None, Some(RichText::new("loading…").weak())),
+        Lookup::Failed => (None, Some(RichText::new("no data").weak())),
+        Lookup::Done(PlayerStats { mastery, rank, .. }) => match (mastery, rank) {
+            (None, None) => (None, Some(RichText::new("no data").weak())),
+            (mastery, rank) => (
+                mastery.as_ref().map(player::mastery),
+                rank.as_ref().map(|rank| player::rank(ui, rank)),
+            ),
+        },
     };
+    // From the right edge to the left, and the name gets what is left.
     let mut right = columns.value;
     if let Some(rank) = rank {
         let rect = block.rect(TEXT_LEFT, right, LINE_1, LINE_2);
         let rank = number(ui, rect, rank.size(13.0));
-        right = rank.rect.left() - block.0.left() - COLUMN_GAP;
+        right = rank.rect.left() - block.0.left() - DETAIL_GAP;
+    }
+    if let Some(mastery) = mastery {
+        let rect = block.rect(TEXT_LEFT, right, LINE_1, LINE_2);
+        let mastery = number(ui, rect, RichText::new(mastery).size(13.0));
+        right = mastery.rect.left() - block.0.left() - DETAIL_GAP;
+        mastery.on_hover_text("Mastery level and points on this champion");
     }
     if player.me {
         right -= YOU_WIDTH;
@@ -395,76 +404,6 @@ fn name_line(ui: &mut Ui, columns: Columns, block: Block, player: &GamePlayer, l
         let you = RichText::new("you").color(style::colors(ui).accent).small();
         text(ui, block.rect(left, left + YOU_WIDTH, LINE_1, LINE_2), you);
     }
-}
-
-/// A lookup that came back with nothing to show.
-fn is_empty(stats: &PlayerStats) -> bool {
-    stats.rank.is_none()
-        && stats.mastery.is_none()
-        && stats.recent.as_ref().is_none_or(Vec::is_empty)
-        && stats.on_champion.is_none()
-}
-
-/// The third line, such as `M7 312k · WWLWL · 9 games 56%`, leaving out what
-/// isn't known.
-fn history(
-    ui: &mut Ui,
-    columns: Columns,
-    block: Block,
-    player: &GamePlayer,
-    stats: &PlayerStats,
-    queue: Option<i64>,
-) {
-    let colors = style::colors(ui);
-    let (plain, weak) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
-    let mut line = LayoutJob::default();
-    let mut hover = Vec::new();
-    let add = |line: &mut LayoutJob, part: &str, color: Color32| {
-        line.append(
-            part,
-            0.0,
-            TextFormat::simple(FontId::proportional(13.0), color),
-        );
-    };
-    let separate = |line: &mut LayoutJob| {
-        if !line.is_empty() {
-            add(line, " · ", weak);
-        }
-    };
-
-    if let Some(mastery) = &stats.mastery {
-        add(&mut line, &player::mastery(mastery), plain);
-        hover.push("M: mastery level and points on this champion".to_owned());
-    }
-    let recent = stats.recent.as_deref().unwrap_or_default();
-    if !recent.is_empty() {
-        separate(&mut line);
-        for &win in recent {
-            let (letter, color) = player::letter(win, colors);
-            add(&mut line, letter, color);
-        }
-        let in_queue = player::in_queue(queue);
-        hover.push(format!("W/L: their last games{in_queue}, newest first"));
-    }
-    if let Some(games) = &stats.on_champion {
-        separate(&mut line);
-        add(&mut line, &format::record(games), plain);
-        let champion = player
-            .champion
-            .as_ref()
-            .map_or("this champion", |c| c.name.as_str());
-        let sample = player::sample(champion, games, queue);
-        hover.push(format!("Record: wins {sample}"));
-        hover.push(format!(
-            "Average kills / deaths / assists: {}",
-            format::kda(games)
-        ));
-    }
-    if line.is_empty() {
-        return;
-    }
-    let rect = block.rect(TEXT_LEFT, columns.value, LINE_1 + LINE_2, LINE_3);
-    text(ui, rect, line).on_hover_text(hover.join("\n"));
 }
 
 /// The items from `origin`, in the order given: two rows of three with the
@@ -529,7 +468,7 @@ mod tests {
 
     const SCALES: [f32; 2] = [1.0, 2.0];
     /// The window's default size.
-    const DEFAULT: [f32; 2] = [480.0, 720.0];
+    const DEFAULT: [f32; 2] = [560.0, 720.0];
     /// Tall enough to draw everything, however narrow.
     const TALL: f32 = 2000.0;
 
@@ -642,11 +581,6 @@ mod tests {
                 level: 10,
                 points: 1_200_000,
             });
-            stats.on_champion = stats.on_champion.map(|games| ChampionStats {
-                games: 15,
-                wins: 15,
-                ..games
-            });
             player.lookup = Lookup::Done(stats);
         }
         game
@@ -738,14 +672,13 @@ mod tests {
                 assert_eq!(all(&drawn, "340").len(), 10);
                 assert_eq!(all(&drawn, "18.5k").len(), 8);
                 assert_eq!(all(&drawn, "18.5k+").len(), 2, "the bot laners");
-                let third = "M10 1.2M · WWLWL · 15 games 100%";
-                assert_eq!(all(&drawn, third).len(), 10, "{:#?}", drawn.texts);
+                assert_eq!(all(&drawn, "M10 1.2M").len(), 10, "{:#?}", drawn.texts);
                 assert_eq!(all(&drawn, "Grandmaster 1234 LP").len(), 5);
                 assert_eq!(all(&drawn, "Emerald III 99 LP (solo)").len(), 5);
                 assert_eq!(all(&drawn, "Nunu & Willump").len(), 5);
                 assert_eq!(all(&drawn, "Aurelion Sol").len(), 5);
                 // The last player ends above the status bar.
-                let last = all(&drawn, third).pop().unwrap().place;
+                let last = all(&drawn, "M10 1.2M").pop().unwrap().place;
                 assert!(last.bottom < one(&drawn, "Settings").place.top, "{last:?}");
             }
         }
@@ -757,7 +690,7 @@ mod tests {
         behind.teams.swap(0, 1);
         behind.teams[0].players[0].item_value = Some(100);
         for game in [game(), long_game(), behind] {
-            for width in [480.0, 380.0, 320.0] {
+            for width in [700.0, 560.0, 480.0, 380.0, 320.0] {
                 for scale in SCALES {
                     let drawn = draw(&with_icons(game.clone()), [width, TALL], scale);
                     // Ten champions with seven items each.
@@ -846,7 +779,9 @@ mod tests {
             ..stats()
         }));
         assert!(!shows(&no_rank, "Unranked") && !shows(&no_rank, "no data"));
-        one(&no_rank, "M7 312k · WWLWL · 9 games 56%");
+        one(&no_rank, "M7 312k");
+        // That is for champ select, whatever the snapshot holds.
+        assert!(!shows(&no_rank, "WWLWL") && !shows(&no_rank, "games"));
 
         // Only what is known.
         let mastery_only = alone(Lookup::Done(PlayerStats {

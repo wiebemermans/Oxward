@@ -50,15 +50,13 @@ Five allies nobody looked up before take about 85 requests on the match host:
 5 accounts, 5 match lists and 75 matches. That is why Oxward loads 15 games per
 ally: 20 would go over 100.
 
-In a game all ten names can show. **Decided on 2026-12-26: an enemy gets 5 games,
-an ally 15.** With 15 for everyone the match host would get 170 requests, far
-over a development or personal key's 100 per 2 minutes. Now:
+In a game all ten names can show, but the panel shows only rank and mastery.
+**Decided on 2026-12-26, after the first real game:** no recent games during a
+game (before: 5 for an enemy, 15 for an ally). On the match host that leaves:
 
-- After a champ select, the allies are known already. The five enemies cost some
-  35 requests: 5 accounts, 5 match lists and 25 matches.
-- When Oxward starts during a game, everyone is new: 120 requests. Rank, mastery
-  and everyone's last 5 games come first (70 on the match host). Some of the
-  allies' older games then wait for room, up to 2 minutes.
+- After a champ select: 5 requests, for the enemies' accounts. It was 35.
+- When Oxward starts during a game: 10. It was 120, more than a development or
+  personal key allows in 2 minutes.
 
 Ranks and masteries go to the platform host, which has its own limit. Players
 already looked up and matches they share cost nothing again.

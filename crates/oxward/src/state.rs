@@ -310,21 +310,13 @@ impl State {
         let Some(game) = &self.game else {
             return Wanted::default();
         };
-        // Until Oxward knows who you are, nobody counts as an ally: the team
-        // shown first could be the enemy.
-        let my_side = self.my_side(game);
-        let mut allies = 0;
-        let mut players = Vec::new();
-        for player in self.in_screen_order(game) {
-            if let Some(id) = self.shown_in_game(player) {
-                players.push(id);
-                allies += usize::from(my_side.is_some() && side(&player.team) == my_side);
-            }
-        }
         Wanted {
             queue: game.queue,
-            players,
-            allies,
+            players: self
+                .in_screen_order(game)
+                .filter_map(|player| self.shown_in_game(player))
+                .collect(),
+            games: false,
         }
     }
 
@@ -530,7 +522,7 @@ impl State {
             me: self.is_me(player),
             bot: player.is_bot,
             riot_id: id.as_ref().map(RiotId::to_string),
-            lookup: self.lookup(id, champion_id, queue),
+            lookup: without_games(self.lookup(id, champion_id, queue)),
             level: count(player.level),
             dead: player.is_dead,
             kills: count(player.scores.kills),
@@ -682,6 +674,20 @@ fn player_stats(info: &PlayerInfo, champion_id: i64, queue: Option<i64>) -> Play
                 assists: s.assists,
                 out_of: info.recent.as_ref().map_or(0, Vec::len),
             }),
+    }
+}
+
+/// Recent games help to choose a champion, but not any more once the game is
+/// on. The allies' are still known from champ select; the enemies' would have
+/// to be looked up.
+fn without_games(lookup: Lookup) -> Lookup {
+    match lookup {
+        Lookup::Done(stats) => Lookup::Done(PlayerStats {
+            recent: None,
+            on_champion: None,
+            ..stats
+        }),
+        other => other,
     }
 }
 
@@ -1222,7 +1228,7 @@ mod tests {
             let wanted = state.wanted();
             assert_eq!(wanted.queue, Some(420));
             assert_eq!(names(&wanted.players), order);
-            assert_eq!(wanted.allies, 2, "you and Bob");
+            assert!(!wanted.games);
             let shown: Vec<_> = players(&state).into_iter().map(|p| p.riot_id).collect();
             assert_eq!(shown, order.map(|id| Some(id.to_owned())));
 
@@ -1234,19 +1240,27 @@ mod tests {
             }
         }
 
-        /// The team shown first may be the enemy, so nobody gets an ally's
-        /// lookups yet.
         #[test]
-        fn nobody_is_an_ally_until_the_account_is_known() {
-            let mut state = in_game(None);
+        fn a_game_shows_no_recent_games() {
+            let mut state = in_game(Some("Me#M"));
             state.handle(&list(&four_shown()));
-            let wanted = state.wanted();
-            assert_eq!((wanted.players.len(), wanted.allies), (4, 0));
-
-            state.set_me(RiotId::new("Me", "M"));
-            let wanted = state.wanted();
-            assert_eq!((wanted.players.len(), wanted.allies), (4, 2));
-            assert_eq!(names(&wanted.players[..2]), ["Me#M", "Bob#B"]);
+            let info = PlayerInfo {
+                ranks: Some(vec![]),
+                recent: Some(vec![GameResult {
+                    champion_id: 103,
+                    win: true,
+                    kills: 1,
+                    deaths: 1,
+                    assists: 1,
+                }]),
+                ..PlayerInfo::default()
+            };
+            state.player_info(RiotId::new("Me", "M"), info);
+            let shown = PlayerStats {
+                rank: Some(Rank::Unranked),
+                ..PlayerStats::default()
+            };
+            assert_eq!(players(&state)[0].lookup, Lookup::Done(shown));
         }
 
         #[test]
@@ -1710,7 +1724,7 @@ mod tests {
             let games = recorded_game("normal.jsonl");
             let first = &games[0].1;
             assert_eq!((first.queue, first.players.len()), (Some(400), 10));
-            assert_eq!(first.allies, 5);
+            assert!(!first.games);
             for (game, wanted) in &games {
                 assert_eq!(wanted, first, "the same from start to end");
                 let [mine, theirs] = &game.teams;

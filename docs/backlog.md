@@ -5,9 +5,8 @@ of the [roadmap](ROADMAP.md), and its RAM budget, first.
 
 ## Player info
 
-- **Form over 10 games instead of 5.** No extra requests for allies, whose 15
-  games load anyway, but 5 more per enemy. The line gets longer and the letters
-  fill in later.
+- **Form over 10 games instead of 5.** No extra requests, because 15 games load
+  anyway. The line gets longer and the letters fill in later.
 - **Results on a champion over more than 15 games**, up to a season. This needs
   a production key or stored matches, see [riot-api.md](riot-api.md).
 

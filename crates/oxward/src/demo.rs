@@ -78,14 +78,14 @@ pub struct Demo {
 
 impl Demo {
     /// Call after every event. A player first seen now shows `loading...`;
-    /// the next call gives rank and mastery, the one after that also their
-    /// form, and the one after that an ally's older games. One player in six
-    /// fails instead. Only the players the game shows by name are filled in. Icons
+    /// the next call gives rank and mastery, and in champ select the one after
+    /// that also their form, and the one after that their older games. One
+    /// player in six fails instead. Only the players the game shows by name are filled in. Icons
     /// and item prices for what is on screen are there at once.
     pub fn apply(&mut self, state: &mut State) {
         self.pictures(state);
         let players = state.wanted_champions();
-        let allies = state.wanted().allies;
+        let with_games = state.wanted().games;
         // Someone who left the screen starts from the beginning again.
         self.seen
             .retain(|id, _| players.iter().any(|(player, _)| player == id));
@@ -94,7 +94,7 @@ impl Demo {
         shown.sort_unstable();
         shown.dedup();
 
-        for (n, (id, champion)) in players.into_iter().enumerate() {
+        for (id, champion) in players {
             let seen = self.seen.entry(id.clone()).or_insert(0);
             let stage = *seen;
             *seen += 1;
@@ -103,9 +103,9 @@ impl Demo {
                 _ if fails(&id) => state.player_unavailable(id),
                 _ => {
                     let games = match stage {
-                        1 => None,
-                        3.. if n < allies => Some(RECENT_GAMES),
-                        _ => Some(FORM_GAMES),
+                        2 if with_games => Some(FORM_GAMES),
+                        3.. if with_games => Some(RECENT_GAMES),
+                        _ => None,
                     };
                     let info = info(&id, &shown, champion, games);
                     state.player_info(id, info);
@@ -332,11 +332,9 @@ impl Rng {
 mod tests {
     use std::collections::HashSet;
 
-    use oxward_lcu::champ_select::{ChampionSummary, Champions, Session};
-    use oxward_lcu::{LcuEvent, gameflow, live};
+    use oxward_lcu::champ_select::{Champions, Session};
     use oxward_ui::model::{Ally, Lookup, RiotStatus};
     use oxward_ui::text;
-    use serde_json::json;
 
     use super::*;
 
@@ -565,57 +563,6 @@ mod tests {
         let complete = allies(&state);
         demo.apply(&mut state);
         assert_eq!(allies(&state), complete);
-    }
-
-    /// Like the real lookups: 15 games for your team, 5 for the enemies.
-    #[test]
-    fn enemies_get_no_older_games() {
-        let plays_ahri = |n: usize| {
-            let info = info(&id(n), &[103], 103, Some(FORM_GAMES));
-            !fails(&id(n)) && info.champion_stats(103).is_some()
-        };
-        let me = find(plays_ahri);
-        let enemy = find(|n| n > me && plays_ahri(n));
-        let row = |n: usize, team: &str| {
-            let name = format!("Player{n}");
-            json!({
-                "riotId": format!("{name}#TAG1"), "riotIdGameName": name, "riotIdTagLine": "TAG1",
-                "summonerName": format!("{name}#TAG1"), "team": team,
-                "rawChampionName": "game_character_displayname_Ahri",
-            })
-        };
-        let event = |uri: &str, data| LcuEvent {
-            uri: uri.into(),
-            event_type: "Update".into(),
-            data,
-        };
-
-        let mut state = State::new(Champions::from_summaries([ChampionSummary {
-            id: 103,
-            name: "Ahri".into(),
-            alias: "Ahri".into(),
-        }]));
-        state.connected();
-        state.set_riot(RiotStatus::On("demo".into()));
-        state.set_me(id(me));
-        let flow = json!({"gameData": {"queue": {"id": 420, "gameMode": "CLASSIC"}}});
-        state.handle(&event(gameflow::SESSION_PATH, flow));
-        state.set_phase("InProgress");
-        let rows = json!([row(enemy, "ORDER"), row(me, "CHAOS")]);
-        state.handle(&event(live::PLAYER_LIST_PATH, rows));
-
-        let mut demo = Demo::default();
-        for _ in 0..5 {
-            demo.apply(&mut state);
-        }
-        let sample = state.snapshot().game.unwrap().teams.map(|team| {
-            let Lookup::Done(stats) = &team.players[0].lookup else {
-                panic!("done");
-            };
-            assert_eq!(stats.recent.as_ref().map(Vec::len), Some(5));
-            stats.on_champion.expect("games on Ahri").out_of
-        });
-        assert_eq!(sample, [15, 5]);
     }
 
     #[test]

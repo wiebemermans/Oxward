@@ -3,7 +3,7 @@
 //!
 //! The view says who it wants over a `watch` channel; results come back over
 //! an `mpsc` channel as each stage arrives. Everyone first gets rank and
-//! mastery, then recent games.
+//! mastery, then in champ select their recent games.
 
 use oxward_lcu::LcuClient;
 use oxward_lcu::champ_select::Session;
@@ -26,10 +26,10 @@ pub struct Wanted {
     pub queue: Option<i64>,
     /// Your team first, then the enemies of a game.
     pub players: Vec<RiotId>,
-    /// How many of `players`, from the front, are on your team. Only they get
-    /// [`RECENT_GAMES`]; the others stay at [`FORM_GAMES`], to fit the key's
-    /// rate limit (docs/riot-api.md).
-    pub allies: usize,
+    /// Whether to load their recent games too. Only for champ select: a game
+    /// doesn't show them, and they are most of what a lookup costs
+    /// (docs/riot-api.md).
+    pub games: bool,
 }
 
 impl Wanted {
@@ -44,8 +44,8 @@ impl Wanted {
             .collect();
         Self {
             queue: (session.queue_id > 0).then_some(session.queue_id),
-            allies: players.len(),
             players,
+            games: true,
         }
     }
 }
@@ -251,9 +251,9 @@ impl Riot {
     }
 }
 
-/// Looks up whoever is wanted: rank and mastery for everyone first, then
-/// everyone's form, then the older games behind the win rates of the allies.
-/// When the wanted players change, the lookup under way is dropped and a new
+/// Looks up whoever is wanted: rank and mastery for everyone first, then, if
+/// games are wanted, everyone's form and the older games behind their win
+/// rates. When the wanted players change, the lookup under way is dropped and a new
 /// pass starts; the caches make that cheap.
 async fn run(
     mut lookup: PlayerLookup,
@@ -315,12 +315,13 @@ async fn pass(
         }
     }
 
-    let stages = [
-        (FORM_GAMES, current.players.len()),
-        (RECENT_GAMES, current.allies),
-    ];
-    for (count, players) in stages {
-        for (id, slot) in current.players.iter().zip(&mut infos).take(players) {
+    let stages: &[u32] = if current.games {
+        &[FORM_GAMES, RECENT_GAMES]
+    } else {
+        &[]
+    };
+    for &count in stages {
+        for (id, slot) in current.players.iter().zip(&mut infos) {
             let Some(info) = slot else { continue };
             let result = tokio::select! {
                 changed = wanted.changed() => return if changed.is_ok() { Pass::Changed } else { Pass::Stop },
@@ -444,7 +445,7 @@ mod tests {
             Wanted {
                 queue: Some(420),
                 players: names.iter().map(|(n, t)| RiotId::new(*n, *t)).collect(),
-                allies: names.len(),
+                games: true,
             }
         }
 
@@ -548,25 +549,26 @@ mod tests {
                 Update::Player(_, info) if info.recent.as_ref().is_some_and(|g| g.len() == 15)));
         }
 
-        /// Ten players with 15 games each would go over the key's limit.
         #[tokio::test]
-        async fn an_enemy_gets_no_older_games() {
-            let server = server_with_games(FORM_GAMES).await;
+        async fn a_game_asks_for_no_recent_games() {
+            let server = server_with_games(0).await;
             let (wanted_tx, mut updates, _task) = start(&server);
-            let enemy = Wanted {
-                allies: 0,
-                ..wanted(&[("Fast", "TAG2")])
+            let game = Wanted {
+                games: false,
+                ..wanted(&[("Duo", "TAG1"), ("Fast", "TAG2")])
             };
-            wanted_tx.send(enemy).unwrap();
+            wanted_tx.send(game).unwrap();
 
-            for games in [None, Some(5)] {
-                let Update::Player(_, info) = next(&mut updates).await else {
+            for name in ["Duo", "Fast"] {
+                let Update::Player(id, info) = next(&mut updates).await else {
                     panic!("expected player info");
                 };
-                assert_eq!(info.recent.map(|games| games.len()), games);
+                assert_eq!((id.game_name.as_str(), info.recent), (name, None));
             }
             let more = tokio::time::timeout(Duration::from_millis(300), updates.recv()).await;
-            assert!(more.is_err(), "nothing after the form");
+            assert!(more.is_err(), "nothing after rank and mastery");
+            let asked = server.received_requests().await.unwrap();
+            assert!(!asked.iter().any(|r| r.url.path().contains("/match/")));
         }
 
         #[tokio::test]

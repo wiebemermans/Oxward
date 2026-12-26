@@ -93,9 +93,9 @@ pub fn run(feed: Feed, launch: Launch) -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Oxward")
         .with_app_id("Oxward")
-        // Narrow, to fit beside the League client, and large enough for the
-        // ten players of a game without scrolling.
-        .with_inner_size([480.0, 720.0])
+        // Narrow, to fit beside the League client, and large enough to show the
+        // ten players of a game without scrolling or crowding.
+        .with_inner_size([560.0, 720.0])
         .with_min_inner_size([320.0, 360.0])
         .with_icon(icon::window_icon());
     if settings.always_on_top {

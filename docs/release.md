@@ -10,7 +10,7 @@ policy pages, so check again before a release.
 | Feature | Own use | Public release |
 | --- | --- | --- |
 | Champ select, live panel, overlay, rune and item set import | nothing | nothing, it is all local |
-| Rank, mastery, form, win rate (over 15 games, 5 for enemies) | development or personal key | production key and a proxy |
+| Rank and mastery, and in champ select form and win rate (over 15 games) | development or personal key | production key and a proxy |
 | Builds and matchups | a script that samples matches | the same script on a server |
 | Season win rates for everyone | not feasible | production key and stored matches |
 
@@ -29,9 +29,9 @@ companion apps show it, but that is no approval. Ask when registering the app.
 The lead is the most likely to have to go: it is only `Game::item_lead`.
 
 **Recent results and champion win rates.** We asked Riot about those of visible
-allies when applying for the personal key ([riot-api.md](riot-api.md#keys)). The
-live panel shows them for enemies as well, if the game shows their names, so the
-answer matters there too.
+allies when applying for the personal key ([riot-api.md](riot-api.md#keys)).
+Only champ select shows them. For enemies the live panel shows rank and mastery,
+if the game shows their names.
 
 ## Riot's rules on money
 

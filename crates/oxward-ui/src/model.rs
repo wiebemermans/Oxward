@@ -411,11 +411,11 @@ pub struct PlayerStats {
     /// Mastery on the shown champion.
     pub mastery: Option<Mastery>,
     /// Wins (`true`) and losses in their last games of this queue, newest
-    /// first. `None` until loaded.
+    /// first. `None` until loaded, and always in a game.
     pub recent: Option<Vec<bool>>,
     /// Results on the shown champion, if they played it lately. These look
-    /// further back than `recent` once the older games have loaded, which only
-    /// happens for allies.
+    /// further back than `recent` once the older games have loaded. `None` in
+    /// a game.
     pub on_champion: Option<ChampionStats>,
 }
 

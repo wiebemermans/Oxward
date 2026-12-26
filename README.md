@@ -24,9 +24,8 @@ Early prototype. Oxward is a small window that:
   and their win rate and K/D/A on that champion over their last 15 games in
   the queue (wins and losses instead of a percentage below 5 games)
 - shows a live panel during the game, made for a second screen: both teams
-  with level, K/D/A, CS, items and what those cost in the shop, and the same
-  rank, mastery, form and win rate for everyone the game shows by name (an
-  enemy's win rate is over their last 5 games)
+  with level, K/D/A, CS, items and what those cost in the shop, and the rank
+  and mastery of everyone the game shows by name
 - only looks up players the game shows by name; hidden players stay
   `(hidden)`
 - sits in the tray: closing the window hides it, and it pops up (without
