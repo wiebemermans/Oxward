@@ -51,7 +51,7 @@ From the game's own
       "Hide other players' names" on
 - [x] Switches automatically when the game phase is `InProgress`
 - [x] Bug: bans didn't show in a draft champ select
-- [ ] **Before pushing `phase-4`:** review the code of the live panel, nine commits
+- [ ] **Before merging `phase-4`:** review the code of the live panel, nine commits
       (`git log -p --reverse f69c874..d9e6de1`). What it may show is decided in
       `oxward/src/state.rs`, how it looks in `oxward-ui/src/game.rs`
 - [ ] Check the panel in real games: a draft with names shown (ten ranks, and the
