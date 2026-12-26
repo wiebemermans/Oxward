@@ -142,6 +142,12 @@ pub fn gold(amount: u64) -> String {
     format!("{:.1}k", amount as f64 / 1_000.0)
 }
 
+/// `9.4k`, or `9.4k+` when the items cost at least that much.
+pub fn item_value(value: u32, is_minimum: bool) -> String {
+    let plus = if is_minimum { "+" } else { "" };
+    format!("{}{plus}", gold(u64::from(value)))
+}
+
 /// `+3.1k`, `-850`, or `0` when nobody is ahead.
 pub fn gold_lead(lead: i64) -> String {
     let sign = match lead {
@@ -232,6 +238,9 @@ mod tests {
         assert_eq!(gold(1_000), "1.0k");
         assert_eq!(gold(9_449), "9.4k");
         assert_eq!(gold(41_160), "41.2k");
+        assert_eq!(item_value(9_400, false), "9.4k");
+        assert_eq!(item_value(9_400, true), "9.4k+");
+        assert_eq!(item_value(450, true), "450+");
         assert_eq!(gold_lead(3_100), "+3.1k");
         assert_eq!(gold_lead(-850), "-850");
         assert_eq!(gold_lead(-12_345), "-12.3k");

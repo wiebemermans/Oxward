@@ -19,7 +19,7 @@ use oxward_riot::mastery::ChampionMastery;
 use oxward_riot::players::{FORM_GAMES, GameResult, PlayerInfo, RECENT_GAMES, RiotId};
 use oxward_ui::model::{Icon, Picture};
 
-use crate::icons::{CHAMPION_ICON_SIZE, ITEM_ICON_SIZE};
+use crate::icons::{CHAMPION_ICON_SIZE, ITEM_ICON_SIZE, Shop};
 use crate::state::State;
 
 const TIERS: [&str; 10] = [
@@ -44,6 +44,12 @@ const LEVEL_POINTS: [u32; 10] = [
 const OTHER_CHAMPIONS: [i64; 8] = [1, 22, 51, 64, 86, 157, 222, 266];
 /// The trinkets and Poro-Snax, which cost nothing.
 const FREE_ITEMS: [i64; 4] = [2052, 3340, 3363, 3364];
+/// The boots a game on Summoner's Rift can have. Not made up, because a bot
+/// laner's item value looks different without them.
+const BOOTS: [i64; 19] = [
+    1001, 2422, 3005, 3006, 3008, 3009, 3010, 3013, 3020, 3047, 3111, 3158, 3168, 3170, 3171, 3172,
+    3173, 3174, 3175,
+];
 /// How wide the light edge of a made-up icon is, in pixels.
 const ICON_EDGE: u32 = 2;
 
@@ -66,8 +72,8 @@ pub struct Demo {
     seen: HashMap<RiotId, u32>,
     /// The pictures that have their icon.
     drawn: HashSet<Picture>,
-    /// Every price so far; the state takes them all at once.
-    prices: HashMap<i64, u32>,
+    /// Every price so far, and the boots; the state takes them all at once.
+    shop: Shop,
 }
 
 impl Demo {
@@ -110,18 +116,19 @@ impl Demo {
 
     /// Gives every picture on screen its icon, and every item its price.
     fn pictures(&mut self, state: &mut State) {
-        let priced = self.prices.len();
+        let priced = self.shop.prices.len();
         for picture in state.wanted_icons() {
             if !self.drawn.insert(picture) {
                 continue;
             }
             state.icon(picture, icon(picture));
             if let Picture::Item(id) = picture {
-                self.prices.insert(id, price(id));
+                self.shop.prices.insert(id, price(id));
             }
         }
-        if self.prices.len() > priced {
-            state.set_item_prices(self.prices.clone());
+        if self.shop.prices.len() > priced {
+            self.shop.boots = HashSet::from(BOOTS);
+            state.set_shop(self.shop.clone());
         }
     }
 }

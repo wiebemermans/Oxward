@@ -101,8 +101,8 @@ with six screenshots of Tab, taken between 4:29 and 16:30.
 - **A bot laner's boots disappear** from the items partway through the game. The
   role quest moves them to a slot that the API leaves out
   ([#1238](https://github.com/RiotGames/developer-relations/issues/1238)). Seen
-  with four bot laners over three games. Their item value is then 300 to 1,250
-  gold too low.
+  with four bot laners over three games, as early as level 8. Their item value is
+  then 300 to 1,250 gold too low, so the panel shows it as a minimum: `9.4k+`.
 - **Champ select:** the client showed the names of all four teammates, the same
   ones as Oxward.
 - **Names in the game:** Oxward showed only the local player's, also when it was

@@ -244,6 +244,7 @@ async fn the_item_list_gives_each_items_icon_path_and_full_price() {
     let item = |icon_path: Option<&str>, price| items::Item {
         icon_path: icon_path.map(str::to_owned),
         price,
+        boots: false,
     };
     let expected = HashMap::from([
         (3006, item(Some(icon), Some(1100))),
@@ -255,6 +256,34 @@ async fn the_item_list_gives_each_items_icon_path_and_full_price() {
         (5, item(None, None)),
     ]);
     assert_eq!(items, expected);
+}
+
+#[tokio::test]
+async fn the_item_list_says_which_items_are_boots() {
+    let server = MockServer::start().await;
+    let list = json!([
+        {"id": 1001, "categories": ["Boots"], "from": []},
+        {"id": 3006, "categories": ["AttackSpeed", "Boots"], "from": [1001, 1042]},
+        // Boots by what they are built from only, as the client has them.
+        {"id": 3172, "categories": ["AttackSpeed", "NonbootsMovement"], "from": [3006]},
+        {"id": 1042, "categories": ["AttackSpeed"], "from": []},
+        {"id": 3085, "categories": ["NonbootsMovement"], "from": [1042]},
+        {"id": 1, "categories": null, "from": null},
+        {"id": 2},
+    ]);
+    Mock::given(method("GET"))
+        .and(path(items::ITEMS_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(list))
+        .mount(&server)
+        .await;
+
+    let items = items::fetch(&client_for(&server)).await.unwrap();
+
+    assert_eq!(items.len(), 7);
+    let boots = items.iter().filter(|(_, item)| item.boots);
+    let mut boots: Vec<i64> = boots.map(|(id, _)| *id).collect();
+    boots.sort_unstable();
+    assert_eq!(boots, [1001, 3006, 3172]);
 }
 
 /// The HTTP client resolves `..` before sending, so a path that only looks

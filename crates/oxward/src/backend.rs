@@ -111,7 +111,7 @@ async fn run_with(
             },
             arrived = icons.next() => match arrived {
                 Arrived::Icon(picture, icon) => state.icon(picture, icon),
-                Arrived::Prices(prices) => state.set_item_prices(prices),
+                Arrived::Shop(shop) => state.set_shop(shop),
             },
             players = game.next() => state.game_players(players),
             command = next_command(&mut commands) => match command {

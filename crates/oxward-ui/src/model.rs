@@ -235,6 +235,9 @@ impl Game {
     /// when they cost less. `None` while either isn't known, and when one of
     /// the teams has nobody in it, as in the practice tool.
     ///
+    /// The wrong team can be ahead when a team's value
+    /// [is a minimum](Team::item_value_is_minimum).
+    ///
     /// The one place that compares the teams. Riot leaves gold out of the
     /// game's API on purpose and may object to this, so it must stay easy to
     /// take out (see docs/release.md).
@@ -269,6 +272,12 @@ impl Team {
         self.players
             .iter()
             .try_fold(0_u32, |sum, p| Some(sum.saturating_add(p.item_value?)))
+    }
+
+    /// Whether [`item_value`](Self::item_value) may be too low, because one of
+    /// the players' is.
+    pub fn item_value_is_minimum(&self) -> bool {
+        self.players.iter().any(|p| p.item_value_is_minimum)
     }
 }
 
@@ -309,6 +318,9 @@ pub struct GamePlayer {
     /// What [`items`](Self::items) cost in the shop. Not the player's gold: the
     /// game doesn't say how much anyone has. `None` while a price is missing.
     pub item_value: Option<u32>,
+    /// The game may leave out one of this player's items, so
+    /// [`item_value`](Self::item_value) is only the least they cost.
+    pub item_value_is_minimum: bool,
 }
 
 impl GamePlayer {
@@ -337,6 +349,7 @@ impl fmt::Debug for GamePlayer {
             .field("creep_score_is_minimum", &self.creep_score_is_minimum)
             .field("items", &self.items)
             .field("item_value", &self.item_value)
+            .field("item_value_is_minimum", &self.item_value_is_minimum)
             .finish()
     }
 }
@@ -473,6 +486,11 @@ mod tests {
         let unknown = team(Side::Blue, &[Some(9_400), None]);
         assert_eq!(unknown.score(), [2, 4, 6]);
         assert_eq!(unknown.item_value(), None);
+
+        let mut minimum = blue;
+        assert!(!minimum.item_value_is_minimum());
+        minimum.players[2].item_value_is_minimum = true;
+        assert!(minimum.item_value_is_minimum());
     }
 
     #[test]

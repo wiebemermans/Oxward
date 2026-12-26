@@ -24,7 +24,7 @@ const WIDE: f32 = 420.0;
 /// The number columns, each as wide as the longest text it usually holds.
 const KDA_WIDTH: f32 = 62.0;
 const CS_WIDTH: f32 = 34.0;
-const VALUE_WIDTH: f32 = 40.0;
+const VALUE_WIDTH: f32 = 45.0;
 /// Between two number columns.
 const COLUMN_GAP: f32 = 8.0;
 /// Between the item value and the items.
@@ -61,10 +61,12 @@ const ITEMS_HEIGHT: f32 = 2.0 * ITEM + ITEM_GAP;
 const ITEMS_WIDTH: f32 = 4.0 * ITEM + 3.0 * ITEM_GAP + TRINKET_GAP;
 
 const VALUE_HOVER: &str = "What their items cost in the shop, not their gold. \
-                           For an enemy: the items your team last saw.";
+                           For an enemy: the items your team last saw. 9.4k+ means at least 9.4k: \
+                           the game leaves out a bot laner's boots after their role quest.";
 const CS_HOVER: &str = "The game rounds this down to tens. 20+ means at least 20: \
                         for other junglers the game leaves out most of their camps.";
-const LEAD_HOVER: &str = "How much more this team's items cost than the other team's.";
+const LEAD_HOVER: &str = "How much more this team's items cost than the other team's. \
+                          Without a colour, a bot laner's boots may be missing from it.";
 
 /// Where the columns are, in points from the left edge of the panel. The
 /// numbers are given by their right edges, which they line up on.
@@ -150,6 +152,9 @@ pub fn show(ui: &mut Ui, game: &Game, pictures: &mut Pictures) {
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let columns = Columns::new(ui.available_width());
+            // Too low a total can put the wrong team ahead, and red or green
+            // would say so at a glance.
+            let certain = !game.teams.iter().any(Team::item_value_is_minimum);
             let mut drawn_a_team = false;
             for (index, team) in game.teams.iter().enumerate() {
                 if team.players.is_empty() {
@@ -165,7 +170,7 @@ pub fn show(ui: &mut Ui, game: &Game, pictures: &mut Pictures) {
                     (false, _, Side::Red) => "Red team",
                 };
                 let lead = game.item_lead().filter(|_| index == 0);
-                team_line(ui, columns, name, team, lead, knows_me);
+                team_line(ui, columns, name, team, lead, knows_me && certain);
                 for player in &team.players {
                     player_block(ui, columns, player, game.queue, pictures);
                     ui.add_space(PLAYER_GAP);
@@ -194,7 +199,7 @@ fn header(ui: &mut Ui, queue: Option<i64>) {
 }
 
 /// A team's name and totals; `lead` is how far ahead it is in item value,
-/// coloured only when one of the teams is the player's.
+/// `colored` when one of the teams is the player's and the values are right.
 fn team_line(
     ui: &mut Ui,
     columns: Columns,
@@ -213,7 +218,7 @@ fn team_line(
     let score = RichText::new(format::score(team.score()));
     let score = score.size(14.0).color(number_color(ui));
     number(ui, column(columns.kda, KDA_WIDTH), score);
-    let value = item_value(ui, team.item_value()).size(14.0);
+    let value = item_value(ui, team.item_value(), team.item_value_is_minimum()).size(14.0);
     number(ui, column(columns.value, VALUE_WIDTH), value);
 
     let Some(lead) = lead else { return };
@@ -230,10 +235,15 @@ fn team_line(
     text(ui, block.rect(left, columns.width, 0.0, TEAM_LINE), value).on_hover_text(LEAD_HOVER);
 }
 
-fn item_value(ui: &Ui, value: Option<u32>) -> RichText {
-    match value {
-        Some(value) => RichText::new(format::gold(u64::from(value))).color(number_color(ui)),
-        None => RichText::new("–").weak(),
+fn item_value(ui: &Ui, value: Option<u32>, is_minimum: bool) -> RichText {
+    let Some(value) = value else {
+        return RichText::new("–").weak();
+    };
+    let text = RichText::new(format::item_value(value, is_minimum));
+    if is_minimum {
+        text.weak()
+    } else {
+        text.color(number_color(ui))
     }
 }
 
@@ -346,7 +356,7 @@ fn numbers(ui: &mut Ui, columns: Columns, block: Block, player: &GamePlayer) {
         creeps.color(number_color(ui))
     };
     number(ui, column(columns.cs, CS_WIDTH), creeps);
-    let value = item_value(ui, player.item_value).size(15.0);
+    let value = item_value(ui, player.item_value, player.item_value_is_minimum).size(15.0);
     number(ui, column(columns.value, VALUE_WIDTH), value);
 }
 
@@ -615,6 +625,7 @@ mod tests {
             (player.kills, player.deaths, player.assists) = (24, 18, 32);
             player.creep_score = 340;
             player.item_value = Some(18_500);
+            player.item_value_is_minimum = player.position == Position::Bottom;
             let mut stats = stats();
             stats.rank = Some(if n % 2 == 0 {
                 ranked("GRANDMASTER", "I", 1234, false)
@@ -719,7 +730,8 @@ mod tests {
                 // Nobody is scrolled out of view.
                 assert_eq!(all(&drawn, "24/18/32").len(), 10);
                 assert_eq!(all(&drawn, "340").len(), 10);
-                assert_eq!(all(&drawn, "18.5k").len(), 10);
+                assert_eq!(all(&drawn, "18.5k").len(), 8);
+                assert_eq!(all(&drawn, "18.5k+").len(), 2, "the bot laners");
                 let third = "M10 1.2M · WWLWL · 15 games 100%";
                 assert_eq!(all(&drawn, third).len(), 10, "{:#?}", drawn.texts);
                 assert_eq!(all(&drawn, "Grandmaster 1234 LP").len(), 5);
@@ -849,6 +861,22 @@ mod tests {
         assert_eq!(one(&drawn, "20+").color, theming.weak);
         assert_eq!(one(&drawn, "100").color, theming.number);
         assert_eq!(one(&drawn, "5.6k").color, theming.number);
+    }
+
+    #[test]
+    fn a_minimum_item_value_is_weak_and_takes_the_colour_from_the_lead() {
+        let theming = theming();
+        // A bot laner of either team, worth 5.3k and 5.8k.
+        for (team, value, total) in [(0, "5.3k+", "26.0k+"), (1, "5.8k+", "28.5k+")] {
+            let mut game = game();
+            game.teams[team].players[3].item_value_is_minimum = true;
+            let drawn = draw(&snapshot(game), DEFAULT, 1.0);
+            assert_eq!(one(&drawn, value).color, theming.weak);
+            assert_eq!(one(&drawn, total).color, theming.weak);
+            assert_eq!(one(&drawn, "5.0k").color, theming.number);
+            let lead = one(&drawn, "-2.5k").color;
+            assert!(lead != theming.win && lead != theming.loss);
+        }
     }
 
     #[test]

@@ -19,6 +19,7 @@ use oxward_ui::model::{
 use serde_json::Value;
 use tracing::debug;
 
+use crate::icons::Shop;
 use crate::riot::Wanted;
 
 pub const GAMEFLOW_PHASE_PATH: &str = "/lol-gameflow/v1/gameflow-phase";
@@ -76,9 +77,9 @@ pub struct State {
     /// `Arc` so a snapshot is one pointer clone; adding an icon copies the
     /// map (of pointers to pixels) only while a snapshot still holds it.
     icons: Arc<HashMap<Picture, Icon>>,
-    /// What each item costs in the shop, with the items it is built from.
-    /// Empty until the client's item list is in, then kept like the icons.
-    item_prices: HashMap<i64, u32>,
+    /// What each item costs, and which ones are boots. Empty until the
+    /// client's item list is in, then kept like the icons.
+    shop: Shop,
     source: Source,
     demo: bool,
 }
@@ -96,7 +97,7 @@ impl State {
             players: HashMap::new(),
             riot: RiotStatus::default(),
             icons: Arc::default(),
-            item_prices: HashMap::new(),
+            shop: Shop::default(),
             source: Source::default(),
             demo: false,
         }
@@ -116,9 +117,9 @@ impl State {
         Arc::make_mut(&mut self.icons).insert(picture, icon);
     }
 
-    /// The client's item prices arrived.
-    pub fn set_item_prices(&mut self, prices: HashMap<i64, u32>) {
-        self.item_prices = prices;
+    /// What the client's item list says arrived.
+    pub fn set_shop(&mut self, shop: Shop) {
+        self.shop = shop;
     }
 
     /// Live client or a replay; views label what isn't live.
@@ -539,6 +540,7 @@ impl State {
             creep_score_is_minimum: self.creep_score_is_minimum(player),
             items: self.items(player),
             item_value: self.item_value(player),
+            item_value_is_minimum: self.item_value_is_minimum(player),
         }
     }
 
@@ -564,7 +566,7 @@ impl State {
                 count: count(item.count),
             })
             .collect();
-        let price = |item: &Item| self.item_prices.get(&item.id).copied().unwrap_or(0);
+        let price = |item: &Item| self.shop.prices.get(&item.id).copied().unwrap_or(0);
         items.sort_by_key(|item| (Reverse(price(item)), item.slot));
         items
     }
@@ -573,16 +575,26 @@ impl State {
     /// prices are in, or when one of the items has no known price: the sum
     /// would be too low, and nobody could tell.
     fn item_value(&self, player: &live::Player) -> Option<u32> {
-        if self.item_prices.is_empty() {
+        if self.shop.prices.is_empty() {
             return None;
         }
         player.items.iter().try_fold(0_u32, |sum, item| {
-            let price = self.item_prices.get(&item.item_id)?;
+            let price = self.shop.prices.get(&item.item_id)?;
             // An item that is there counts, even if the game stops saying how
             // many there are.
             let number = count(item.count).max(1);
             Some(sum.saturating_add(price.saturating_mul(number)))
         })
+    }
+
+    /// Whether the player may hold more than [`item_value`](Self::item_value)
+    /// counts. The role quest moves a bot laner's boots to a slot that the
+    /// game's API leaves out (docs/recording.md). Boots that aren't in the list
+    /// may be there, or not bought yet: the API doesn't tell the two apart.
+    fn item_value_is_minimum(&self, player: &live::Player) -> bool {
+        let is_boots = |item: &live::Item| self.shop.boots.contains(&item.item_id);
+        position_from_client(&player.position) == Position::Bottom
+            && !player.items.iter().any(is_boots)
     }
 
     /// `id` is `None` for a player who may not be looked up.
@@ -722,6 +734,8 @@ fn position_order(position: &str) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use oxward_lcu::champ_select::ChampionSummary;
     use oxward_riot::league::RANKED_SOLO;
     use oxward_riot::mastery::ChampionMastery;
@@ -1326,8 +1340,11 @@ mod tests {
             assert_eq!(lead(&state), None);
 
             // Boots, three potions, and a ward that is free.
-            let prices = HashMap::from([(1001, 300), (2003, 50), (3340, 0)]);
-            state.set_item_prices(prices.clone());
+            let shop = Shop {
+                prices: HashMap::from([(1001, 300), (2003, 50), (3340, 0)]),
+                ..Shop::default()
+            };
+            state.set_shop(shop.clone());
             assert_eq!(values(&state), [Some(450), Some(0)]);
             assert_eq!(lead(&state), Some(450));
 
@@ -1347,7 +1364,33 @@ mod tests {
 
             // The next game needs no new prices.
             state.disconnected();
-            assert_eq!(state.item_prices, prices);
+            assert_eq!(state.shop, shop);
+        }
+
+        #[test]
+        fn a_bot_laners_item_value_is_a_minimum_without_boots() {
+            let mut state = in_game(Some("Me#M"));
+            state.set_shop(Shop {
+                prices: HashMap::from([(1001, 300), (1055, 450)]),
+                boots: HashSet::from([1001]),
+            });
+            // Whether it is a minimum, for each item list of `position`.
+            let mut minimum = |position: &str| -> Vec<bool> {
+                let lists = [vec![1055], vec![1055, 1001], vec![]];
+                let shown = lists.map(|ids| {
+                    let mut row = row("Me#M", "Me#M", "ORDER", position, "Ahri");
+                    row["items"] = ids.iter().map(|id| json!({"itemID": id})).collect();
+                    state.handle(&list(&[row]));
+                    let player = players(&state).remove(0);
+                    assert!(player.item_value.is_some());
+                    player.item_value_is_minimum
+                });
+                shown.into()
+            };
+            assert_eq!(minimum("BOTTOM"), [true, false, true]);
+            for position in ["TOP", "JUNGLE", "MIDDLE", "UTILITY", "NONE", ""] {
+                assert_eq!(minimum(position), [false; 3], "{position}");
+            }
         }
 
         #[test]
@@ -1368,7 +1411,10 @@ mod tests {
             assert_eq!(shown(&state), ids, "by slot, without prices");
 
             let prices = [450, 800, 150, 75, 900, 400, 0];
-            state.set_item_prices(ids.into_iter().zip(prices).collect());
+            state.set_shop(Shop {
+                prices: ids.into_iter().zip(prices).collect(),
+                ..Shop::default()
+            });
             assert_eq!(shown(&state), [6660, 1031, 1054, 1028, 2031, 2055, 3340]);
         }
 
@@ -1611,6 +1657,11 @@ mod tests {
             let mut state = State::new(Champions::default());
             state.connected();
             state.set_riot(RiotStatus::On("euw1".into()));
+            // Boots and Berserker's Greaves, the only ones the bot laners buy.
+            state.set_shop(Shop {
+                boots: HashSet::from([1001, 3006]),
+                ..Shop::default()
+            });
             let mut games = Vec::new();
             for line in std::fs::read_to_string(path).unwrap().lines() {
                 state.handle(&LcuEvent::from_frame(line).unwrap());
@@ -1660,6 +1711,26 @@ mod tests {
                         Position::Support,
                     ]));
                 }
+            }
+        }
+
+        /// Both bot laners buy boots, and both lose them from the list at level
+        /// 8, after their role quest.
+        #[test]
+        fn a_recorded_bot_laners_item_value_is_a_minimum_again_after_the_quest() {
+            let games = recorded_game("normal.jsonl");
+            for team in 0..2 {
+                let mut minimum: Vec<bool> = games
+                    .iter()
+                    .map(|(game, _)| &game.teams[team].players)
+                    .inspect(|players| {
+                        let others = players.iter().filter(|p| p.position != Position::Bottom);
+                        assert!(others.into_iter().all(|p| !p.item_value_is_minimum));
+                    })
+                    .map(|players| players[3].item_value_is_minimum)
+                    .collect();
+                minimum.dedup();
+                assert_eq!(minimum, [true, false, true], "team {team}");
             }
         }
 

@@ -9,8 +9,8 @@
 //!
 //! A champion's icon has a path that follows from its id. An item's doesn't,
 //! so the first item wanted from a client loads its item list for the paths.
-//! The list also says what each item costs, so the prices are sent over the
-//! same channel as soon as it is in, without a second download.
+//! The list also says what each item costs and which ones are boots, so that
+//! is sent over the same channel as soon as it is in, without a second download.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
@@ -67,13 +67,23 @@ struct Wanted {
 pub enum Arrived {
     /// A wanted icon, with what it shows.
     Icon(Picture, Icon),
-    /// Item id → what the item costs, for every item of this client's list
-    /// that has a price. Sent once per list, before its first item icon.
-    Prices(HashMap<i64, u32>),
+    /// What this client's item list says. Sent once per list, before its
+    /// first item icon.
+    Shop(Shop),
+}
+
+/// What the item list says about the items besides their icons.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Shop {
+    /// Item id → what it costs, with the items it is built from. Only the
+    /// items with a known price.
+    pub prices: HashMap<i64, u32>,
+    /// The ids of all boots.
+    pub boots: HashSet<i64>,
 }
 
 /// The icon side of the app: asks for the icons that are wanted and hands
-/// back each one once it is decoded, and the item prices once they are known.
+/// back each one once it is decoded, and the [`Shop`] once it is known.
 pub struct Icons {
     wanted: watch::Sender<Wanted>,
     arrived: mpsc::Receiver<Arrived>,
@@ -118,7 +128,7 @@ impl Icons {
         });
     }
 
-    /// The next icon or price list. Waits forever when there is none, so it
+    /// The next icon, or the shop. Waits forever when there is none, so it
     /// can sit in a `select!`.
     pub async fn next(&mut self) -> Arrived {
         match self.arrived.recv().await {
@@ -247,8 +257,8 @@ async fn run(mut wanted: watch::Receiver<Wanted>, arrived: mpsc::Sender<Arrived>
                 // be every few seconds, and a load that starts over each time
                 // might never finish.
                 item_paths = match load_items(client).await {
-                    Ok((paths, prices)) => {
-                        if arrived.send(Arrived::Prices(prices)).await.is_err() {
+                    Ok((paths, shop)) => {
+                        if arrived.send(Arrived::Shop(shop)).await.is_err() {
                             return;
                         }
                         ItemPaths::Loaded(paths)
@@ -287,24 +297,27 @@ fn is_item(picture: &Picture) -> bool {
     matches!(picture, Picture::Item(_))
 }
 
-/// The client's item list, as the icon paths the task keeps and the prices it
+/// The client's item list, as the icon paths the task keeps and the shop it
 /// passes on.
-async fn load_items(client: &LcuClient) -> Result<(HashMap<i64, String>, HashMap<i64, u32>)> {
+async fn load_items(client: &LcuClient) -> Result<(HashMap<i64, String>, Shop)> {
     let items = tokio::time::timeout(ITEM_LIST_TIMEOUT, items::fetch(client))
         .await
         .context("the item list took too long")?
         .context("the item list didn't load")?;
     let mut paths = HashMap::new();
-    let mut prices = HashMap::new();
+    let mut shop = Shop::default();
     for (id, item) in items {
         if let Some(path) = item.icon_path {
             paths.insert(id, path);
         }
         if let Some(price) = item.price {
-            prices.insert(id, price);
+            shop.prices.insert(id, price);
+        }
+        if item.boots {
+            shop.boots.insert(id);
         }
     }
-    Ok((paths, prices))
+    Ok((paths, shop))
 }
 
 /// Asks the client for one icon and makes it ready to draw. The decoding is
@@ -643,7 +656,7 @@ mod tests {
 
     async fn prices_arrive(icons: &mut Icons) -> HashMap<i64, u32> {
         match next_arrives(icons).await {
-            Arrived::Prices(prices) => prices,
+            Arrived::Shop(shop) => shop.prices,
             other => panic!("expected prices, got {other:?}"),
         }
     }
@@ -1000,6 +1013,31 @@ mod tests {
         icons.want(Some(&client_for(&second)), vec![Item(4)]);
         assert_eq!(prices_arrive(&mut icons).await, HashMap::from([(4, 900)]));
         assert_eq!(only_an_icon_arrives(&mut icons).await, Item(4));
+    }
+
+    #[tokio::test]
+    async fn the_shop_knows_the_boots() {
+        let server = MockServer::start().await;
+        let list = json!([
+            {"id": 1001, "categories": ["Boots"], "priceTotal": 300},
+            {"id": 1042, "categories": ["AttackSpeed"], "priceTotal": 250},
+            // Boots count without a price too.
+            {"id": 3006, "categories": ["Boots"]},
+        ]);
+        let list = ResponseTemplate::new(200).set_body_json(list);
+        serve(&server, ITEMS_PATH, list, 1).await;
+        let client = client_for(&server);
+        let mut icons = Icons::start();
+
+        icons.want(Some(&client), vec![Item(1001)]);
+        let Arrived::Shop(shop) = next_arrives(&mut icons).await else {
+            panic!("expected the shop");
+        };
+        let expected = Shop {
+            prices: HashMap::from([(1001, 300), (1042, 250)]),
+            boots: HashSet::from([1001, 3006]),
+        };
+        assert_eq!(shop, expected);
     }
 
     #[tokio::test]

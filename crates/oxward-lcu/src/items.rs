@@ -1,7 +1,7 @@
-//! What the client knows about each item: where it keeps the icon, and what
-//! the item costs.
+//! What the client knows about each item: where it keeps the icon, what the
+//! item costs, and whether it is a pair of boots.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
 
@@ -13,6 +13,8 @@ pub const ITEMS_PATH: &str = "/lol-game-data/assets/v1/items.json";
 /// so nothing else is ever asked for because of this list.
 const ASSETS_ROOT: &str = "/lol-game-data/assets/";
 
+const BOOTS: &str = "Boots";
+
 /// One item of the client's list.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Item {
@@ -23,9 +25,10 @@ pub struct Item {
     /// `None` when the list doesn't say, never 0 for that: some items really
     /// are free.
     pub price: Option<u32>,
+    pub boots: bool,
 }
 
-/// The list is some 680 KB, most of it descriptions, so only these three
+/// The list is some 680 KB, most of it descriptions, so only these five
 /// fields are read into memory. An entry may lack any of them without
 /// spoiling the list.
 #[derive(Default, Deserialize)]
@@ -35,11 +38,19 @@ struct Entry {
     icon_path: Option<String>,
     // Not `price`, which is only the last step of building the item.
     price_total: Option<i64>,
+    categories: Option<Vec<String>>,
+    /// The items it is built from.
+    from: Option<Vec<i64>>,
 }
 
 /// Item id → what the client knows about it.
 pub async fn fetch(client: &LcuClient) -> Result<HashMap<i64, Item>> {
     let entries: Vec<Entry> = client.get(ITEMS_PATH).await?;
+    let in_category: HashSet<i64> = entries
+        .iter()
+        .filter(|entry| entry.categories.iter().flatten().any(|c| c == BOOTS))
+        .map(|entry| entry.id)
+        .collect();
     Ok(entries
         .into_iter()
         .filter(|entry| entry.id > 0)
@@ -49,6 +60,14 @@ pub async fn fetch(client: &LcuClient) -> Result<HashMap<i64, Item>> {
                 price: entry
                     .price_total
                     .and_then(|price| u32::try_from(price).ok()),
+                // Gunmetal Greaves, built from Berserker's Greaves, are not in
+                // the category.
+                boots: in_category.contains(&entry.id)
+                    || entry
+                        .from
+                        .iter()
+                        .flatten()
+                        .any(|id| in_category.contains(id)),
             };
             (entry.id, item)
         })
