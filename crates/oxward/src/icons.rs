@@ -23,6 +23,7 @@ use oxward_ui::model::{Icon, Picture};
 use png::{BitDepth, ColorType, Transformations};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use tracing::debug;
 
 /// The side champion icons are kept at. The window draws them at about 24
@@ -36,6 +37,14 @@ pub(crate) const ITEM_ICON_SIZE: u32 = 44;
 /// The client's item list is large (some 680 KB) but local. A client that
 /// takes longer than this is hanging.
 const ITEM_LIST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How often to ask for the item list before giving up. It is first needed
+/// while the game is starting, when the PC is at its busiest, and without it
+/// the whole game has no item icons and no item values.
+const ITEM_LIST_TRIES: u32 = 4;
+
+/// The pause between two tries, so that a busy client isn't kept busy.
+const ITEM_LIST_PAUSE: Duration = Duration::from_secs(30);
 
 /// A larger picture is not an icon (champions' are 120 or so, items' 64), and
 /// its pixels would take megabytes to decode.
@@ -126,8 +135,30 @@ enum ItemPaths {
     NotLoaded,
     /// Item id to icon path.
     Loaded(HashMap<i64, String>),
-    /// The list didn't load; not asked again until failures are forgotten.
-    Failed,
+    /// The list didn't load, this many times in a row. It is asked again at
+    /// `retry`; `None` after the last try, until failures are forgotten.
+    Failed { tries: u32, retry: Option<Instant> },
+}
+
+impl ItemPaths {
+    /// The state after one more failure.
+    fn failed_again(&self) -> Self {
+        let tries = match self {
+            Self::Failed { tries, .. } => tries + 1,
+            Self::NotLoaded | Self::Loaded(_) => 1,
+        };
+        let retry = (tries < ITEM_LIST_TRIES).then(|| Instant::now() + ITEM_LIST_PAUSE);
+        Self::Failed { tries, retry }
+    }
+
+    /// Whether it is time to ask for the list.
+    fn is_due(&self) -> bool {
+        match self {
+            Self::NotLoaded => true,
+            Self::Loaded(_) => false,
+            Self::Failed { retry, .. } => retry.is_some_and(|at| at <= Instant::now()),
+        }
+    }
 }
 
 /// Fetches what is wanted, one icon at a time (they are small and local).
@@ -152,11 +183,12 @@ async fn run(mut wanted: watch::Receiver<Wanted>, arrived: mpsc::Sender<Arrived>
         let other_client = credentials != asked.as_ref();
         if other_client || current.pictures.is_empty() {
             failed.clear();
-            if other_client || matches!(item_paths, ItemPaths::Failed) {
+            if other_client || matches!(item_paths, ItemPaths::Failed { .. }) {
                 item_paths = ItemPaths::NotLoaded;
             }
             asked = credentials.cloned();
         }
+        let items = current.pictures.iter().any(is_item);
         if let Some(client) = &current.client {
             let mut missing: Vec<Picture> = current
                 .pictures
@@ -173,12 +205,9 @@ async fn run(mut wanted: watch::Receiver<Wanted>, arrived: mpsc::Sender<Arrived>
                         CHAMPION_ICON_SIZE,
                     ),
                     Picture::Item(id) => match &item_paths {
-                        // The list comes after the champions, below.
-                        ItemPaths::NotLoaded => break,
-                        ItemPaths::Failed => {
-                            failed.insert(picture);
-                            continue;
-                        }
+                        // Only items are left, and the list comes after the
+                        // champions, below.
+                        ItemPaths::NotLoaded | ItemPaths::Failed { .. } => break,
                         ItemPaths::Loaded(paths) => match paths.get(&id) {
                             Some(path) => (path.clone(), ITEM_ICON_SIZE),
                             None => {
@@ -213,8 +242,7 @@ async fn run(mut wanted: watch::Receiver<Wanted>, arrived: mpsc::Sender<Arrived>
             }
             // Also when every icon is here already: they may be from before
             // the client was updated, and prices change with a patch.
-            let items = current.pictures.iter().any(is_item);
-            if items && matches!(item_paths, ItemPaths::NotLoaded) {
+            if items && item_paths.is_due() {
                 // Not dropped when the wanted set changes: in a game that can
                 // be every few seconds, and a load that starts over each time
                 // might never finish.
@@ -227,16 +255,31 @@ async fn run(mut wanted: watch::Receiver<Wanted>, arrived: mpsc::Sender<Arrived>
                     }
                     Err(e) => {
                         debug!("no item icons or prices: {e:#}");
-                        ItemPaths::Failed
+                        item_paths.failed_again()
                     }
                 };
                 // Now the items, and the set may have changed meanwhile.
                 continue 'wanted;
             }
         }
-        if wanted.changed().await.is_err() {
-            return;
+        let retry = match item_paths {
+            ItemPaths::Failed { retry, .. } if items => retry,
+            _ => None,
+        };
+        tokio::select! {
+            changed = wanted.changed() => if changed.is_err() {
+                return;
+            },
+            () = sleep_until(retry) => {}
         }
+    }
+}
+
+/// Waits forever without a time.
+async fn sleep_until(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -792,17 +835,30 @@ mod tests {
         assert_eq!(icon_arrives(&mut icons).await.0, Item(4));
     }
 
-    #[tokio::test]
-    async fn a_failed_item_list_is_asked_again_only_after_nothing_was_wanted() {
-        let server = MockServer::start().await;
+    /// Fails this many requests for the item list, and serves it after that.
+    async fn serve_list_after_failures(server: &MockServer, failures: u64, list: ResponseTemplate) {
         Mock::given(method("GET"))
             .and(path(ITEMS_PATH))
             .respond_with(ResponseTemplate::new(500))
-            .up_to_n_times(1)
-            .expect(1)
-            .mount(&server)
+            .up_to_n_times(failures)
+            .expect(failures)
+            .mount(server)
             .await;
-        serve(&server, ITEMS_PATH, item_list(&[1, 2, 3]), 1).await;
+        serve(server, ITEMS_PATH, list, 1).await;
+    }
+
+    /// Skips the clock ahead. Not a test that runs on paused time: that skips
+    /// ahead by itself whenever the task waits for the server.
+    async fn time_passes(duration: Duration) {
+        tokio::time::pause();
+        tokio::time::advance(duration).await;
+        tokio::time::resume();
+    }
+
+    #[tokio::test]
+    async fn a_failed_item_list_is_asked_again_after_a_pause() {
+        let server = MockServer::start().await;
+        serve_list_after_failures(&server, 2, priced_list(&[(1, Some(300))])).await;
         serve(&server, &item_icon_path(1), image(64), 1).await;
         serve(&server, &icon_path(5), image(48), 1).await;
         serve(&server, &icon_path(6), image(48), 1).await;
@@ -813,15 +869,70 @@ mod tests {
         assert_eq!(only_an_icon_arrives(&mut icons).await, Champion(5));
         // A failed list sends no prices either.
         nothing_arrives(&mut icons).await;
-        // Other items, and another champion: the list is left alone.
-        icons.want(Some(&client), vec![Item(3), Champion(6)]);
+        // What changes on screen in the meantime doesn't bring the next try
+        // closer, and doesn't put it off.
+        time_passes(ITEM_LIST_PAUSE / 2).await;
+        icons.want(Some(&client), vec![Item(1), Item(3), Champion(6)]);
         assert_eq!(only_an_icon_arrives(&mut icons).await, Champion(6));
         nothing_arrives(&mut icons).await;
+
+        // The second try fails too, and the third gives everything, for an
+        // item that was wanted all along.
+        time_passes(ITEM_LIST_PAUSE / 2).await;
+        nothing_arrives(&mut icons).await;
+        time_passes(ITEM_LIST_PAUSE).await;
+        assert_eq!(prices_arrive(&mut icons).await, HashMap::from([(1, 300)]));
+        assert_eq!(only_an_icon_arrives(&mut icons).await, Item(1));
+        time_passes(ITEM_LIST_PAUSE * 10).await;
+        nothing_arrives(&mut icons).await;
+    }
+
+    #[tokio::test]
+    async fn a_list_that_keeps_failing_is_left_alone_until_nothing_was_wanted() {
+        let server = MockServer::start().await;
+        let tries = u64::from(ITEM_LIST_TRIES);
+        serve_list_after_failures(&server, tries, item_list(&[1])).await;
+        serve(&server, &item_icon_path(1), image(64), 1).await;
+        let client = client_for(&server);
+        let mut icons = Icons::start();
+
+        // The last rounds ask nothing any more.
+        icons.want(Some(&client), vec![Item(1)]);
+        for _ in 0..ITEM_LIST_TRIES + 2 {
+            nothing_arrives(&mut icons).await;
+            time_passes(ITEM_LIST_PAUSE).await;
+        }
+        icons.want(Some(&client), vec![Item(1), Item(2)]);
+        nothing_arrives(&mut icons).await;
+        let asked = server.received_requests().await.unwrap().len();
+        assert_eq!(asked as u64, tries);
 
         icons.want(Some(&client), vec![]);
         tokio::time::sleep(Duration::from_millis(50)).await;
         icons.want(Some(&client), vec![Item(1)]);
         assert_eq!(icon_arrives(&mut icons).await.0, Item(1));
+    }
+
+    /// Between two games nobody needs the list, so nothing wakes up for it.
+    #[tokio::test]
+    async fn a_failed_item_list_is_not_asked_again_without_items_on_screen() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(ITEMS_PATH))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(1)
+            .mount(&server)
+            .await;
+        serve(&server, &icon_path(5), image(48), 1).await;
+        let client = client_for(&server);
+        let mut icons = Icons::start();
+
+        icons.want(Some(&client), vec![Item(1)]);
+        nothing_arrives(&mut icons).await;
+        icons.want(Some(&client), vec![Champion(5)]);
+        assert_eq!(only_an_icon_arrives(&mut icons).await, Champion(5));
+        time_passes(ITEM_LIST_PAUSE * 2).await;
+        nothing_arrives(&mut icons).await;
     }
 
     #[tokio::test]
