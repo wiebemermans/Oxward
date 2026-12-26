@@ -108,4 +108,27 @@ with six screenshots of Tab, taken between 4:29 and 16:30.
 - **Names in the game:** Oxward showed only the local player's, also when it was
   started in the middle of the game.
 
-This is one game, so look again if the panel ever disagrees with Tab.
+A second comparison, on 2026-12-26: a ranked flex game with names shown, the local
+player as the jungler, and a picture of Tab and of the panel at the same moments.
+Six of them, from 1:49 to 25:06, so 60 rows:
+
+- **Items, their order and K/D/A** were all the same as on Tab, and 59 of 60
+  levels. The other was one behind: the panel asks every 3 s.
+- **An enemy nobody has seen yet has no items**, not even a trinket, just as on
+  Tab. So their item value is 0 and your team's lead too high: `+2.5k` in the first
+  minute. The enemy jungler took 4:42. Left as it is: it is what the team has seen.
+- **The enemy jungler's CS** stays too low when he is in view. At 4:41 he was seen
+  for the first time: his level went from 1 to 4, his items appeared and his CS on
+  Tab went from 0 to 28, while the API said 10. At 9:42, again in view, 64 and 40.
+  Later 112 and 50, and 124 and 60. So it isn't a matter of asking more often: the
+  game gives another number than it shows. Riot's web API agrees with Tab
+  afterwards: 10 minions and 128 monsters, where the game's API ended at 70.
+
+**The exact CS can't be had.** Riot floors it on purpose, also in `activeplayer` and
+`playerscores`
+([#416](https://github.com/RiotGames/developer-relations/issues/416)), and somebody
+else there saw 70 for a player with 200 as well. The web API has the real numbers
+only after the game. Reading them off the screen or out of the game's memory is
+not an option: Riot leaves them out so that apps can't follow a jungler.
+
+This is two games, so look again if the panel ever disagrees with Tab.

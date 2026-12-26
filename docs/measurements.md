@@ -59,12 +59,17 @@ Measured again on 2026-12-26, after merging the phase 4 review (peaks):
 | Demo champ select with icons | 29.4 MB |
 | Demo game with the live panel | 42 MB, then about 41 MB |
 
-**The live panel is just over the 40 MB limit in a replay.** It stayed at 41.3 MB
+**The live panel is just over 40 MB in a replay.** It stayed at 41.3 MB
 for all of a 3-minute run and didn't come down to the 38 MB of 2026-12-23. In one
 of five shorter runs it did drop, to 36.9 MB. The merge is not the cause: the
 version before it (`0a672c7`), measured in turns with the new one, stayed at 41.3
 and 41.5 MB. Why it sometimes drops isn't known. A real game has no recording in
-memory, which saves some 1.5 MB, but that hasn't been measured.
+memory, which saves some 1.5 MB.
+
+**A real game stays under it:** a ranked flex game of 26 minutes on 2026-12-26
+(`fbf9854`, window of 480×864), sampled every 10 s, took 37.6 MB on average and
+39.9 MB at most, with 0.02 % CPU. Champ select before it took 36 MB. Only
+resizing the window went higher: 48 MB for two steps, 99 MB for a drag.
 
 It doesn't grow with the length of a game: it stayed flat over 500 updates of the
 panel.

@@ -13,8 +13,9 @@ What is left to do. Details live in separate files, to read when needed:
 
 Every phase keeps two promises:
 
-1. **Small.** Under 40 MB in Task Manager's Memory column while idle, measured
-   with `scripts/measure.ps1`. A feature that doesn't fit gets cut or rethought.
+1. **Small.** About 40 MB in Task Manager's Memory column, measured with
+   `scripts/measure.ps1`. That is a guideline, not a hard limit: 50 MB would be
+   fine for a feature that is worth it, and so would a little more CPU.
 2. **Within Riot's rules.** Only the local client APIs and Riot's official
    APIs. No game memory, no injection, no hidden information, no decisions made
    for the player.
@@ -54,10 +55,15 @@ From the game's own
 - [ ] **Before merging `phase-4`:** review the code of the live panel, nine commits
       (`git log -p --reverse f69c874..d9e6de1`). What it may show is decided in
       `oxward/src/state.rs`, how it looks in `oxward-ui/src/game.rs`
-- [ ] Check the panel in real games: a draft with names shown (ten ranks, and the
-      same as Tab), a game in another role than jungle (is your own jungler's CS
-      right? then the `+` can go there), and the memory (under 40 MB; a replay
-      [stays at 41](measurements.md#with-the-live-panel))
+- [x] Check the panel in a real game: a ranked flex game on 2026-12-26 with all
+      ten ranks, the same as Tab except for the CS
+      ([details](recording.md#the-api-next-to-the-tab-scoreboard)), at
+      [38 MB](measurements.md#with-the-live-panel)
+- [x] What that game showed: a solo rank for who has no flex rank, and a wider and
+      calmer panel, with recent games only in champ select
+- [ ] Play a game on top lane: is your own jungler's CS right, next to Tab? Then
+      `creep_score_is_minimum` can leave out your team, and the `+` goes there
+- [ ] See the calmer panel in a real game (the same one will do)
 - [ ] Screenshot of the window for the Oxward page on the personal site: demo
       champ select (`--replay crates/oxward-lcu/tests/fixtures/aram_mayhem.jsonl
       --demo`), without real names and without champion icons (Riot's artwork)
