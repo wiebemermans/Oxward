@@ -34,6 +34,10 @@ Release build, 2026-12-17:
 | Demo champ select with 5 champion icons | 30.8 MB |
 | During two real games | about 36 MB |
 
+Measured again on 2026-12-26, with the fixes from the phase 4 review (`9a90306`):
+the demo champ select, without icons, peaked at 27.5 MB in one run of 60 seconds,
+against 28.5 MB before. The other scenarios have not been measured again.
+
 A texture costs 0.1–0.2 MB in the graphics driver, far more than its pixels.
 That was measured with one texture per icon; since phase 4 all icons share one.
 

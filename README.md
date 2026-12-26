@@ -83,6 +83,7 @@ Measured with `scripts/measure.ps1` (release build, Windows 11, 10–60 s runs):
 | 2026-12-17 | 0.1.0 (window) | Hidden in the tray | 24.7 MB | 77.1 MB | 0.02 % |
 | 2026-12-17 | 0.1.0 (window) | Replayed champ select, demo data, no icons | 28.5 MB | 76.6 MB | 0.05 % |
 | 2026-12-17 | 0.1.0 (window) | Same, with 5 champion icons | 30.8 MB | – | – |
+| 2026-12-26 | 0.1.0 (window) | Replayed champ select, demo data, no icons | 27.5 MB | 97.7 MB | 0.04 % |
 
 "Memory (Task Manager)" is the private working set: what Task Manager shows
 in its Memory column. The full working set also counts Windows DLL pages that
@@ -91,8 +92,8 @@ are shared with other programs.
 The first two rows are the terminal version. A window drawn with OpenGL
 costs more: the graphics driver's share alone is most of the 25 MB. Champion
 and item icons have since moved to one shared texture (1 MB), because each
-texture of its own cost 0.1–0.2 MB of driver memory; memory has not been
-measured again since then.
+texture of its own cost 0.1–0.2 MB of driver memory; a champ select with
+icons has not been measured again since then.
 
 **Known limitation:** resizing the window by dragging its edge spikes the
 memory. On a 200 % screen the graphics driver keeps about 1 MB for every
