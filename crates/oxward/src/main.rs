@@ -18,6 +18,7 @@ mod config;
 mod demo;
 mod icons;
 mod live;
+mod logging;
 mod paths;
 mod phase_log;
 mod replay;
@@ -27,10 +28,8 @@ mod single_instance;
 mod state;
 mod terminal;
 
-use std::fs::File;
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow};
 use oxward_ui::model::{Command, Snapshot};
@@ -46,8 +45,6 @@ use replay::{Replay, ReplayOptions};
 use single_instance::Instance;
 use terminal::Terminal;
 
-const LOG_FILE: &str = "oxward.log";
-const OLD_LOG_FILE: &str = "oxward.old.log";
 const LOCK_FILE: &str = "oxward.lock";
 /// eframe's file for the window's position and size, next to the settings.
 const WINDOW_STATE_FILE: &str = "window.ron";
@@ -87,7 +84,7 @@ fn main() -> ExitCode {
             None => None,
         }
     };
-    init_logging();
+    logging::init();
     info!("Oxward {} started.", env!("CARGO_PKG_VERSION"));
     if let Some(e) = lock_error {
         warn!("Could not check for another Oxward: {e}");
@@ -226,40 +223,4 @@ fn save_settings(path: Option<&Path>, settings: &Settings) {
     if let Err(e) = settings_file::save(path, settings) {
         warn!(path = %path.display(), "{e:#}");
     }
-}
-
-/// Debug builds log to the console. Release builds have none, so they log
-/// to `%LOCALAPPDATA%\Oxward\oxward.log`, keeping the previous run's log as
-/// `oxward.old.log`. Panics are logged too, so a crash leaves a trace.
-fn init_logging() {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "oxward=info,oxward_lcu=info".into())
-        // The WebSocket library logs the client's password and every message,
-        // names included, at trace level. This wins over `RUST_LOG`.
-        .add_directive("tungstenite=info".parse().expect("a valid directive"));
-    let logger = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(false);
-    match log_file() {
-        Some(file) if !cfg!(debug_assertions) => {
-            logger.with_ansi(false).with_writer(Mutex::new(file)).init()
-        }
-        _ => logger.init(),
-    }
-    let default_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |panic| {
-        error!("{panic}");
-        default_hook(panic);
-    }));
-}
-
-fn log_file() -> Option<File> {
-    if cfg!(debug_assertions) {
-        return None;
-    }
-    let dir = paths::data_dir()?;
-    std::fs::create_dir_all(&dir).ok()?;
-    // Best effort: a missing old log is fine.
-    let _ = std::fs::rename(dir.join(LOG_FILE), dir.join(OLD_LOG_FILE));
-    File::create(dir.join(LOG_FILE)).ok()
 }
