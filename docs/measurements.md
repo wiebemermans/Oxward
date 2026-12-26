@@ -34,9 +34,9 @@ Release build, 2026-12-17:
 | Demo champ select with 5 champion icons | 30.8 MB |
 | During two real games | about 36 MB |
 
-Measured again on 2026-12-26, with the fixes from the phase 4 review (`9a90306`):
-the demo champ select, without icons, peaked at 27.5 MB in one run of 60 seconds,
-against 28.5 MB before. The other scenarios have not been measured again.
+Measured again on 2026-12-26, with the fixes from the phase 4 review but without
+the live panel (`9a90306`): the demo champ select, without icons, peaked at 27.5
+and 28.6 MB in two runs, so nothing changed. Two equal runs can differ by 1 MB.
 
 A texture costs 0.1–0.2 MB in the graphics driver, far more than its pixels.
 That was measured with one texture per icon; since phase 4 all icons share one.
@@ -52,10 +52,24 @@ made-up icons:
 | Demo champ select with icons | 29.0 MB |
 | Demo game with the live panel | about 38 MB, with a peak of 42 MB for some ten seconds when the icons come in |
 
-It doesn't grow with the length of a game: it stayed flat over 500 updates of the
-panel. A real game hasn't been measured yet.
+Measured again on 2026-12-26, after merging the phase 4 review (peaks):
 
-Where the 38 MB go:
+| Scenario | Memory |
+| --- | --- |
+| Demo champ select with icons | 29.4 MB |
+| Demo game with the live panel | 42 MB, then about 41 MB |
+
+**The live panel is just over the 40 MB limit in a replay.** It stayed at 41.3 MB
+for all of a 3-minute run and didn't come down to the 38 MB of 2026-12-23. In one
+of five shorter runs it did drop, to 36.9 MB. The merge is not the cause: the
+version before it (`0a672c7`), measured in turns with the new one, stayed at 41.3
+and 41.5 MB. Why it sometimes drops isn't known. A real game has no recording in
+memory, which saves some 1.5 MB, but that hasn't been measured.
+
+It doesn't grow with the length of a game: it stayed flat over 500 updates of the
+panel.
+
+Where the 38 MB of 2026-12-23 went:
 
 - **Oxward's own allocations are 4.5 MB**, and 1.5 MB of those are the recording
   that a replay keeps in memory. The rest belongs to the graphics driver.

@@ -92,7 +92,8 @@ Measured with `scripts/measure.ps1` (release build, Windows 11, 10–60 s runs):
 | 2026-12-23 | 0.1.0 (live panel) | League closed, waiting | 22.8 MB | 87.3 MB | 0.01 % |
 | 2026-12-23 | 0.1.0 (live panel) | Replayed champ select, demo data and icons | 29.0 MB | 93.9 MB | 0.03 % |
 | 2026-12-23 | 0.1.0 (live panel) | Replayed game with the live panel, demo data and icons | 38 MB (peak 42.3 MB) | 107.3 MB | 0.06 % |
-| 2026-12-26 | 0.1.0 (window) | Replayed champ select, demo data, no icons | 27.5 MB | 97.7 MB | 0.04 % |
+| 2026-12-26 | 0.1.0 (live panel) | Replayed champ select, demo data and icons | 29.4 MB | 94.3 MB | 0.04 % |
+| 2026-12-26 | 0.1.0 (live panel) | Replayed game with the live panel, demo data and icons | 41 MB (peak 42.2 MB) | 107.1 MB | 0.02 % |
 
 "Memory (Task Manager)" is the private working set: what Task Manager shows
 in its Memory column. The full working set also counts Windows DLL pages that
@@ -100,7 +101,7 @@ are shared with other programs.
 
 The first two rows are the terminal version. A window drawn with OpenGL
 costs more, and most of that is the graphics driver's: with the live panel on
-screen, Oxward itself takes less than 5 of the 38 MB. The
+screen, Oxward itself takes less than 5 of the some 40 MB. The
 [measurements page](docs/measurements.md) has the details.
 
 **Known limitation:** resizing the window by dragging its edge spikes the

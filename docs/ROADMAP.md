@@ -57,7 +57,7 @@ From the game's own
 - [ ] Check the panel in real games: a draft with names shown (ten ranks, and the
       same as Tab), a game in another role than jungle (is your own jungler's CS
       right? then the `+` can go there), and the memory (under 40 MB; a replay
-      settles at 38)
+      [stays at 41](measurements.md#with-the-live-panel))
 - [ ] Screenshot of the window for the Oxward page on the personal site: demo
       champ select (`--replay crates/oxward-lcu/tests/fixtures/aram_mayhem.jsonl
       --demo`), without real names and without champion icons (Riot's artwork)
