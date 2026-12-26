@@ -17,14 +17,16 @@ use crate::mastery::ChampionMastery;
 use crate::matches::Match;
 use crate::{Error, Platform, Result, RiotClient};
 
-/// How many of the newest games make up a player's form. These load first.
+/// How many of the newest games make up a player's form. These load first, and
+/// for an enemy in a game nothing older does.
 pub const FORM_GAMES: u32 = 5;
 
-/// How many recent games a player's results on a champion come from. match-v5
+/// How many recent games an ally's results on a champion come from. match-v5
 /// can't filter by champion, so every game costs a request. Five players
 /// nobody looked up before take about 85 on the match host (account, match
 /// ids, 15 matches each), which fits a development key's 100 per 2 minutes;
-/// 20 games would not.
+/// 20 games would not. The enemies of a game get [`FORM_GAMES`], because ten
+/// players with 15 games each would take 170.
 pub const RECENT_GAMES: u32 = 15;
 
 const ACCOUNT_TTL: Duration = Duration::from_secs(24 * 60 * 60);

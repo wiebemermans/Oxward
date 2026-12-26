@@ -10,7 +10,7 @@ policy pages, so check again before a release.
 | Feature | Own use | Public release |
 | --- | --- | --- |
 | Champ select, live panel, overlay, rune and item set import | nothing | nothing, it is all local |
-| Rank, mastery, form, win rate over 15 games | development or personal key | production key and a proxy |
+| Rank, mastery, form, win rate (over 15 games, 5 for enemies) | development or personal key | production key and a proxy |
 | Builds and matchups | a script that samples matches | the same script on a server |
 | Season win rates for everyone | not feasible | production key and stored matches |
 

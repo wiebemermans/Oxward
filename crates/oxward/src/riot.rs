@@ -24,21 +24,28 @@ pub const PLATFORM_VAR: &str = "OXWARD_PLATFORM";
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Wanted {
     pub queue: Option<i64>,
+    /// Your team first, then the enemies of a game.
     pub players: Vec<RiotId>,
+    /// How many of `players`, from the front, are on your team. Only they get
+    /// [`RECENT_GAMES`]; the others stay at [`FORM_GAMES`], to fit the key's
+    /// rate limit (docs/riot-api.md).
+    pub allies: usize,
 }
 
 impl Wanted {
     /// The allies the game shows by name. Hidden players are never included,
     /// so they are never looked up.
     pub fn from_session(session: &Session) -> Self {
+        let players: Vec<RiotId> = session
+            .my_team
+            .iter()
+            .filter(|p| p.lookup_allowed())
+            .map(|p| RiotId::new(&p.game_name, &p.tag_line))
+            .collect();
         Self {
             queue: (session.queue_id > 0).then_some(session.queue_id),
-            players: session
-                .my_team
-                .iter()
-                .filter(|p| p.lookup_allowed())
-                .map(|p| RiotId::new(&p.game_name, &p.tag_line))
-                .collect(),
+            allies: players.len(),
+            players,
         }
     }
 }
@@ -245,8 +252,9 @@ impl Riot {
 }
 
 /// Looks up whoever is wanted: rank and mastery for everyone first, then
-/// everyone's form, then the older games behind the win rates. When the wanted players change, the lookup under way is
-/// dropped and a new pass starts; the caches make that cheap.
+/// everyone's form, then the older games behind the win rates of the allies.
+/// When the wanted players change, the lookup under way is dropped and a new
+/// pass starts; the caches make that cheap.
 async fn run(
     mut lookup: PlayerLookup,
     mut wanted: watch::Receiver<Wanted>,
@@ -307,8 +315,12 @@ async fn pass(
         }
     }
 
-    for count in [FORM_GAMES, RECENT_GAMES] {
-        for (id, slot) in current.players.iter().zip(&mut infos) {
+    let stages = [
+        (FORM_GAMES, current.players.len()),
+        (RECENT_GAMES, current.allies),
+    ];
+    for (count, players) in stages {
+        for (id, slot) in current.players.iter().zip(&mut infos).take(players) {
             let Some(info) = slot else { continue };
             let result = tokio::select! {
                 changed = wanted.changed() => return if changed.is_ok() { Pass::Changed } else { Pass::Stop },
@@ -432,6 +444,7 @@ mod tests {
             Wanted {
                 queue: Some(420),
                 players: names.iter().map(|(n, t)| RiotId::new(*n, *t)).collect(),
+                allies: names.len(),
             }
         }
 
@@ -464,8 +477,9 @@ mod tests {
             assert_eq!(info.recent, Some(vec![]));
         }
 
-        /// Two premades who played the same 20 games.
-        async fn server_with_games() -> MockServer {
+        /// Two premades who played the same games. Expects requests for
+        /// `loaded` of those, checked when the server is dropped.
+        async fn server_with_games(loaded: u32) -> MockServer {
             let server = MockServer::start().await;
             for (name, puuid) in [("Duo", "puuid-1"), ("Fast", "puuid-2")] {
                 Mock::given(path_regex(format!(
@@ -494,7 +508,7 @@ mod tests {
                         {"puuid": "puuid-2", "championId": 222, "win": true},
                     ]}
                 })))
-                .expect(u64::from(RECENT_GAMES))
+                .expect(u64::from(loaded))
                 .mount(&server)
                 .await;
             server
@@ -502,7 +516,7 @@ mod tests {
 
         #[tokio::test]
         async fn older_games_come_after_everyones_form() {
-            let server = server_with_games().await;
+            let server = server_with_games(RECENT_GAMES).await;
             let (wanted_tx, mut updates, _task) = start(&server);
             wanted_tx
                 .send(wanted(&[("Duo", "TAG1"), ("Fast", "TAG2")]))
@@ -532,6 +546,27 @@ mod tests {
                 Update::Player(_, info) if info.recent.is_none()));
             assert!(matches!(next(&mut updates).await,
                 Update::Player(_, info) if info.recent.as_ref().is_some_and(|g| g.len() == 15)));
+        }
+
+        /// Ten players with 15 games each would go over the key's limit.
+        #[tokio::test]
+        async fn an_enemy_gets_no_older_games() {
+            let server = server_with_games(FORM_GAMES).await;
+            let (wanted_tx, mut updates, _task) = start(&server);
+            let enemy = Wanted {
+                allies: 0,
+                ..wanted(&[("Fast", "TAG2")])
+            };
+            wanted_tx.send(enemy).unwrap();
+
+            for games in [None, Some(5)] {
+                let Update::Player(_, info) = next(&mut updates).await else {
+                    panic!("expected player info");
+                };
+                assert_eq!(info.recent.map(|games| games.len()), games);
+            }
+            let more = tokio::time::timeout(Duration::from_millis(300), updates.recv()).await;
+            assert!(more.is_err(), "nothing after the form");
         }
 
         #[tokio::test]

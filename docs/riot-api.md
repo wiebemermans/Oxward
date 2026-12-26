@@ -44,20 +44,24 @@ marked as such.
   Riot's paths (`{base}/{host}{path}`, `Target::Base`), so the proxy needs no
   rewrite. A cheap VPS would do, or a home server behind a tunnel.
 
-## What a champ select costs
+## What a lookup costs
 
 Five allies nobody looked up before take about 85 requests on the match host:
 5 accounts, 5 match lists and 75 matches. That is why Oxward loads 15 games per
 ally: 20 would go over 100.
 
-A game in which all ten names show (the enemy team counts too) takes twice
-that on the same host: 10 accounts, 10 match lists and up to 150 matches, 170
-requests, plus 10 ranks and 10 masteries on the platform host. That is over a
-development or personal key's 100 per 2 minutes. Oxward then waits for room:
-rank, mastery and everyone's last 5 games (70 requests on the match host) come
-first, and part of the older games arrives some 2 minutes later, or later still
-when the champ select just before used up part of the limit. Players already
-looked up and matches they share cost nothing again.
+In a game all ten names can show. **Decided on 2026-12-26: an enemy gets 5 games,
+an ally 15.** With 15 for everyone the match host would get 170 requests, far
+over a development or personal key's 100 per 2 minutes. Now:
+
+- After a champ select, the allies are known already. The five enemies cost some
+  35 requests: 5 accounts, 5 match lists and 25 matches.
+- When Oxward starts during a game, everyone is new: 120 requests. Rank, mastery
+  and everyone's last 5 games come first (70 on the match host). Some of the
+  allies' older games then wait for room, up to 2 minutes.
+
+Ranks and masteries go to the platform host, which has its own limit. Players
+already looked up and matches they share cost nothing again.
 
 The API has no win rate per champion, can't filter matches by champion, and
 has no matchup statistics. All of that has to be counted from matches, at one

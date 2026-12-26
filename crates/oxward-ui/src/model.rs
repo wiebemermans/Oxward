@@ -385,7 +385,8 @@ pub struct PlayerStats {
     /// first. `None` until loaded.
     pub recent: Option<Vec<bool>>,
     /// Results on the shown champion, if they played it lately. These look
-    /// further back than `recent` once the older games have loaded.
+    /// further back than `recent` once the older games have loaded, which only
+    /// happens for allies.
     pub on_champion: Option<ChampionStats>,
 }
 
