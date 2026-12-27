@@ -110,7 +110,7 @@ async fn the_key_never_shows_in_errors_or_debug() {
         .get::<Value>(Platform::Euw1, "test", "/x")
         .await
         .unwrap_err();
-    assert!(matches!(e, Error::Json(_)), "{e}");
+    assert!(matches!(e, Error::Json { .. }), "{e}");
     for text in [e.to_string(), format!("{e:?}"), format!("{client:?}")] {
         assert!(!text.contains(KEY), "{text}");
     }

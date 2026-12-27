@@ -14,7 +14,7 @@ Options:
                        builds have no console)
       --replay <FILE>  Play a recording instead of following the client
       --speed <N>      Replay speed in events per second (default 1)
-      --demo           Show made-up player data in the replay
+      --demo           Show made-up ranks, icons and prices in the replay
   -h, --help           Print this help";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -27,7 +27,7 @@ pub struct Args {
     pub replay: Option<PathBuf>,
     /// Replay pace in events per second; positive and finite.
     pub speed: f64,
-    /// Made-up rank, mastery and recent games. Replay only.
+    /// Made-up player data, icons and item prices. Replay only.
     pub demo: bool,
     /// Print the usage and quit.
     pub help: bool,

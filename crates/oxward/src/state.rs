@@ -2,38 +2,84 @@
 //! never see this directly: they get a [`Snapshot`], built here, which is
 //! the one place that decides what may be shown about a player.
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use oxward_lcu::LcuEvent;
 use oxward_lcu::champ_select::{self, Champions, Player, Session};
+use oxward_lcu::{LcuEvent, gameflow, live};
 use oxward_riot::league::{FLEX_QUEUE_ID, LeagueEntry, RANKED_FLEX};
-use oxward_riot::players::{PlayerInfo, RiotId};
+use oxward_riot::players::{FORM_GAMES, PlayerInfo, RiotId};
 use oxward_ui::model::{
-    Ally, ChampSelect, Champion, ChampionStats, Client, Enemy, Icon, Lookup, Mastery, Phase,
-    PlayerStats, Position, Rank, RiotStatus, Snapshot, Source, Timer,
+    Ally, ChampSelect, Champion, ChampionStats, Client, Enemy, Game, GamePlayer, Icon, Item,
+    Lookup, Mastery, Phase, Picture, PlayerStats, Position, Rank, RankedQueue, RiotStatus, Side,
+    Snapshot, Source, Team, Timer,
 };
+use serde_json::Value;
 use tracing::debug;
 
+use crate::icons::Shop;
 use crate::riot::Wanted;
 
 pub const GAMEFLOW_PHASE_PATH: &str = "/lol-gameflow/v1/gameflow-phase";
 
+/// The modes whose games Oxward follows: known ones with two teams. TFT stays
+/// out because Riot forbids scouting during a game, Arena and Swarm because
+/// they have no two teams, and a mode this version doesn't know to be safe.
+const GAME_MODES: [&str; 11] = [
+    "CLASSIC",
+    "SWIFTPLAY",
+    "ARAM",
+    // ARAM: Mayhem.
+    "KIWI",
+    "URF",
+    "ARURF",
+    "ONEFORALL",
+    "ULTBOOK",
+    "NEXUSBLITZ",
+    "BRAWL",
+    "PRACTICETOOL",
+];
+
+/// The game going on, or the last that was seen of one that just ended.
+struct RunningGame {
+    /// Kept from the start: the client forgets it after the game.
+    queue: Option<i64>,
+    /// In a fixed order, whatever the game's reply does.
+    players: Vec<live::Player>,
+}
+
+impl RunningGame {
+    fn team(&self, wanted: Side) -> impl Iterator<Item = &live::Player> {
+        self.players
+            .iter()
+            .filter(move |p| side(&p.team) == Some(wanted))
+    }
+}
+
 pub struct State {
     champions: Champions,
     connected: bool,
+    /// Who is signed in, once known.
+    me: Option<RiotId>,
     phase: Option<Phase>,
+    /// The queue and mode being played.
+    flow: gameflow::Session,
     /// The champ select going on, and when the client last reported it.
     session: Option<(Session, Instant)>,
-    /// Riot API data for the allies of this champ select; `None` when the
-    /// lookup failed.
+    game: Option<RunningGame>,
+    /// Riot API data for the players on screen; `None` when the lookup
+    /// failed.
     players: HashMap<RiotId, Option<PlayerInfo>>,
     riot: RiotStatus,
-    /// Champion icons fetched so far, kept for the whole run. Behind an
+    /// Icons fetched so far, kept for the whole run. Behind an
     /// `Arc` so a snapshot is one pointer clone; adding an icon copies the
     /// map (of pointers to pixels) only while a snapshot still holds it.
-    icons: Arc<HashMap<i64, Icon>>,
+    icons: Arc<HashMap<Picture, Icon>>,
+    /// What each item costs, and which ones are boots. Empty until the
+    /// client's item list is in, then kept like the icons.
+    shop: Shop,
     source: Source,
     demo: bool,
 }
@@ -43,11 +89,15 @@ impl State {
         Self {
             champions,
             connected: false,
+            me: None,
             phase: None,
+            flow: gameflow::Session::default(),
             session: None,
+            game: None,
             players: HashMap::new(),
             riot: RiotStatus::default(),
             icons: Arc::default(),
+            shop: Shop::default(),
             source: Source::default(),
             demo: false,
         }
@@ -62,9 +112,14 @@ impl State {
         self.riot = riot;
     }
 
-    /// A champion's icon arrived.
-    pub fn icon(&mut self, id: i64, icon: Icon) {
-        Arc::make_mut(&mut self.icons).insert(id, icon);
+    /// An icon arrived.
+    pub fn icon(&mut self, picture: Picture, icon: Icon) {
+        Arc::make_mut(&mut self.icons).insert(picture, icon);
+    }
+
+    /// What the client's item list says arrived.
+    pub fn set_shop(&mut self, shop: Shop) {
+        self.shop = shop;
     }
 
     /// Live client or a replay; views label what isn't live.
@@ -86,8 +141,21 @@ impl State {
     /// The client closed: forget everything about it.
     pub fn disconnected(&mut self) {
         self.connected = false;
+        self.me = None;
         self.phase = None;
+        self.flow = gameflow::Session::default();
+        self.game = None;
         self.end_champ_select();
+    }
+
+    /// The client said who is signed in.
+    pub fn set_me(&mut self, me: RiotId) {
+        self.me = Some(me);
+    }
+
+    /// Whether to ask the client who is signed in.
+    pub fn needs_me(&self) -> bool {
+        self.connected && self.me.is_none()
     }
 
     pub fn handle(&mut self, event: &LcuEvent) {
@@ -98,25 +166,101 @@ impl State {
                 }
             }
             champ_select::SESSION_PATH if event.is_delete() => self.end_champ_select(),
-            champ_select::SESSION_PATH => match serde_json::from_value(event.data.clone()) {
-                Ok(session) => self.champ_select(session),
-                Err(e) => debug!("could not read champ select update: {e}"),
-            },
+            champ_select::SESSION_PATH => {
+                if let Some(session) = read(event, serde_json::from_value) {
+                    self.champ_select(session);
+                }
+            }
+            gameflow::SESSION_PATH => {
+                if let Some(flow) = read(event, serde_json::from_value) {
+                    self.gameflow(flow);
+                }
+            }
+            // Only in a recording: live, the lists come from the game itself.
+            live::PLAYER_LIST_PATH => {
+                if let Some(players) = read(event, serde_json::from_value) {
+                    self.game_players(players);
+                }
+            }
             _ => {}
         }
     }
 
     pub fn set_phase(&mut self, phase: &str) {
-        self.phase = Some(phase_from_client(phase));
+        let phase = phase_from_client(phase);
+        let shows = shows_game(&phase);
+        self.phase = Some(phase);
+        if !shows {
+            self.game = None;
+            self.forget_unwanted();
+        }
+    }
+
+    /// The queue or mode changed.
+    pub fn gameflow(&mut self, flow: gameflow::Session) {
+        self.flow = flow;
     }
 
     pub fn champ_select(&mut self, session: Session) {
+        // The client is asked who is signed in, but a recording can't be.
+        if self.me.is_none() {
+            self.me = session
+                .my_team
+                .iter()
+                .find(|p| p.cell_id == session.local_player_cell_id)
+                .filter(|p| p.lookup_allowed())
+                .map(|p| RiotId::new(&p.game_name, &p.tag_line));
+        }
         self.session = Some((session, Instant::now()));
     }
 
-    /// Riot API data for one ally arrived.
+    /// Whether to ask the game for its players.
+    pub fn wants_game(&self) -> bool {
+        self.phase == Some(Phase::InGame) && self.follows_mode()
+    }
+
+    fn follows_mode(&self) -> bool {
+        GAME_MODES.contains(&self.flow.mode())
+    }
+
+    /// The game's list of players arrived. An empty one means that the game is
+    /// still loading; a late one, for a game already left, is ignored.
+    pub fn game_players(&mut self, mut players: Vec<live::Player>) {
+        let known_teams = players.iter().all(|p| side(&p.team).is_some());
+        if players.is_empty()
+            || !known_teams
+            || !self.follows_mode()
+            || !self.phase.as_ref().is_some_and(shows_game)
+        {
+            return;
+        }
+        // The reply changes its order during the game. Without a fixed one,
+        // that would start the lookups over. Of the rows that look alike, the
+        // own one comes first and the others go by the name on the scoreboard.
+        // Hidden players keep the order of the reply: nothing about them may
+        // depend on their name.
+        players.sort_by_cached_key(|p| {
+            let shown = p.riot_id();
+            let champion = p.champion_name.clone();
+            (
+                position_order(&p.position),
+                champion,
+                !self.is_me(p),
+                shown.is_none(),
+                shown,
+            )
+        });
+        let queue = match &self.game {
+            Some(game) => game.queue,
+            None => self.flow.queue(),
+        };
+        self.game = Some(RunningGame { queue, players });
+        self.forget_unwanted();
+    }
+
+    /// Riot API data for one player arrived.
     pub fn player_info(&mut self, id: RiotId, mut info: PlayerInfo) {
-        if !self.in_session(&id) {
+        if !self.is_wanted(&id) {
             return;
         }
         // A new pass (after the team changed) sends rank and mastery before
@@ -130,9 +274,9 @@ impl State {
         self.players.insert(id, Some(info));
     }
 
-    /// One ally couldn't be looked up.
+    /// One player couldn't be looked up.
     pub fn player_unavailable(&mut self, id: RiotId) {
-        if self.in_session(&id) && !matches!(self.players.get(&id), Some(Some(_))) {
+        if self.is_wanted(&id) && !matches!(self.players.get(&id), Some(Some(_))) {
             self.players.insert(id, None);
         }
     }
@@ -141,63 +285,141 @@ impl State {
         self.session.is_some()
     }
 
-    fn in_session(&self, id: &RiotId) -> bool {
-        self.session
-            .as_ref()
-            .is_some_and(|(s, _)| Wanted::from_session(s).players.contains(id))
+    fn is_wanted(&self, id: &RiotId) -> bool {
+        self.wanted().players.contains(id)
     }
 
-    /// The allies to look up: those the game shows by name.
+    /// Drops the lookups of players who are no longer on screen. The others
+    /// stay: when champ select turns into a game with the same players, nobody
+    /// asks for them again.
+    fn forget_unwanted(&mut self) {
+        // Champ select ends before the game has a list of players.
+        if self.session.is_none() && self.game.is_none() && self.wants_game() {
+            return;
+        }
+        let wanted = self.wanted().players;
+        self.players.retain(|id, _| wanted.contains(id));
+    }
+
+    /// The players to look up, those of champ select or else of the game: only
+    /// the ones the game shows by name.
     pub fn wanted(&self) -> Wanted {
-        self.session
-            .as_ref()
-            .map(|(s, _)| Wanted::from_session(s))
-            .unwrap_or_default()
-    }
-
-    /// The allies to look up, each with the champion they show (0 for
-    /// none). Same gate as [`wanted`](Self::wanted): hidden players are not
-    /// in it.
-    pub fn wanted_champions(&self) -> Vec<(RiotId, i64)> {
-        self.session
-            .as_ref()
-            .map(|(s, _)| {
-                s.my_team
-                    .iter()
-                    .filter(|p| p.lookup_allowed())
-                    .map(|p| (RiotId::new(&p.game_name, &p.tag_line), p.shown_champion().0))
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    /// The champions the screen shows, to fetch icons for: the allies' (hovered
-    /// or locked) first, then the locked enemies, then the bans. Each once.
-    pub fn wanted_icons(&self) -> Vec<i64> {
-        let Some((session, _)) = &self.session else {
-            return Vec::new();
+        if let Some((session, _)) = &self.session {
+            return Wanted::from_session(session);
+        }
+        let Some(game) = &self.game else {
+            return Wanted::default();
         };
-        let allies = session.my_team.iter().map(|p| p.shown_champion().0);
-        let enemies = session.their_team.iter().map(|p| p.champion_id);
-        let bans = session
-            .bans
-            .my_team_bans
-            .iter()
-            .chain(&session.bans.their_team_bans)
-            .copied();
-        let mut ids = Vec::new();
-        // 0 and -1 mean "no champion", the same test as `champion` below.
-        for id in allies.chain(enemies).chain(bans).filter(|id| *id > 0) {
-            if !ids.contains(&id) {
-                ids.push(id);
+        Wanted {
+            queue: game.queue,
+            players: self
+                .in_screen_order(game)
+                .filter_map(|player| self.shown_in_game(player))
+                .collect(),
+            games: false,
+        }
+    }
+
+    /// The players to look up, each with the champion they show (0 for
+    /// none). Same gate and order as [`wanted`](Self::wanted): hidden players
+    /// are not in it.
+    pub fn wanted_champions(&self) -> Vec<(RiotId, i64)> {
+        if let Some((session, _)) = &self.session {
+            return session
+                .my_team
+                .iter()
+                .filter(|p| p.lookup_allowed())
+                .map(|p| (RiotId::new(&p.game_name, &p.tag_line), p.shown_champion().0))
+                .collect();
+        }
+        let players = self.game.iter().flat_map(|game| self.in_screen_order(game));
+        players
+            .filter_map(|p| Some((self.shown_in_game(p)?, self.champion_id(p))))
+            .collect()
+    }
+
+    /// The icons the screen shows, in the order to fetch them, each once. In
+    /// champ select the allies' (hovered or locked) first, then the locked
+    /// enemies, then the bans. In a game the champions, then the items.
+    pub fn wanted_icons(&self) -> Vec<Picture> {
+        let mut pictures = Vec::new();
+        // 0 and -1 mean "nothing", the same test as `champion` below.
+        let mut add = |id: i64, picture: fn(i64) -> Picture| {
+            if id > 0 && !pictures.contains(&picture(id)) {
+                pictures.push(picture(id));
+            }
+        };
+        if let Some((session, _)) = &self.session {
+            let allies = session.my_team.iter().map(|p| p.shown_champion().0);
+            let enemies = session.their_team.iter().map(|p| p.champion_id);
+            let bans = session.shown_bans();
+            let bans = bans.my_team_bans.iter().chain(&bans.their_team_bans);
+            for id in allies.chain(enemies).chain(bans.copied()) {
+                add(id, Picture::Champion);
+            }
+        } else if let Some(game) = &self.game {
+            for player in self.in_screen_order(game) {
+                add(self.champion_id(player), Picture::Champion);
+            }
+            for item in self.in_screen_order(game).flat_map(|p| &p.items) {
+                add(item.item_id, Picture::Item);
             }
         }
-        ids
+        pictures
     }
 
-    fn end_champ_select(&mut self) {
+    pub fn end_champ_select(&mut self) {
         self.session = None;
-        self.players.clear();
+        self.forget_unwanted();
+    }
+
+    fn is_me(&self, player: &live::Player) -> bool {
+        self.me
+            .as_ref()
+            .is_some_and(|me| player.is_account(&me.game_name, &me.tag_line))
+    }
+
+    /// Who a player in the game is, for their name and their lookup. The one
+    /// gate for both: `None` unless the game shows it. It always shows you your
+    /// own name, also while the others' are hidden.
+    fn shown_in_game(&self, player: &live::Player) -> Option<RiotId> {
+        if self.is_me(player) {
+            return self.me.clone();
+        }
+        player.shown_id().map(|(name, tag)| RiotId::new(name, tag))
+    }
+
+    /// The signed-in player's side; `None` while Oxward doesn't know who that
+    /// is.
+    fn my_side(&self, game: &RunningGame) -> Option<Side> {
+        let me = game.players.iter().find(|p| self.is_me(p));
+        me.and_then(|p| side(&p.team))
+    }
+
+    /// The two sides, the signed-in player's first.
+    fn sides(&self, game: &RunningGame) -> [Side; 2] {
+        match self.my_side(game) {
+            Some(Side::Red) => [Side::Red, Side::Blue],
+            _ => [Side::Blue, Side::Red],
+        }
+    }
+
+    /// Everyone in the game, team by team.
+    fn in_screen_order<'a>(
+        &self,
+        game: &'a RunningGame,
+    ) -> impl Iterator<Item = &'a live::Player> + use<'a> {
+        self.sides(game)
+            .into_iter()
+            .flat_map(|side| game.team(side))
+    }
+
+    /// 0 when Oxward doesn't know the champion.
+    fn champion_id(&self, player: &live::Player) -> i64 {
+        player
+            .champion_key()
+            .and_then(|alias| self.champions.id_by_alias(alias))
+            .unwrap_or(0)
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -212,6 +434,11 @@ impl State {
                 .session
                 .as_ref()
                 .map(|(session, at)| self.champ_select_snapshot(session, *at)),
+            game: self
+                .game
+                .as_ref()
+                .filter(|_| self.session.is_none())
+                .map(|game| self.game_snapshot(game)),
             source: self.source.clone(),
             demo: self.demo,
             icons: Arc::clone(&self.icons),
@@ -221,7 +448,8 @@ impl State {
     fn champ_select_snapshot(&self, session: &Session, at: Instant) -> ChampSelect {
         let queue = (session.queue_id > 0).then_some(session.queue_id);
         let left = u64::try_from(session.timer.adjusted_time_left_in_phase).unwrap_or(0);
-        let bans = |ids: &[i64]| ids.iter().filter_map(|id| self.champion(*id)).collect();
+        let bans = session.shown_bans();
+        let champions = |ids: &[i64]| ids.iter().filter_map(|id| self.champion(*id)).collect();
         ChampSelect {
             queue,
             timer: Timer {
@@ -229,8 +457,8 @@ impl State {
                 left: Duration::from_millis(left),
                 at,
             },
-            my_bans: bans(&session.bans.my_team_bans),
-            their_bans: bans(&session.bans.their_team_bans),
+            my_bans: champions(&bans.my_team_bans),
+            their_bans: champions(&bans.their_team_bans),
             allies: session
                 .my_team
                 .iter()
@@ -257,19 +485,119 @@ impl State {
             me: player.cell_id == me,
             // The one gate for names: `None` unless the game shows it.
             riot_id: player.riot_id(),
-            lookup: self.lookup(player, champion_id, queue),
+            lookup: self.lookup(
+                player
+                    .lookup_allowed()
+                    .then(|| RiotId::new(&player.game_name, &player.tag_line)),
+                champion_id,
+                queue,
+            ),
         }
     }
 
-    fn lookup(&self, player: &Player, champion_id: i64, queue: Option<i64>) -> Lookup {
-        let lookups_on = matches!(self.riot, RiotStatus::Starting | RiotStatus::On(_));
-        if !lookups_on || !player.lookup_allowed() {
-            return Lookup::Off;
+    fn game_snapshot(&self, game: &RunningGame) -> Game {
+        let my_side = self.my_side(game);
+        Game {
+            queue: game.queue,
+            teams: self.sides(game).map(|side| Team {
+                side,
+                players: game
+                    .team(side)
+                    .map(|p| self.game_player(p, my_side == Some(side), game.queue))
+                    .collect(),
+            }),
         }
-        match self
-            .players
-            .get(&RiotId::new(&player.game_name, &player.tag_line))
-        {
+    }
+
+    /// `ally` is only true when Oxward knows that they are on your team.
+    fn game_player(&self, player: &live::Player, ally: bool, queue: Option<i64>) -> GamePlayer {
+        let champion_id = self.champion_id(player);
+        let id = self.shown_in_game(player);
+        GamePlayer {
+            position: position_from_client(&player.position),
+            champion: self.champion(champion_id).or_else(|| {
+                (!player.champion_name.is_empty()).then(|| Champion {
+                    id: 0,
+                    name: player.champion_name.clone(),
+                })
+            }),
+            me: self.is_me(player),
+            bot: player.is_bot,
+            riot_id: id.as_ref().map(RiotId::to_string),
+            lookup: without_games(self.lookup(id, champion_id, queue)),
+            level: count(player.level),
+            dead: player.is_dead,
+            kills: count(player.scores.kills),
+            deaths: count(player.scores.deaths),
+            assists: count(player.scores.assists),
+            creep_score: count(player.scores.creep_score),
+            // Far too low for the enemy jungler: 20 where the scoreboard said
+            // 105. Your own team's is right (docs/recording.md).
+            creep_score_is_minimum: !ally
+                && position_from_client(&player.position) == Position::Jungle,
+            items: self.items(player),
+            item_value: self.item_value(player),
+            item_value_missing: self.item_value_missing(player),
+        }
+    }
+
+    /// The most expensive first, as on the scoreboard, so the two are easy to
+    /// compare. Items that cost the same, or whose price isn't known, stay in
+    /// the order of their slots.
+    fn items(&self, player: &live::Player) -> Vec<Item> {
+        let mut items: Vec<Item> = player
+            .items
+            .iter()
+            .map(|item| Item {
+                id: item.item_id,
+                name: item.display_name.clone(),
+                slot: count(item.slot),
+                count: count(item.count),
+            })
+            .collect();
+        let price = |item: &Item| self.shop.prices.get(&item.id).copied().unwrap_or(0);
+        items.sort_by_key(|item| (Reverse(price(item)), item.slot));
+        items
+    }
+
+    /// What everything the player holds costs in the shop. `None` until the
+    /// prices are in, or when one of the items has no known price: the sum
+    /// would be too low, and nobody could tell.
+    fn item_value(&self, player: &live::Player) -> Option<u32> {
+        if self.shop.prices.is_empty() {
+            return None;
+        }
+        player.items.iter().try_fold(0_u32, |sum, item| {
+            let price = self.shop.prices.get(&item.item_id)?;
+            // An item that is there counts, even if the game stops saying how
+            // many there are.
+            let number = count(item.count).max(1);
+            Some(sum.saturating_add(price.saturating_mul(number)))
+        })
+    }
+
+    /// How much [`item_value`](Self::item_value) may be too low at most. The
+    /// role quest moves a bot laner's boots to a slot that the game's API leaves
+    /// out (docs/recording.md). Boots that aren't in the list may be there, or
+    /// not bought yet: the API doesn't tell the two apart. So it is the price of
+    /// the most expensive pair.
+    fn item_value_missing(&self, player: &live::Player) -> u32 {
+        let Shop { prices, boots } = &self.shop;
+        let has_boots = player.items.iter().any(|i| boots.contains(&i.item_id));
+        if position_from_client(&player.position) != Position::Bottom || has_boots {
+            return 0;
+        }
+        let known = boots.iter().filter_map(|id| prices.get(id));
+        known.copied().max().unwrap_or(u32::MAX)
+    }
+
+    /// `id` is `None` for a player who may not be looked up.
+    fn lookup(&self, id: Option<RiotId>, champion_id: i64, queue: Option<i64>) -> Lookup {
+        let lookups_on = matches!(self.riot, RiotStatus::Starting | RiotStatus::On(_));
+        let Some(id) = id.filter(|_| lookups_on) else {
+            return Lookup::Off;
+        };
+        match self.players.get(&id) {
             None => Lookup::Loading,
             Some(None) => Lookup::Failed,
             Some(Some(info)) => Lookup::Done(player_stats(info, champion_id, queue)),
@@ -289,7 +617,34 @@ impl State {
     }
 }
 
-/// What to show about one ally while they show `champion_id` in `queue`.
+/// The data of an event, or `None` with a line in the log. `Error` leaves out
+/// what serde's own message could quote from it.
+fn read<T>(event: &LcuEvent, parse: fn(Value) -> serde_json::Result<T>) -> Option<T> {
+    parse(event.data.clone())
+        .map_err(|e| debug!("{}: {}", event.uri, oxward_lcu::Error::from(e)))
+        .ok()
+}
+
+/// The phases in which the scoreboard is on screen: during a game, and after it
+/// until the player leaves the post-game screens.
+fn shows_game(phase: &Phase) -> bool {
+    matches!(phase, Phase::InGame | Phase::Reconnect | Phase::PostGame)
+}
+
+fn side(team: &str) -> Option<Side> {
+    match team {
+        "ORDER" => Some(Side::Blue),
+        "CHAOS" => Some(Side::Red),
+        _ => None,
+    }
+}
+
+/// The game's numbers are never negative; if one is, it is no number to show.
+fn count(number: i64) -> u32 {
+    u32::try_from(number).unwrap_or(0)
+}
+
+/// What to show about one player while they show `champion_id` in `queue`.
 fn player_stats(info: &PlayerInfo, champion_id: i64, queue: Option<i64>) -> PlayerStats {
     let shown = (champion_id > 0).then_some(champion_id);
     PlayerStats {
@@ -299,10 +654,13 @@ fn player_stats(info: &PlayerInfo, champion_id: i64, queue: Option<i64>) -> Play
             level: m.champion_level,
             points: m.champion_points,
         }),
-        recent: info
-            .recent
-            .as_ref()
-            .map(|games| games.iter().map(|g| g.win).collect()),
+        recent: info.recent.as_ref().map(|games| {
+            games
+                .iter()
+                .take(FORM_GAMES as usize)
+                .map(|g| g.win)
+                .collect()
+        }),
         on_champion: shown
             .and_then(|id| info.champion_stats(id))
             .map(|s| ChampionStats {
@@ -311,19 +669,42 @@ fn player_stats(info: &PlayerInfo, champion_id: i64, queue: Option<i64>) -> Play
                 kills: s.kills,
                 deaths: s.deaths,
                 assists: s.assists,
+                out_of: info.recent.as_ref().map_or(0, Vec::len),
             }),
     }
 }
 
-/// "(flex)" only shows outside the flex queue, where it isn't obvious.
+/// Recent games help to choose a champion, but not any more once the game is
+/// on. The allies' are still known from champ select; the enemies' would have
+/// to be looked up.
+fn without_games(lookup: Lookup) -> Lookup {
+    match lookup {
+        Lookup::Done(stats) => Lookup::Done(PlayerStats {
+            recent: None,
+            on_champion: None,
+            ..stats
+        }),
+        other => other,
+    }
+}
+
+/// Says which queue the rank is from when it isn't the obvious one.
 fn rank(entry: Option<&LeagueEntry>, queue: Option<i64>) -> Rank {
+    let expected = match queue {
+        Some(FLEX_QUEUE_ID) => RankedQueue::Flex,
+        _ => RankedQueue::Solo,
+    };
+    let from = |entry: &LeagueEntry| match entry.queue_type.as_str() {
+        RANKED_FLEX => RankedQueue::Flex,
+        _ => RankedQueue::Solo,
+    };
     match entry {
         None => Rank::Unranked,
         Some(entry) => Rank::Ranked {
             tier: entry.tier.clone(),
             division: entry.rank.clone(),
             lp: entry.league_points,
-            flex: entry.queue_type == RANKED_FLEX && queue != Some(FLEX_QUEUE_ID),
+            instead: Some(from(entry)).filter(|&queue| queue != expected),
         },
     }
 }
@@ -342,24 +723,41 @@ fn phase_from_client(phase: &str) -> Phase {
     }
 }
 
+/// Champ select says `top` and `` for none, the game `TOP` and `NONE`.
 fn position_from_client(position: &str) -> Position {
-    match position {
-        "" => Position::None,
+    match position.to_ascii_lowercase().as_str() {
+        "" | "none" => Position::None,
         "top" => Position::Top,
         "jungle" => Position::Jungle,
         "middle" => Position::Middle,
         "bottom" => Position::Bottom,
         "utility" => Position::Support,
-        other => Position::Other(other.to_owned()),
+        _ => Position::Other(position.to_owned()),
+    }
+}
+
+/// From top to support, the way the scoreboard lists a team.
+fn position_order(position: &str) -> u8 {
+    match position_from_client(position) {
+        Position::Top => 0,
+        Position::Jungle => 1,
+        Position::Middle => 2,
+        Position::Bottom => 3,
+        Position::Support => 4,
+        Position::Other(_) | Position::None => 5,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
+    use oxward_lcu::champ_select::ChampionSummary;
     use oxward_riot::league::RANKED_SOLO;
     use oxward_riot::mastery::ChampionMastery;
     use oxward_riot::players::GameResult;
     use oxward_ui::{format, text};
+    use serde_json::json;
 
     use super::*;
 
@@ -413,7 +811,7 @@ mod tests {
         let solo = entry(RANKED_SOLO, "GOLD", "II", 45);
         let flex = entry(RANKED_FLEX, "SILVER", "I", 10);
         let info = PlayerInfo {
-            ranks: Some(vec![solo, flex.clone()]),
+            ranks: Some(vec![solo.clone(), flex.clone()]),
             ..PlayerInfo::default()
         };
         let shown = |info: &PlayerInfo, queue| {
@@ -425,15 +823,24 @@ mod tests {
         assert_eq!(shown(&info, Some(400)).as_deref(), Some("Gold II 45 LP"));
         assert_eq!(shown(&info, None).as_deref(), Some("Gold II 45 LP"));
 
-        let flex_only = PlayerInfo {
-            ranks: Some(vec![flex]),
+        // Another queue's rank says more than "Unranked".
+        let only = |entry: &LeagueEntry| PlayerInfo {
+            ranks: Some(vec![entry.clone()]),
             ..PlayerInfo::default()
         };
-        assert_eq!(shown(&flex_only, Some(420)).as_deref(), Some("Unranked"));
+        for queue in [Some(420), Some(450), None] {
+            let shown = shown(&only(&flex), queue);
+            assert_eq!(shown.as_deref(), Some("Silver I 10 LP (flex)"));
+        }
         assert_eq!(
-            shown(&flex_only, Some(450)).as_deref(),
-            Some("Silver I 10 LP (flex)")
+            shown(&only(&solo), Some(440)).as_deref(),
+            Some("Gold II 45 LP (solo)")
         );
+        let unranked = PlayerInfo {
+            ranks: Some(vec![]),
+            ..PlayerInfo::default()
+        };
+        assert_eq!(shown(&unranked, Some(440)).as_deref(), Some("Unranked"));
     }
 
     #[test]
@@ -462,7 +869,16 @@ mod tests {
         state.player_info(RiotId::new("Player1", "TAG1"), info.clone());
         assert_eq!(
             text::ally_line(&only_ally(&state)).as_deref(),
-            Some("Gold II 45 LP · Ahri M7 312k · WWLWL · Ahri 2 games 6.0/3.0/8.0")
+            Some("Gold II 45 LP · Ahri M7 312k · WWLWL · Ahri 1W 1L 6.0/3.0/8.0")
+        );
+
+        // Older games count for the champion, not for the form.
+        let mut more = info.clone();
+        more.recent.as_mut().unwrap().extend([game(103, true); 3]);
+        state.player_info(RiotId::new("Player1", "TAG1"), more);
+        assert_eq!(
+            text::ally_line(&only_ally(&state)).as_deref(),
+            Some("Gold II 45 LP · Ahri M7 312k · WWLWL · Ahri 5 games 80% 6.0/3.0/8.0")
         );
 
         // Nothing hovered: only rank and form.
@@ -545,16 +961,20 @@ mod tests {
         }
     }
 
+    fn champions(ids: &[i64]) -> Vec<Picture> {
+        ids.iter().copied().map(Picture::Champion).collect()
+    }
+
     #[test]
     fn wants_icons_for_what_the_screen_shows_and_nothing_else() {
         let session: Session = serde_json::from_str(SESSION_JSON).unwrap();
         let mut state = State::new(Champions::default());
-        assert_eq!(state.wanted_icons(), Vec::<i64>::new());
+        assert_eq!(state.wanted_icons(), []);
 
         state.champ_select(session);
         // The allies' (locked 266, hovered 64), then the enemy's 86, then the
         // bans; the empty ban (0) and the unpicked slots are left out.
-        assert_eq!(state.wanted_icons(), [266, 64, 86, 238, 157]);
+        assert_eq!(state.wanted_icons(), champions(&[266, 64, 86, 238, 157]));
 
         // A champion shown twice is wanted once.
         state.champ_select(
@@ -564,10 +984,29 @@ mod tests {
             )
             .unwrap(),
         );
-        assert_eq!(state.wanted_icons(), [5]);
+        assert_eq!(state.wanted_icons(), champions(&[5]));
+
+        // In a draft the bans are only in the actions. The hover isn't shown.
+        state.champ_select(
+            serde_json::from_str(
+                r#"{"actions": [[
+                    {"type": "ban", "championId": 7, "completed": true, "isAllyAction": true},
+                    {"type": "ban", "championId": 8, "completed": false, "isAllyAction": true},
+                    {"type": "ban", "championId": 9, "completed": true, "isAllyAction": false}
+                ]]}"#,
+            )
+            .unwrap(),
+        );
+        assert_eq!(state.wanted_icons(), champions(&[7, 9]));
+        let select = state.snapshot().champ_select.unwrap();
+        let ids = |bans: &[Champion]| bans.iter().map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(
+            (ids(&select.my_bans), ids(&select.their_bans)),
+            (vec![7], vec![9])
+        );
 
         state.disconnected();
-        assert_eq!(state.wanted_icons(), Vec::<i64>::new());
+        assert_eq!(state.wanted_icons(), []);
     }
 
     #[test]
@@ -576,10 +1015,10 @@ mod tests {
         let before = state.snapshot();
         assert!(before.icons.is_empty());
 
-        state.icon(266, icon(2));
+        state.icon(Picture::Champion(266), icon(2));
         // A snapshot already handed out keeps what it had.
         assert!(before.icons.is_empty());
-        assert_eq!(state.snapshot().icons[&266], icon(2));
+        assert_eq!(state.snapshot().icons[&Picture::Champion(266)], icon(2));
 
         // Icons outlive the client and the champ select.
         state.connected();
@@ -644,6 +1083,562 @@ mod tests {
         assert_eq!(snapshot.champ_select, None);
     }
 
+    mod game {
+        //! The running game: who is shown, looked up and marked as "you".
+
+        use oxward_ui::model::GamePlayer;
+
+        use super::*;
+
+        /// A row of the game's player list. `shown` is what the game puts on the
+        /// screen: the Riot ID, or the champion's name for a hidden player.
+        fn row(id: &str, shown: &str, team: &str, position: &str, champion: &str) -> Value {
+            let (name, tag) = id.split_once('#').unwrap();
+            json!({
+                "riotId": id, "riotIdGameName": name, "riotIdTagLine": tag, "summonerName": shown,
+                "team": team, "position": position, "championName": champion,
+                "rawChampionName": format!("game_character_displayname_{champion}"),
+                "level": 3, "scores": {"kills": 1, "deaths": 2, "assists": 3, "creepScore": 40},
+                "items": [{"itemID": 1001, "displayName": "Boots", "slot": 1, "count": 1}],
+            })
+        }
+
+        fn event(uri: &str, data: Value) -> LcuEvent {
+            LcuEvent {
+                uri: uri.into(),
+                event_type: "Update".into(),
+                data,
+            }
+        }
+
+        fn flow(mode: &str) -> LcuEvent {
+            let session = json!({"gameData": {"queue": {"id": 420, "gameMode": mode}}});
+            event(gameflow::SESSION_PATH, session)
+        }
+
+        fn list(rows: &[Value]) -> LcuEvent {
+            event(live::PLAYER_LIST_PATH, json!(rows))
+        }
+
+        /// In a ranked game with Riot lookups on, without a player list yet.
+        fn in_game(me: Option<&str>) -> State {
+            let mut state = State::new(Champions::from_summaries([
+                ChampionSummary {
+                    id: 103,
+                    name: "Ahri".into(),
+                    alias: "Ahri".into(),
+                },
+                ChampionSummary {
+                    id: 62,
+                    name: "Wukong".into(),
+                    alias: "MonkeyKing".into(),
+                },
+            ]));
+            state.connected();
+            state.set_riot(RiotStatus::On("euw1".into()));
+            if let Some((name, tag)) = me.and_then(|id| id.split_once('#')) {
+                state.set_me(RiotId::new(name, tag));
+            }
+            state.handle(&flow("CLASSIC"));
+            state.set_phase("InProgress");
+            state
+        }
+
+        /// Red against blue, with "me" on red, in no particular order.
+        fn four_shown() -> Vec<Value> {
+            vec![
+                row("Alice#A", "Alice#A", "ORDER", "JUNGLE", "Ahri"),
+                row("Bob#B", "Bob#B", "CHAOS", "UTILITY", "MonkeyKing"),
+                row("Carol#C", "Carol#C", "ORDER", "TOP", "Garen"),
+                row("Me#M", "Me#M", "CHAOS", "TOP", "Ahri"),
+            ]
+        }
+
+        fn players(state: &State) -> Vec<GamePlayer> {
+            let [first, second] = state.snapshot().game.expect("a game").teams;
+            first.players.into_iter().chain(second.players).collect()
+        }
+
+        fn names(ids: &[RiotId]) -> Vec<String> {
+            ids.iter().map(RiotId::to_string).collect()
+        }
+
+        #[test]
+        fn a_hidden_players_real_name_goes_nowhere() {
+            let mut state = in_game(Some("Me#M"));
+            state.handle(&list(&[
+                row("Sneaky#SNK", "Ahri", "ORDER", "TOP", "Ahri"),
+                row("Lurker#LRK", "Wukong", "CHAOS", "TOP", "MonkeyKing"),
+                row("Me#M", "Garen", "CHAOS", "JUNGLE", "Garen"),
+            ]));
+
+            // The game shows you your own name, so only that one is there.
+            assert_eq!(names(&state.wanted().players), ["Me#M"]);
+            let wanted: Vec<RiotId> = state.wanted_champions().into_iter().map(|w| w.0).collect();
+            assert_eq!(names(&wanted), ["Me#M"]);
+            for player in players(&state) {
+                assert_eq!(player.riot_id.is_some(), player.me);
+                assert_eq!(player.lookup == Lookup::Loading, player.me);
+            }
+            // Data that comes in for them anyway is dropped.
+            state.player_info(RiotId::new("Sneaky", "SNK"), PlayerInfo::default());
+            assert!(state.players.is_empty());
+
+            // What a view prints. The snapshot's own `Debug` leaves every name
+            // out, so it would prove nothing here.
+            let printed = text::game(&state.snapshot().game.expect("a game"));
+            assert!(printed.contains("Me#M"), "{printed}");
+            let shown: Vec<_> = players(&state).into_iter().map(|p| p.riot_id).collect();
+            let everything = format!("{shown:?} {printed}");
+            for secret in ["Sneaky", "SNK", "Lurker", "LRK"] {
+                assert!(!everything.contains(secret), "{secret}");
+            }
+        }
+
+        #[test]
+        fn without_a_known_account_nobody_is_you_and_your_hidden_row_stays_hidden() {
+            let mut state = in_game(None);
+            state.handle(&list(&[
+                row("Me#M", "Ahri", "CHAOS", "TOP", "Ahri"),
+                row("Alice#A", "Garen", "ORDER", "TOP", "Garen"),
+            ]));
+            assert!(state.wanted().players.is_empty());
+            for player in players(&state) {
+                assert_eq!((player.me, player.riot_id), (false, None));
+            }
+            assert_eq!(state.snapshot().game.unwrap().teams[0].side, Side::Blue);
+
+            // The client says who is signed in a moment later.
+            assert!(state.needs_me());
+            state.set_me(RiotId::new("Me", "M"));
+            assert!(!state.needs_me());
+            assert_eq!(names(&state.wanted().players), ["Me#M"]);
+            assert_eq!(state.snapshot().game.unwrap().teams[0].side, Side::Red);
+        }
+
+        #[test]
+        fn your_team_comes_first_by_position_whatever_the_order_of_the_list() {
+            let mut state = in_game(Some("Me#M"));
+            let mut rows = four_shown();
+            state.handle(&list(&rows));
+            let order = ["Me#M", "Bob#B", "Carol#C", "Alice#A"];
+            let wanted = state.wanted();
+            assert_eq!(wanted.queue, Some(420));
+            assert_eq!(names(&wanted.players), order);
+            assert!(!wanted.games);
+            let shown: Vec<_> = players(&state).into_iter().map(|p| p.riot_id).collect();
+            assert_eq!(shown, order.map(|id| Some(id.to_owned())));
+
+            // The same request, so the lookups don't start over.
+            for _ in 0..rows.len() {
+                rows.rotate_left(1);
+                state.handle(&list(&rows));
+                assert_eq!(state.wanted(), wanted);
+            }
+        }
+
+        #[test]
+        fn a_game_shows_no_recent_games() {
+            let mut state = in_game(Some("Me#M"));
+            state.handle(&list(&four_shown()));
+            let info = PlayerInfo {
+                ranks: Some(vec![]),
+                recent: Some(vec![GameResult {
+                    champion_id: 103,
+                    win: true,
+                    kills: 1,
+                    deaths: 1,
+                    assists: 1,
+                }]),
+                ..PlayerInfo::default()
+            };
+            state.player_info(RiotId::new("Me", "M"), info);
+            let shown = PlayerStats {
+                rank: Some(Rank::Unranked),
+                ..PlayerStats::default()
+            };
+            assert_eq!(players(&state)[0].lookup, Lookup::Done(shown));
+        }
+
+        #[test]
+        fn a_player_shows_what_the_scoreboard_does() {
+            let mut state = in_game(Some("Me#M"));
+            state.handle(&list(&four_shown()));
+            let all = players(&state);
+            let me = GamePlayer {
+                position: Position::Top,
+                champion: Some(Champion {
+                    id: 103,
+                    name: "Ahri".into(),
+                }),
+                me: true,
+                riot_id: Some("Me#M".into()),
+                lookup: Lookup::Loading,
+                level: 3,
+                kills: 1,
+                deaths: 2,
+                assists: 3,
+                creep_score: 40,
+                items: vec![Item {
+                    id: 1001,
+                    name: "Boots".into(),
+                    slot: 1,
+                    count: 1,
+                }],
+                ..GamePlayer::default()
+            };
+            assert_eq!(all[0], me);
+            // The alias differs from the name; an unknown one keeps the game's.
+            let champion = |n: usize| all[n].champion.clone().unwrap();
+            assert_eq!((champion(1).id, &*champion(1).name), (62, "Wukong"));
+            assert_eq!((champion(2).id, &*champion(2).name), (0, "Garen"));
+            // Champions first, each picture once, none for the unknown one.
+            assert_eq!(
+                state.wanted_icons(),
+                [
+                    Picture::Champion(103),
+                    Picture::Champion(62),
+                    Picture::Item(1001)
+                ]
+            );
+        }
+
+        #[test]
+        fn only_the_enemy_junglers_cs_is_a_minimum() {
+            // The players whose CS is only a minimum, by champion.
+            let minimum = |me: Option<&str>, rows: &[Value]| -> Vec<String> {
+                let mut state = in_game(me);
+                state.handle(&list(rows));
+                players(&state)
+                    .into_iter()
+                    .filter(|p| p.creep_score_is_minimum)
+                    .map(|p| p.champion.unwrap().name)
+                    .collect()
+            };
+            let rows = [
+                row("Top#A", "Top#A", "ORDER", "TOP", "Garen"),
+                row("Jungle#A", "Jungle#A", "ORDER", "JUNGLE", "Vi"),
+                row("Jungle#B", "Jungle#B", "CHAOS", "JUNGLE", "Elise"),
+                row("Support#B", "Support#B", "CHAOS", "UTILITY", "Lulu"),
+            ];
+            assert_eq!(minimum(Some("Jungle#A"), &rows), ["Elise"]);
+            assert_eq!(minimum(Some("Top#A"), &rows), ["Elise"]);
+            assert_eq!(minimum(Some("Support#B"), &rows), ["Vi"]);
+            // Either could be the enemy.
+            assert_eq!(minimum(None, &rows), ["Vi", "Elise"]);
+
+            // Your row still tells your team while names are hidden.
+            let hidden = [
+                row("Jungle#A", "Vi", "ORDER", "JUNGLE", "Vi"),
+                row("Jungle#B", "Elise", "CHAOS", "JUNGLE", "Elise"),
+            ];
+            assert_eq!(minimum(Some("Jungle#A"), &hidden), ["Elise"]);
+
+            // No positions, no junglers.
+            let aram = [
+                row("One#A", "One#A", "ORDER", "NONE", "Vi"),
+                row("Two#B", "Two#B", "CHAOS", "", "Elise"),
+            ];
+            assert!(minimum(Some("One#A"), &aram).is_empty());
+        }
+
+        #[test]
+        fn item_value_is_what_everything_they_hold_costs() {
+            let with_items = |id: &str, team: &str, items: Value| {
+                let mut row = row(id, id, team, "TOP", "Ahri");
+                row["items"] = items;
+                row
+            };
+            let mut state = in_game(Some("Me#M"));
+            state.handle(&list(&[
+                with_items(
+                    "Me#M",
+                    "ORDER",
+                    json!([
+                        {"itemID": 1001, "slot": 0, "count": 1},
+                        {"itemID": 2003, "slot": 1, "count": 3},
+                        {"itemID": 3340, "slot": 6, "count": 1},
+                    ]),
+                ),
+                with_items("Rival#R", "CHAOS", json!([])),
+            ]));
+            let values = |state: &State| -> Vec<Option<u32>> {
+                players(state).iter().map(|p| p.item_value).collect()
+            };
+            let lead = |state: &State| {
+                let lead = state.snapshot().game.unwrap().item_lead();
+                lead.map(|lead| lead.value)
+            };
+
+            // Until the prices are in, also for somebody without items: a 0
+            // would look like a price.
+            assert_eq!(values(&state), [None, None]);
+            assert_eq!(lead(&state), None);
+
+            // Boots, three potions, and a ward that is free.
+            let shop = Shop {
+                prices: HashMap::from([(1001, 300), (2003, 50), (3340, 0)]),
+                ..Shop::default()
+            };
+            state.set_shop(shop.clone());
+            assert_eq!(values(&state), [Some(450), Some(0)]);
+            assert_eq!(lead(&state), Some(450));
+
+            // Without a count it is one item, not none.
+            let odd = json!([{"itemID": 1001, "slot": 0}]);
+            state.handle(&list(&[with_items("Me#M", "ORDER", odd)]));
+            assert_eq!(values(&state), [Some(300)]);
+
+            // An item without a known price: no value, rather than too low.
+            let unknown = json!([{"itemID": 1001, "count": 1}, {"itemID": 9999, "count": 1}]);
+            state.handle(&list(&[
+                with_items("Me#M", "ORDER", unknown),
+                with_items("Rival#R", "CHAOS", json!([])),
+            ]));
+            assert_eq!(values(&state), [None, Some(0)]);
+            assert_eq!(lead(&state), None);
+
+            // The next game needs no new prices.
+            state.disconnected();
+            assert_eq!(state.shop, shop);
+        }
+
+        #[test]
+        fn a_bot_laner_without_boots_may_have_the_most_expensive_pair() {
+            let mut state = in_game(Some("Me#M"));
+            state.set_shop(Shop {
+                prices: HashMap::from([(1001, 300), (3111, 1_250), (3006, 1_100), (3031, 3_500)]),
+                boots: HashSet::from([1001, 3006, 3111]),
+            });
+            // What may be missing, for each item list of `position`.
+            let missing = |state: &mut State, position: &str| {
+                [vec![3031], vec![3031, 1001], vec![]].map(|ids: Vec<i64>| {
+                    let mut row = row("Me#M", "Me#M", "ORDER", position, "Ahri");
+                    row["items"] = ids.iter().map(|id| json!({"itemID": id})).collect();
+                    state.handle(&list(&[row]));
+                    players(state)[0].item_value_missing
+                })
+            };
+            assert_eq!(missing(&mut state, "BOTTOM"), [1_250, 0, 1_250]);
+            for position in ["TOP", "JUNGLE", "MIDDLE", "UTILITY", "NONE", ""] {
+                assert_eq!(missing(&mut state, position), [0; 3], "{position}");
+            }
+
+            // A list that doesn't say which items are boots: anything is
+            // possible, so no lead is certain.
+            state.set_shop(Shop {
+                prices: HashMap::from([(1001, 300), (3031, 3_500)]),
+                ..Shop::default()
+            });
+            assert_eq!(missing(&mut state, "BOTTOM"), [u32::MAX; 3]);
+        }
+
+        #[test]
+        fn items_are_listed_like_on_the_scoreboard() {
+            let mut state = in_game(Some("Me#M"));
+            // What Tab showed as Bami's Cinder, Chain Vest, Doran's Shield, Ruby
+            // Crystal, Refillable Potion and Control Ward came in this order.
+            let mut row = row("Me#M", "Me#M", "ORDER", "TOP", "Ahri");
+            let ids = [1054, 1031, 2031, 2055, 6660, 1028, 3340];
+            let slots = (0..).zip(ids);
+            row["items"] = slots
+                .map(|(slot, id)| json!({"itemID": id, "slot": slot, "count": 1}))
+                .collect();
+            state.handle(&list(&[row]));
+            let shown = |state: &State| -> Vec<i64> {
+                players(state)[0].items.iter().map(|i| i.id).collect()
+            };
+            assert_eq!(shown(&state), ids, "by slot, without prices");
+
+            let prices = [450, 800, 150, 75, 900, 400, 0];
+            state.set_shop(Shop {
+                prices: ids.into_iter().zip(prices).collect(),
+                ..Shop::default()
+            });
+            assert_eq!(shown(&state), [6660, 1031, 1054, 1028, 2031, 2055, 3340]);
+        }
+
+        #[test]
+        fn a_bot_is_a_bot_and_never_looked_up() {
+            let mut state = in_game(Some("Me#M"));
+            let mut bot = row("Annie Bot#BOT", "Annie Bot#BOT", "ORDER", "", "Annie");
+            bot["isBot"] = json!(true);
+            state.handle(&list(&[bot, row("Me#M", "Me#M", "ORDER", "", "Ahri")]));
+            let bots: Vec<_> = players(&state).into_iter().filter(|p| p.bot).collect();
+            assert_eq!(bots.len(), 1);
+            assert_eq!(bots[0].riot_id, None);
+            assert_eq!(bots[0].lookup, Lookup::Off);
+            assert_eq!(names(&state.wanted().players), ["Me#M"]);
+        }
+
+        #[test]
+        fn only_known_modes_with_two_teams_are_followed() {
+            for mode in ["TFT", "CHERRY", "STRAWBERRY", "BANANA", ""] {
+                let mut state = in_game(Some("Me#M"));
+                state.handle(&flow(mode));
+                assert!(!state.wants_game(), "{mode}");
+                state.handle(&list(&four_shown()));
+                assert_eq!(state.snapshot().game, None, "{mode}");
+                assert!(state.wanted().players.is_empty(), "{mode}");
+            }
+            for mode in GAME_MODES {
+                let mut state = in_game(Some("Me#M"));
+                state.handle(&flow(mode));
+                assert!(state.wants_game(), "{mode}");
+            }
+            // A third team in a mode that should have two.
+            let mut state = in_game(Some("Me#M"));
+            let mut rows = four_shown();
+            rows.push(row("Dave#D", "Dave#D", "NEUTRAL", "", "Garen"));
+            state.handle(&list(&rows));
+            assert_eq!(state.snapshot().game, None);
+        }
+
+        #[test]
+        fn the_game_stays_until_the_post_game_screens_are_left() {
+            let mut state = in_game(Some("Me#M"));
+            assert_eq!(state.snapshot().game, None, "still loading");
+            state.handle(&list(&[]));
+            assert_eq!(state.snapshot().game, None, "still loading");
+
+            state.handle(&list(&four_shown()));
+            for phase in ["Reconnect", "InProgress", "WaitingForStats", "EndOfGame"] {
+                state.set_phase(phase);
+                assert!(state.snapshot().game.is_some(), "{phase}");
+                // Only a running game is asked for more.
+                assert_eq!(state.wants_game(), phase == "InProgress", "{phase}");
+            }
+            state.player_info(RiotId::new("Bob", "B"), PlayerInfo::default());
+            state.set_phase("Lobby");
+            assert_eq!(state.snapshot().game, None);
+            assert!(state.wanted().players.is_empty() && state.players.is_empty());
+            // A last list that comes in late doesn't bring it back.
+            state.handle(&list(&four_shown()));
+            assert_eq!(state.snapshot().game, None);
+
+            let mut state = in_game(Some("Me#M"));
+            state.handle(&list(&four_shown()));
+            state.disconnected();
+            assert_eq!(state.snapshot().game, None);
+            assert!(!state.wants_game());
+            assert_eq!(state.me, None, "another account may sign in");
+        }
+
+        #[test]
+        fn lookups_survive_from_champ_select_into_the_game() {
+            let mut state = in_game(None);
+            // Your own row in champ select says who you are, as in a replay.
+            state.champ_select(session(103));
+            assert!(!state.needs_me());
+            let id = RiotId::new("Player1", "TAG1");
+            state.player_info(id.clone(), PlayerInfo::default());
+
+            // The first list can come in before champ select is over.
+            state.handle(&list(&[row(
+                "Player1#TAG1",
+                "Player1#TAG1",
+                "ORDER",
+                "",
+                "Ahri",
+            )]));
+            assert_eq!(state.snapshot().game, None, "champ select goes first");
+            state.end_champ_select();
+            // Nobody new to ask for, so losing the answer would be for good.
+            assert!(state.players.contains_key(&id));
+            assert!(matches!(players(&state)[0].lookup, Lookup::Done(_)));
+        }
+
+        /// In One for All a team plays one champion, without positions in the
+        /// reply to tell the rows apart.
+        #[test]
+        fn rows_of_the_same_champion_keep_their_places() {
+            let lux = |id: &str, shown: &str, level: i64| {
+                let mut row = row(id, shown, "ORDER", "", "Lux");
+                row["level"] = json!(level);
+                row
+            };
+            let mut rows = vec![
+                lux("Alice#A", "Alice#A", 3),
+                lux("Bob#B", "Bob#B", 4),
+                lux("Sneaky#SNK", "Lux", 5),
+                lux("Lurker#LRK", "Lux", 6),
+                lux("Carol#C", "Carol#C", 7),
+            ];
+            let mut state = in_game(None);
+            state.handle(&flow("ONEFORALL"));
+            state.handle(&list(&rows));
+            let levels = |state: &State| -> Vec<u64> {
+                players(state).iter().map(|p| u64::from(p.level)).collect()
+            };
+            let wanted = state.wanted();
+            assert_eq!(wanted.players.len(), 3);
+            for _ in 0..rows.len() {
+                rows.rotate_left(1);
+                rows.swap(0, 1);
+                state.handle(&list(&rows));
+                let levels = levels(&state);
+                assert_eq!(levels[..3], [3, 4, 7]);
+                // Hidden players come last, in the order of the reply.
+                let reply = rows.iter().map(|r| r["level"].as_u64().unwrap());
+                let hidden: Vec<u64> = reply.filter(|l| [5, 6].contains(l)).collect();
+                assert_eq!(levels[3..], hidden);
+                assert_eq!(state.wanted(), wanted);
+            }
+
+            // With all names hidden, the own row still has a fixed place.
+            let mut state = in_game(Some("Lurker#LRK"));
+            state.handle(&flow("ONEFORALL"));
+            for _ in 0..rows.len() {
+                rows.rotate_left(1);
+                state.handle(&list(&rows));
+                assert_eq!(levels(&state)[0], 6);
+            }
+        }
+
+        /// The order of the recordings: the game has started, champ select
+        /// ends, and only then is there a list of players.
+        #[test]
+        fn lookups_wait_for_the_first_list_after_champ_select() {
+            let id = RiotId::new("Player1", "TAG1");
+            let started = || {
+                let mut state = in_game(None);
+                state.set_phase("ChampSelect");
+                state.champ_select(session(103));
+                state.player_info(RiotId::new("Player1", "TAG1"), PlayerInfo::default());
+                state.set_phase("GameStart");
+                state.set_phase("InProgress");
+                state.end_champ_select();
+                state
+            };
+            let mut state = started();
+            state.handle(&list(&[row(
+                "Player1#TAG1",
+                "Player1#TAG1",
+                "ORDER",
+                "",
+                "Ahri",
+            )]));
+            assert!(matches!(players(&state)[0].lookup, Lookup::Done(_)));
+
+            // The game never got going: nothing is kept for it.
+            let mut state = started();
+            assert!(state.players.contains_key(&id));
+            state.set_phase("Lobby");
+            assert!(state.players.is_empty());
+            let mut state = started();
+            state.disconnected();
+            assert!(state.players.is_empty());
+
+            // A dodge ends champ select without a game.
+            let mut state = in_game(None);
+            state.set_phase("ChampSelect");
+            state.champ_select(session(103));
+            state.player_info(id, PlayerInfo::default());
+            state.end_champ_select();
+            assert!(state.players.is_empty());
+        }
+    }
+
     mod replay {
         //! The committed recordings, replayed through the state.
 
@@ -689,6 +1684,109 @@ mod tests {
                         let text = text::champ_select(&select);
                         assert!(text.contains("(you)"), "{}: {text}", path.display());
                     }
+                }
+            }
+        }
+
+        /// Every state of a recorded game from its first player list on, with
+        /// what is wanted then.
+        fn recorded_game(file: &str) -> Vec<(Game, Wanted)> {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../oxward-lcu/tests/fixtures")
+                .join(file);
+            let mut state = State::new(Champions::default());
+            state.connected();
+            state.set_riot(RiotStatus::On("euw1".into()));
+            // Boots and Berserker's Greaves, the only ones the bot laners buy.
+            state.set_shop(Shop {
+                boots: HashSet::from([1001, 3006]),
+                ..Shop::default()
+            });
+            let mut games = Vec::new();
+            for line in std::fs::read_to_string(path).unwrap().lines() {
+                state.handle(&LcuEvent::from_frame(line).unwrap());
+                if let Some(game) = state.snapshot().game {
+                    games.push((game, state.wanted()));
+                }
+            }
+            // The recordings end on the post-game screens.
+            assert!(state.snapshot().game.is_some(), "{file}");
+            state.set_phase("Lobby");
+            assert_eq!(state.snapshot().game, None, "{file}");
+            games
+        }
+
+        #[test]
+        fn a_recorded_normal_game_shows_and_looks_up_all_ten() {
+            let games = recorded_game("normal.jsonl");
+            let first = &games[0].1;
+            assert_eq!((first.queue, first.players.len()), (Some(400), 10));
+            assert!(!first.games);
+            for (game, wanted) in &games {
+                assert_eq!(wanted, first, "the same from start to end");
+                let [mine, theirs] = &game.teams;
+                assert_eq!(mine.players.iter().filter(|p| p.me).count(), 1);
+                assert_eq!(theirs.players.iter().filter(|p| p.me).count(), 0);
+                // In the order of the screen: your team first.
+                let players = mine.players.iter().chain(&theirs.players);
+                for (player, id) in players.zip(&wanted.players) {
+                    assert_eq!(player.riot_id, Some(id.to_string()));
+                    assert_eq!(player.lookup, Lookup::Loading);
+                }
+                // Only the enemy jungler's CS is that far off.
+                let minimum = |team: &Team| -> Vec<Position> {
+                    let players = team.players.iter();
+                    let wrong = players.filter(|p| p.creep_score_is_minimum);
+                    wrong.map(|p| p.position.clone()).collect()
+                };
+                assert_eq!(minimum(mine), []);
+                assert_eq!(minimum(theirs), [Position::Jungle]);
+                for team in [mine, theirs] {
+                    let positions = team.players.iter().map(|p| p.position.clone());
+                    assert!(positions.eq([
+                        Position::Top,
+                        Position::Jungle,
+                        Position::Middle,
+                        Position::Bottom,
+                        Position::Support,
+                    ]));
+                }
+            }
+        }
+
+        /// Both bot laners buy boots, and both lose them from the list at level
+        /// 8, after their role quest.
+        #[test]
+        fn a_recorded_bot_laners_item_value_is_a_minimum_again_after_the_quest() {
+            let games = recorded_game("normal.jsonl");
+            for team in 0..2 {
+                let mut minimum: Vec<bool> = games
+                    .iter()
+                    .map(|(game, _)| &game.teams[team].players)
+                    .inspect(|players| {
+                        let others = players.iter().filter(|p| p.position != Position::Bottom);
+                        assert!(others.into_iter().all(|p| p.item_value_missing == 0));
+                    })
+                    .map(|players| players[3].item_value_missing > 0)
+                    .collect();
+                minimum.dedup();
+                assert_eq!(minimum, [true, false, true], "team {team}");
+            }
+        }
+
+        #[test]
+        fn a_recorded_game_with_hidden_names_shows_and_looks_up_only_you() {
+            for (game, wanted) in recorded_game("hidden_names.jsonl") {
+                assert_eq!(wanted.queue, Some(2400));
+                assert_eq!(wanted.players, [RiotId::new("Player1", "TAG1")]);
+                let [mine, theirs] = &game.teams;
+                assert_eq!((mine.players.len(), theirs.players.len()), (5, 5));
+                assert_eq!(mine.players.iter().filter(|p| p.me).count(), 1);
+                for player in mine.players.iter().chain(&theirs.players) {
+                    assert_eq!(player.riot_id.is_some(), player.me);
+                    assert_eq!(player.lookup != Lookup::Off, player.me);
+                    assert_eq!(player.position, Position::None);
+                    assert!(!player.creep_score_is_minimum);
                 }
             }
         }

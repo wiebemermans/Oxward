@@ -5,8 +5,8 @@
 .DESCRIPTION
     While the window is resized, the graphics driver keeps about 1 MB per frame drawn at
     a new size, so private bytes climb to hundreds of MB and are freed some 10 to 26 s
-    after the last resize. This is a known limitation; see the backlog item "Memory spike
-    while resizing the window" in docs/ROADMAP.md for the numbers and the fix options.
+    after the last resize. This is a known limitation; see docs/resize-spike.md
+    for the numbers and the fix options.
     This script makes the test repeatable. It grows the window of a running Oxward in
     -Steps steps of -StepX by -StepY pixels, -DelayMs apart, with user32 SetWindowPos
     (flags SWP_NOMOVE, SWP_NOZORDER and SWP_NOACTIVATE: the position, the z-order and

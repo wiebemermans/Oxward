@@ -1,0 +1,91 @@
+# Riot API: keys, limits and storing matches
+
+Checked on 2026-12-22 against Riot's
+[portal docs](https://developer.riotgames.com/docs/portal). Estimates are
+marked as such.
+
+## Keys
+
+| Key | Limits, per region | For |
+| --- | --- | --- |
+| Development | 20 per second, 100 per 2 minutes | Trying things out. Stops working after 24 hours |
+| Personal | 20 per second, 100 per 2 minutes | You or a small private group. No public use, not even an open beta |
+| Production | 500 per 10 seconds, 30,000 per 10 minutes | A public product. Needs a working prototype, a verified website and Riot's approval |
+
+- The portal says nothing about personal keys expiring.
+- **A production key needs a website first**
+  ([FAQ](https://developer.riotgames.com/docs/faqs), checked on 2026-12-23).
+  Riot doesn't process an application until the site is verified:
+  - on a domain we own; a GitHub repository doesn't count
+  - it shows what Oxward does and where to download it, with Terms of Service
+    and a Privacy Policy
+  - after applying, Riot gives a code to put in `riot.txt` in the site's root
+    ([steps](https://developer.riotgames.com/how-to-verify-site.html))
+- **A personal key needs no verification**, says the
+  [portal](https://developer.riotgames.com/docs/portal). Riot still showed the
+  `riot.txt` page after we applied, and the app's status is "Unverified".
+  Unknown whether that matters.
+- **Open question for Riot**, asked in the application: may Oxward show recent
+  results and champion win rate for visible allies? The
+  [League policy](https://developer.riotgames.com/docs/lol#game-policy) bars
+  information about the current game that the player couldn't know, and the
+  general policies bar shaming players over recent performance.
+- **Apply early**, as soon as the website is up. Riot's
+  [December 2026 update](https://developer.riotgames.com/devrel-update-december-2026.html)
+  mentions waits of over 12 months. It also announces changes to the endpoints
+  that development and personal keys can use, without details, and a refresh
+  of the policy pages.
+
+## Decided: where the key lives
+
+- For now in `.env`, for the developer's own use only.
+- A public release needs a production key on a small proxy server. A key never
+  ships inside the app. Oxward can already talk to any base URL that mirrors
+  Riot's paths (`{base}/{host}{path}`, `Target::Base`), so the proxy needs no
+  rewrite. A cheap VPS would do, or a home server behind a tunnel.
+
+## What a lookup costs
+
+Five allies nobody looked up before take about 85 requests on the match host:
+5 accounts, 5 match lists and 75 matches. That is why Oxward loads 15 games per
+ally: 20 would go over 100.
+
+In a game all ten names can show, but the panel shows only rank and mastery.
+**Decided on 2026-12-26, after the first real game:** no recent games during a
+game (before: 5 for an enemy, 15 for an ally). On the match host that leaves:
+
+- After a champ select: 5 requests, for the enemies' accounts. It was 35.
+- When Oxward starts during a game: 10. It was 120, more than a development or
+  personal key allows in 2 minutes.
+
+Ranks and masteries go to the platform host, which has its own limit. Players
+already looked up and matches they share cost nothing again.
+
+The API has no win rate per champion, can't filter matches by champion, and
+has no matchup statistics. All of that has to be counted from matches, at one
+request each.
+
+## Storing matches
+
+Sites like League of Graphs most likely store every match they fetch. One match
+covers ten players, so after millions of matches most lookups need few requests.
+
+An estimate for every EUW game in 3 months, assuming 100 million games (which
+could be half or double):
+
+| Stored | Size |
+| --- | --- |
+| Full matches, compressed | about 1 TB |
+| Only champion, result, K/D/A, queue and date per player | 20–100 GB |
+| Only totals per player, champion and queue | 5–10 GB |
+
+Fetching is the bottleneck, not storage: that takes 3 to 4 weeks with a
+production key and almost 4 years with a development key. So:
+
+- **For builds and matchups, use a sample.** 50,000 games of one patch give
+  about 3,000 per champion on average, fewer for unpopular ones. A development
+  key fetches that in about a day. Only the totals are kept: a few MB.
+- **For season win rates, store only players who were looked up**, on the
+  proxy, and add their new games each time.
+- Stored matches are personal data of EU players, so GDPR applies: keep little
+  and delete old data.

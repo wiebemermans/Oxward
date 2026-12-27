@@ -1,6 +1,5 @@
 //! Watches the window's size, a permanent diagnostic for the memory spike
-//! while resizing (the backlog item "Memory spike while resizing the window"
-//! in docs/ROADMAP.md): the log shows how many frames and sizes a drag drew,
+//! while resizing (see docs/resize-spike.md): the log shows how many frames and sizes a drag drew,
 //! to compare with the memory that `scripts/measure.ps1 -Csv` samples. Fed
 //! once per painted frame with the window's size in pixels and its
 //! `pixels_per_point`; it says when either changed and, once a run of changes

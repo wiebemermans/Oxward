@@ -29,9 +29,15 @@ use crate::{icon, screens, style};
 /// memory spikes while the window is resized. Steps merge the sizes of a slow
 /// drag into fewer frames and cut the peak of a 20 s test drag by 38 % (642 to
 /// 397 MB); a fast drag still draws nearly every frame at a new size, so the
-/// spike stays. It is a known limitation: see the backlog item "Memory spike
-/// while resizing the window" in docs/ROADMAP.md.
+/// spike stays. It is a known limitation: see docs/resize-spike.md.
 const RESIZE_STEP: f32 = 16.0;
+
+/// The widest that egui may make a texture, in pixels. It makes the one for its
+/// letters as wide as the graphics card can handle, often 16384: 2 MB, nearly
+/// all of it empty, in Oxward and in the driver. All letters on screen fit a
+/// much smaller one, which saves over 3 MB while waiting for the client (see
+/// docs/measurements.md).
+const MAX_TEXTURE: usize = 2048;
 
 /// The latest snapshot, shared between the thread that builds snapshots and
 /// the window.
@@ -87,8 +93,9 @@ pub fn run(feed: Feed, launch: Launch) -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Oxward")
         .with_app_id("Oxward")
-        // Narrow, to fit beside the League client.
-        .with_inner_size([380.0, 640.0])
+        // Narrow, to fit beside the League client, and large enough to show the
+        // ten players of a game without scrolling or crowding.
+        .with_inner_size([560.0, 720.0])
         .with_min_inner_size([320.0, 360.0])
         .with_icon(icon::window_icon());
     if settings.always_on_top {
@@ -177,7 +184,7 @@ struct App {
     /// Alive for as long as the icon should be; `None` if it could not be made.
     tray: Option<Tray>,
     requests: Arc<Requests>,
-    /// Champion icons uploaded so far.
+    /// The icons on the graphics card.
     textures: Textures,
     /// Until the first pass, when `start_hidden` is acted on.
     first_pass: bool,
@@ -331,24 +338,19 @@ impl eframe::App for App {
         let snapshot = self.feed.latest();
         let now = Instant::now();
         let settings_open = self.page == Page::Settings;
-        let clicks = egui::Panel::bottom("status")
-            .show(ui, |ui| screens::status_bar(ui, &snapshot, settings_open))
-            .inner;
-
         let before = self.settings.clone();
-        let mut pictures = Pictures::new(&mut self.textures, &snapshot.icons);
-        egui::CentralPanel::default().show(ui, |ui| match self.page {
-            Page::Main => screens::main(ui, &snapshot, &mut pictures, now),
-            Page::Settings => {
-                if screens::settings(ui, &mut self.settings, self.tray.is_some()) {
-                    self.page = Page::Main;
-                }
+        let settings_page = |ui: &mut egui::Ui| {
+            if screens::settings(ui, &mut self.settings, self.tray.is_some()) {
+                self.page = Page::Main;
             }
-        });
-
-        // Textures that nothing drew this frame (a champ select that ended,
-        // or the settings page) are freed.
-        self.textures.end_frame();
+        };
+        let clicks = contents(
+            ui,
+            &snapshot,
+            &mut self.textures,
+            now,
+            settings_open.then_some(settings_page),
+        );
 
         if clicks.reload_key {
             (self.on_command)(Command::ReloadKey);
@@ -370,6 +372,12 @@ impl eframe::App for App {
         self.watch_resize(ui.ctx(), now);
     }
 
+    /// Runs before each frame. The first one tells egui what the graphics card
+    /// can handle.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        limit_textures(input);
+    }
+
     /// The window's own position and size are kept (see [`Launch`]); egui's
     /// memory (open collapsing headers, scroll positions, ...) is not, so
     /// the file stays small.
@@ -381,6 +389,39 @@ impl eframe::App for App {
     /// window doesn't flash dark in the light theme.
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
         visuals.panel_fill.to_normalized_gamma_f32()
+    }
+}
+
+/// Everything in the window: the status bar, and in the middle either the
+/// settings page, if it is open, or what the snapshot says is going on. Apart
+/// from [`App`], so tests can draw a snapshot without opening a window.
+pub(crate) fn contents(
+    ui: &mut egui::Ui,
+    snapshot: &Snapshot,
+    textures: &mut Textures,
+    now: Instant,
+    settings_page: Option<impl FnOnce(&mut egui::Ui)>,
+) -> screens::StatusClicks {
+    let settings_open = settings_page.is_some();
+    let clicks = egui::Panel::bottom("status")
+        .show(ui, |ui| screens::status_bar(ui, snapshot, settings_open))
+        .inner;
+
+    let mut pictures = Pictures::new(textures, &snapshot.icons);
+    egui::CentralPanel::default().show(ui, |ui| match settings_page {
+        Some(page) => page(ui),
+        None => screens::main(ui, snapshot, &mut pictures, now),
+    });
+
+    // A frame that drew no icon (a champ select that ended, or the settings
+    // page) frees their texture.
+    textures.end_frame();
+    clicks
+}
+
+fn limit_textures(input: &mut egui::RawInput) {
+    if let Some(side) = &mut input.max_texture_side {
+        *side = (*side).min(MAX_TEXTURE);
     }
 }
 
@@ -398,6 +439,22 @@ fn pops_up(was_in_champ_select: bool, in_champ_select: bool, wanted: bool) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn textures_stay_small_whatever_the_graphics_card_can_handle() {
+        let limited = |max_texture_side| {
+            let mut input = egui::RawInput {
+                max_texture_side,
+                ..egui::RawInput::default()
+            };
+            limit_textures(&mut input);
+            input.max_texture_side
+        };
+        assert_eq!(limited(Some(16384)), Some(MAX_TEXTURE));
+        assert_eq!(limited(Some(1024)), Some(1024));
+        // Only the first frame says it.
+        assert_eq!(limited(None), None);
+    }
 
     #[test]
     fn closing_hides_only_with_a_tray_and_no_quit() {

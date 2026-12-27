@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+[features]
+# Lets the app shell's tests see what a snapshot looks like on screen.
+testing = []
+
 [dependencies]
 # OpenGL (glow) rather than wgpu: 25.6 MB against 260+ MB in the phase 3
 # spike. system_fonts finds Windows fonts for Riot IDs in scripts egui's own

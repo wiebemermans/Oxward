@@ -1,15 +1,18 @@
 //! What the window shows for each state: waiting for the client, the
-//! client's phase, or champ select in one narrow column.
+//! client's phase, champ select in one narrow column, or the running game (see
+//! [`game`]).
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align, Color32, Layout, RichText, StrokeKind, Ui};
+use eframe::egui::{self, Align, Color32, Layout, RichText, Ui};
 
 use crate::format;
+use crate::game;
 use crate::model::{
-    Ally, ChampSelect, Champion, Client, Enemy, Lookup, Phase, PlayerStats, Position, Rank,
-    RiotStatus, Snapshot, Source,
+    Ally, ChampSelect, Champion, Client, Enemy, Lookup, Phase, PlayerStats, Position, RiotStatus,
+    Snapshot, Source,
 };
+use crate::player::{self, champion_icon, dot, weak_line};
 use crate::settings::{Settings, Theme};
 use crate::style;
 use crate::textures::Pictures;
@@ -33,20 +36,21 @@ const NO_TRAY: &str = "Needs the tray icon, which could not be added this time."
 pub fn main(ui: &mut Ui, snapshot: &Snapshot, pictures: &mut Pictures, now: Instant) {
     if snapshot.demo {
         ui.label(
-            RichText::new("Demo data: made-up ranks on a recording")
+            RichText::new("Demo data: ranks, icons and prices are made up")
                 .color(style::colors(ui).demo)
                 .small(),
         );
         ui.add_space(4.0);
     }
-    match (&snapshot.client, &snapshot.champ_select) {
-        (_, Some(select)) => champ_select(ui, select, pictures, now),
-        (Client::Waiting, None) => message(
+    match (&snapshot.client, &snapshot.champ_select, &snapshot.game) {
+        (_, Some(select), _) => champ_select(ui, select, pictures, now),
+        (_, None, Some(game)) => game::show(ui, game, pictures),
+        (Client::Waiting, None, None) => message(
             ui,
             "Waiting for League of Legends",
             "Oxward connects as soon as the client is running.",
         ),
-        (Client::Connected(phase), None) => {
+        (Client::Connected(phase), None, None) => {
             let (title, detail) = phase_message(phase.as_ref());
             message(ui, title, detail);
         }
@@ -78,7 +82,10 @@ fn phase_message(phase: Option<&Phase>) -> (&str, &str) {
         Some(Phase::Matchmaking) => ("In queue", UNTIL_CHAMP_SELECT),
         Some(Phase::ReadyCheck) => ("Match found", ""),
         Some(Phase::ChampSelect) => ("Champ select", ""),
-        Some(Phase::InGame) => ("In game", "Oxward stays out of the way during the game."),
+        Some(Phase::InGame) => (
+            "In game",
+            "Both teams show here once the game has loaded (not in TFT, Arena or Swarm).",
+        ),
         Some(Phase::Reconnect) => ("Reconnecting to the game", ""),
         Some(Phase::PostGame) => ("Post game", ""),
         Some(Phase::Other(name)) => (name.as_str(), ""),
@@ -124,12 +131,13 @@ fn champ_select(ui: &mut Ui, select: &ChampSelect, pictures: &mut Pictures, now:
                 POSITION_WIDTH
             };
             // Like the position column: only there when some ally has an icon.
-            let icon_column = select
-                .allies
-                .iter()
-                .any(|a| a.champion.as_ref().is_some_and(|c| pictures.has(c.id)));
+            let icon_column = select.allies.iter().any(|a| {
+                a.champion
+                    .as_ref()
+                    .is_some_and(|c| pictures.has(c.picture()))
+            });
             for ally in &select.allies {
-                ally_block(ui, ally, width, icon_column, pictures);
+                ally_block(ui, ally, width, icon_column, select.queue, pictures);
                 ui.add_space(8.0);
             }
             ui.separator();
@@ -176,32 +184,7 @@ fn icon_row(ui: &mut Ui, pictures: &mut Pictures, champions: &[Champion]) {
 /// as names, so a line never mixes the two. `None` is a slot with no
 /// champion yet.
 fn show_as_icons(pictures: &Pictures, slots: &[Option<&Champion>]) -> bool {
-    slots.iter().any(Option::is_some) && slots.iter().flatten().all(|c| pictures.has(c.id))
-}
-
-/// A champion's icon, `size` points square, with the name as hover text.
-/// False, and nothing drawn, when there is no icon.
-fn champion_icon(
-    ui: &mut Ui,
-    pictures: &mut Pictures,
-    champion: &Champion,
-    size: f32,
-    tint: Color32,
-) -> bool {
-    let Some(image) = pictures.image(ui.ctx(), champion.id, size) else {
-        return false;
-    };
-    ui.add(image.corner_radius(3.0).tint(tint))
-        .on_hover_text(&champion.name);
-    true
-}
-
-/// An empty frame the size of an icon, for a champion not picked yet.
-fn empty_slot(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(LINE_ICON, LINE_ICON), egui::Sense::hover());
-    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-    ui.painter()
-        .rect_stroke(rect.shrink(0.5), 3.0, stroke, StrokeKind::Inside);
+    slots.iter().any(Option::is_some) && slots.iter().flatten().all(|c| pictures.has(c.picture()))
 }
 
 fn ally_block(
@@ -209,6 +192,7 @@ fn ally_block(
     ally: &Ally,
     position_width: f32,
     icon_column: bool,
+    queue: Option<i64>,
     pictures: &mut Pictures,
 ) {
     ui.horizontal_top(|ui| {
@@ -218,7 +202,11 @@ fn ally_block(
                 Layout::top_down(Align::Min),
                 |ui| {
                     ui.set_min_width(position_width);
-                    ui.label(RichText::new(position(&ally.position)).weak().small());
+                    ui.label(
+                        RichText::new(player::position(&ally.position))
+                            .weak()
+                            .small(),
+                    );
                 },
             );
         }
@@ -229,8 +217,13 @@ fn ally_block(
             ui.horizontal(|ui| {
                 match &ally.champion {
                     Some(champion) => {
-                        let text = RichText::new(&champion.name).strong().size(15.0);
-                        ui.label(if ally.locked { text } else { text.weak() });
+                        // Never both: `strong` wins over `weak`.
+                        let name = RichText::new(&champion.name).size(15.0);
+                        ui.label(if ally.locked {
+                            name.strong()
+                        } else {
+                            name.weak()
+                        });
                     }
                     None => {
                         ui.label(RichText::new("-").weak().size(15.0));
@@ -251,7 +244,7 @@ fn ally_block(
                     ui.label(RichText::new("you").color(style::colors(ui).accent).small());
                 }
             });
-            lookup(ui, ally);
+            lookup(ui, ally, queue);
         });
     });
 }
@@ -273,14 +266,14 @@ fn ally_icon(ui: &mut Ui, ally: &Ally, pictures: &mut Pictures) {
     }
 }
 
-fn lookup(ui: &mut Ui, ally: &Ally) {
+fn lookup(ui: &mut Ui, ally: &Ally, queue: Option<i64>) {
     let stats = match &ally.lookup {
         Lookup::Off => return,
         Lookup::Loading => return weak_line(ui, "loading…"),
         Lookup::Failed => return weak_line(ui, "no data"),
         Lookup::Done(stats) => stats,
     };
-    let shown_any = rank_and_mastery(ui, stats) | form_and_games(ui, ally, stats);
+    let shown_any = rank_and_mastery(ui, stats) | form_and_games(ui, ally, stats, queue);
     if !shown_any {
         weak_line(ui, "no data");
     }
@@ -292,60 +285,48 @@ fn rank_and_mastery(ui: &mut Ui, stats: &PlayerStats) -> bool {
         return false;
     }
     ui.horizontal_wrapped(|ui| {
-        match &stats.rank {
-            Some(rank @ Rank::Ranked { tier, .. }) => {
-                ui.label(RichText::new(format::rank(rank)).color(style::tier(ui, tier)));
-            }
-            Some(Rank::Unranked) => {
-                ui.label(RichText::new("Unranked").weak());
-            }
-            None => {}
+        if let Some(rank) = &stats.rank {
+            let text = player::rank(ui, rank);
+            ui.label(text);
         }
         if let Some(mastery) = &stats.mastery {
             if stats.rank.is_some() {
                 dot(ui);
             }
-            ui.label(format!(
-                "M{} {}",
-                mastery.level,
-                format::short_number(mastery.points)
-            ))
-            .on_hover_text("Mastery level and points on this champion");
+            ui.label(player::mastery(mastery))
+                .on_hover_text("Mastery level and points on this champion");
         }
     });
     true
 }
 
-/// `W W L W L · 2 games 6.0/3.0/8.0`; false when no games are known.
-fn form_and_games(ui: &mut Ui, ally: &Ally, stats: &PlayerStats) -> bool {
+/// `W W L W L · 9 games 56% · 6.0/3.0/8.0`; false when no games are known.
+fn form_and_games(ui: &mut Ui, ally: &Ally, stats: &PlayerStats, queue: Option<i64>) -> bool {
     let recent = stats.recent.as_deref().unwrap_or_default();
     if recent.is_empty() {
         return false;
     }
+    let in_queue = player::in_queue(queue);
     let colors = style::colors(ui);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
         for &win in recent {
-            let (letter, color) = if win {
-                ("W", colors.win)
-            } else {
-                ("L", colors.loss)
-            };
+            let (letter, color) = player::letter(win, colors);
             ui.label(RichText::new(letter).color(color).strong());
         }
         if let (Some(champion), Some(games)) = (&ally.champion, &stats.on_champion) {
             ui.spacing_mut().item_spacing.x = 6.0;
             dot(ui);
-            let plural = if games.games == 1 { "game" } else { "games" };
-            ui.label(format!("{} {plural} {}", games.games, format::kda(games)))
-                .on_hover_text(format!(
-                    "Average kills / deaths / assists on {} in these games",
-                    champion.name
-                ));
+            let sample = player::sample(&champion.name, games, queue);
+            ui.label(format::record(games))
+                .on_hover_text(format!("Wins {sample}"));
+            dot(ui);
+            ui.label(format::kda(games))
+                .on_hover_text(format!("Average kills / deaths / assists {sample}"));
         }
     })
     .response
-    .on_hover_text("Their last games in this queue, newest first");
+    .on_hover_text(format!("Their last games{in_queue}, newest first"));
     true
 }
 
@@ -360,7 +341,9 @@ fn enemies(ui: &mut Ui, enemies: &[Enemy], pictures: &mut Pictures) {
                     Some(champion) => {
                         champion_icon(ui, pictures, champion, LINE_ICON, Color32::WHITE);
                     }
-                    None => empty_slot(ui),
+                    None => {
+                        player::empty_frame(ui, LINE_ICON);
+                    }
                 }
             }
         } else {
@@ -494,19 +477,6 @@ pub fn settings(ui: &mut Ui, settings: &mut Settings, tray: bool) -> bool {
     ui.button("Done").clicked()
 }
 
-/// `TOP`, `JGL`, ... or nothing when no position is assigned.
-fn position(position: &Position) -> String {
-    match position {
-        Position::None => String::new(),
-        Position::Top => "TOP".to_owned(),
-        Position::Jungle => "JGL".to_owned(),
-        Position::Middle => "MID".to_owned(),
-        Position::Bottom => "BOT".to_owned(),
-        Position::Support => "SUP".to_owned(),
-        Position::Other(name) => name.chars().take(3).collect::<String>().to_uppercase(),
-    }
-}
-
 /// `Jinx, Yasuo`, or `-` for none.
 fn names<'a>(names: impl Iterator<Item = &'a str>) -> String {
     let names: Vec<&str> = names.collect();
@@ -517,20 +487,13 @@ fn names<'a>(names: impl Iterator<Item = &'a str>) -> String {
     }
 }
 
-fn weak_line(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).weak());
-}
-
-fn dot(ui: &mut Ui) {
-    ui.label(RichText::new("·").weak());
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
 
-    use crate::model::{ChampSelect, Icon, Timer};
+    use crate::model::{ChampSelect, ChampionStats, Icon, Mastery, Picture, Rank, Timer};
+    use crate::testing;
     use crate::textures::Textures;
 
     use super::*;
@@ -542,6 +505,13 @@ mod tests {
         }
     }
 
+    /// Icons for these champions.
+    fn icons(ids: &[i64]) -> HashMap<Picture, Icon> {
+        ids.iter()
+            .map(|id| (Picture::Champion(*id), icon()))
+            .collect()
+    }
+
     fn icon() -> Icon {
         Icon {
             size: 2,
@@ -551,7 +521,7 @@ mod tests {
 
     #[test]
     fn a_line_is_drawn_as_icons_only_when_every_champion_has_one() {
-        let icons = HashMap::from([(1, icon()), (2, icon())]);
+        let icons = icons(&[1, 2]);
         let mut textures = Textures::default();
         let pictures = Pictures::new(&mut textures, &icons);
         let (a, b, without) = (champion(1), champion(2), champion(3));
@@ -599,7 +569,7 @@ mod tests {
         };
         let ctx = egui::Context::default();
         let mut textures = Textures::default();
-        let frame = |icons: &HashMap<i64, Icon>, textures: &mut Textures| {
+        let frame = |icons: &HashMap<Picture, Icon>, textures: &mut Textures| {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -617,10 +587,229 @@ mod tests {
         assert_eq!(textures.uploaded(), 0);
         // Icons for some champions: those are uploaded, once, however often
         // they are drawn. Champion 3 has none, so its line stays names.
-        let icons = HashMap::from([(1, icon()), (2, icon())]);
+        let icons = icons(&[1, 2]);
         frame(&icons, &mut textures);
         frame(&icons, &mut textures);
         assert_eq!(textures.uploaded(), 2);
+    }
+
+    #[test]
+    fn a_champion_that_is_only_hovered_is_dimmed() {
+        let mut snapshot = with_clock(Duration::from_secs(20), Instant::now());
+        let select = snapshot.champ_select.as_mut().unwrap();
+        select.allies = [(1, true), (2, false)]
+            .map(|(id, locked)| Ally {
+                champion: Some(champion(id)),
+                locked,
+                ..Ally::default()
+            })
+            .to_vec();
+        let drawn = testing::draw(&snapshot, [380.0, 640.0], 1.0);
+        let color = |text: &str| {
+            let found = drawn.texts.iter().find(|t| t.text == text);
+            found.unwrap_or_else(|| panic!("{text}")).color
+        };
+        assert_eq!(color("Champion 2"), color("hovering"));
+        assert_ne!(color("Champion 1"), color("Champion 2"));
+    }
+
+    /// Every text champ select draws for one ally.
+    fn texts(ally: Ally) -> Vec<String> {
+        fn collect(shape: &egui::Shape, found: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => found.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, found)),
+                _ => {}
+            }
+        }
+        let at = Instant::now();
+        let select = ChampSelect {
+            queue: Some(420),
+            timer: Timer {
+                phase: "BAN_PICK".into(),
+                left: Duration::from_secs(20),
+                at,
+            },
+            my_bans: vec![],
+            their_bans: vec![],
+            allies: vec![ally],
+            enemies: vec![],
+        };
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(380.0, 640.0),
+            )),
+            ..egui::RawInput::default()
+        };
+        let mut textures = Textures::default();
+        let icons = HashMap::new();
+        let mut pictures = Pictures::new(&mut textures, &icons);
+        let mut output = egui::Context::default()
+            .run_ui(input, |ui| champ_select(ui, &select, &mut pictures, at));
+        let mut found = Vec::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut found);
+        }
+        output.textures_delta.clear();
+        found
+    }
+
+    #[test]
+    fn an_allys_lines_show_what_is_known_and_nothing_else() {
+        let known = PlayerStats {
+            rank: None,
+            mastery: Some(Mastery {
+                level: 7,
+                points: 312_000,
+            }),
+            recent: Some(vec![true, false]),
+            on_champion: Some(ChampionStats {
+                games: 9,
+                wins: 5,
+                kills: 6.0,
+                deaths: 3.0,
+                assists: 8.0,
+                out_of: 15,
+            }),
+        };
+        let ally = Ally {
+            champion: Some(champion(1)),
+            riot_id: Some("Alice#EUW1".into()),
+            lookup: Lookup::Done(known.clone()),
+            ..Ally::default()
+        };
+        let shown = texts(ally.clone());
+        let has = |text: &str| shown.iter().any(|t| t == text);
+        for text in [
+            "Alice#EUW1",
+            "M7 312k",
+            "W",
+            "L",
+            "9 games 56%",
+            "6.0/3.0/8.0",
+        ] {
+            assert!(has(text), "{text} in {shown:?}");
+        }
+        // A rank that didn't load is left out, not shown as unranked.
+        assert!(!has("Unranked"), "{shown:?}");
+        assert!(!has("(hidden)"), "{shown:?}");
+
+        let unranked = Lookup::Done(PlayerStats {
+            rank: Some(Rank::Unranked),
+            ..known
+        });
+        let shown = texts(Ally {
+            lookup: unranked,
+            ..ally
+        });
+        assert!(shown.iter().any(|t| t == "Unranked"), "{shown:?}");
+
+        // A hidden player: no name, and no lines under it.
+        let shown = texts(Ally {
+            champion: Some(champion(1)),
+            ..Ally::default()
+        });
+        assert!(shown.iter().any(|t| t == "(hidden)"), "{shown:?}");
+        assert!(!shown.iter().any(|t| t == "no data"), "{shown:?}");
+    }
+
+    /// The texts on screen while the pointer is on the text `over`.
+    fn hovered(queue: Option<i64>, ally: Ally, over: &str) -> Vec<String> {
+        fn find(shape: &egui::Shape, texts: &mut Vec<(String, egui::Pos2)>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    // Where the glyphs are: a wrapped label's galley starts
+                    // at the start of its line.
+                    let middle = text.visual_bounding_rect().center();
+                    texts.push((text.galley.text().to_owned(), middle));
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| find(s, texts)),
+                _ => {}
+            }
+        }
+        let at = Instant::now();
+        let select = ChampSelect {
+            queue,
+            timer: Timer {
+                phase: "BAN_PICK".into(),
+                left: Duration::from_secs(20),
+                at,
+            },
+            my_bans: vec![],
+            their_bans: vec![],
+            allies: vec![ally],
+            enemies: vec![],
+        };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| {
+            style.interaction.tooltip_delay = 0.0;
+            style.interaction.show_tooltips_only_when_still = false;
+        });
+        let mut textures = Textures::default();
+        let icons = HashMap::new();
+        let mut pointer = None;
+        let mut texts = Vec::new();
+        // The first frames lay everything out, the rest show the tooltip.
+        for frame in 0..6 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(380.0, 640.0),
+                )),
+                time: Some(f64::from(frame)),
+                events: pointer.into_iter().map(egui::Event::PointerMoved).collect(),
+                ..egui::RawInput::default()
+            };
+            let mut pictures = Pictures::new(&mut textures, &icons);
+            let mut output = ctx.run_ui(input, |ui| champ_select(ui, &select, &mut pictures, at));
+            texts.clear();
+            for clipped in &output.shapes {
+                find(&clipped.shape, &mut texts);
+            }
+            output.textures_delta.clear();
+            if frame == 1 {
+                let found = texts.iter().find(|(text, _)| text == over);
+                pointer = Some(found.expect("the text to point at").1);
+            }
+        }
+        texts.into_iter().map(|(text, _)| text).collect()
+    }
+
+    #[test]
+    fn hover_texts_name_the_queue_only_when_it_is_known() {
+        let ally = Ally {
+            champion: Some(champion(1)),
+            riot_id: Some("Alice#EUW1".into()),
+            lookup: Lookup::Done(PlayerStats {
+                rank: None,
+                mastery: None,
+                recent: Some(vec![true]),
+                on_champion: Some(ChampionStats {
+                    games: 9,
+                    wins: 5,
+                    kills: 6.0,
+                    deaths: 3.0,
+                    assists: 8.0,
+                    out_of: 15,
+                }),
+            }),
+            ..Ally::default()
+        };
+        let sample = "on Champion 1, in their last 15 games";
+        for (queue, suffix) in [(Some(420), " in this queue"), (None, "")] {
+            for (over, tooltip) in [
+                ("9 games 56%", format!("Wins {sample}{suffix}")),
+                (
+                    "6.0/3.0/8.0",
+                    format!("Average kills / deaths / assists {sample}{suffix}"),
+                ),
+                ("W", format!("Their last games{suffix}, newest first")),
+            ] {
+                let shown = hovered(queue, ally.clone(), over);
+                assert!(shown.contains(&tooltip), "{tooltip:?} in {shown:?}");
+            }
+        }
     }
 
     fn with_clock(left: Duration, at: Instant) -> Snapshot {

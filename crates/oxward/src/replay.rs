@@ -26,7 +26,8 @@ pub struct ReplayOptions {
     pub path: PathBuf,
     /// Pace of the replay; positive and finite.
     pub events_per_second: f64,
-    /// Fill in made-up rank, mastery and recent games for the allies.
+    /// Fill in made-up rank, mastery and recent games for the players shown
+    /// by name, and made-up icons and item prices.
     pub demo: bool,
     /// For champion names; replays can't ask a client.
     pub champions: Champions,
@@ -159,10 +160,13 @@ async fn run(options: ReplayOptions, publish: impl FnMut(Snapshot)) -> Result<In
 mod tests {
     use std::path::Path;
 
-    use oxward_ui::model::Lookup;
+    use oxward_lcu::champ_select::ChampionSummary;
+    use oxward_ui::model::{Game, Lookup};
+    use oxward_ui::testing;
     use tokio::sync::mpsc;
 
     use super::*;
+    use crate::icons::{CHAMPION_ICON_SIZE, ITEM_ICON_SIZE};
 
     const RECORDING: &str = "aram_mayhem.jsonl";
 
@@ -181,11 +185,15 @@ mod tests {
         }
     }
 
-    /// Every snapshot of a replay of `RECORDING`, up to the finished one.
-    /// Time is paused, so the replay runs at once.
-    async fn play(demo: bool) -> Vec<Snapshot> {
+    /// Every snapshot of a replay of the recording `name`, up to the finished
+    /// one. Time is paused, so the replay runs at once.
+    async fn play(name: &str, demo: bool) -> Vec<Snapshot> {
+        play_with(options(recording(name), demo)).await
+    }
+
+    async fn play_with(options: ReplayOptions) -> Vec<Snapshot> {
         let (sender, mut receiver) = mpsc::unbounded_channel();
-        let replay = run(options(recording(RECORDING), demo), move |snapshot| {
+        let replay = run(options, move |snapshot| {
             let _ = sender.send(snapshot);
         });
         let collect = async move {
@@ -211,7 +219,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn replays_a_recording_with_demo_data() {
-        let snapshots = play(true).await;
+        let snapshots = play(RECORDING, true).await;
 
         assert!(snapshots.len() > 2, "the start, every event, the end");
         assert!(snapshots.iter().any(|s| s.champ_select.is_some()));
@@ -257,8 +265,125 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn replays_a_game_with_its_players_looked_up() {
+        let snapshots = play("normal.jsonl", true).await;
+        let games: Vec<&Game> = snapshots.iter().filter_map(|s| s.game.as_ref()).collect();
+        // Both teams get their data in one of the snapshots.
+        assert!(games.iter().any(|game| {
+            game.teams.iter().all(|team| {
+                team.players
+                    .iter()
+                    .any(|p| matches!(p.lookup, Lookup::Done(_)))
+            })
+        }));
+    }
+
+    /// The champions in the game of `normal.jsonl`, which a replay only draws
+    /// icons for when it knows their ids.
+    fn champions_in_the_game() -> Champions {
+        let champions = [
+            (8, "Vladimir"),
+            (35, "Shaco"),
+            (56, "Nocturne"),
+            (80, "Pantheon"),
+            (110, "Varus"),
+            (142, "Zoe"),
+            (233, "Briar"),
+            (497, "Rakan"),
+            (498, "Xayah"),
+            (897, "KSante"),
+        ];
+        Champions::from_summaries(champions.map(|(id, alias)| ChampionSummary {
+            id,
+            name: alias.to_owned(),
+            alias: alias.to_owned(),
+        }))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn demo_data_gives_a_game_its_icons_and_item_values() {
+        let last_game = async |demo| {
+            let options = ReplayOptions {
+                champions: champions_in_the_game(),
+                ..options(recording("normal.jsonl"), demo)
+            };
+            let snapshots = play_with(options).await;
+            snapshots
+                .into_iter()
+                .rfind(|s| s.game.is_some())
+                .expect("the recording has a game")
+        };
+
+        let snapshot = last_game(true).await;
+        let game = snapshot.game.as_ref().unwrap();
+        let (mut champions, mut items) = (0, 0);
+        for player in game.teams.iter().flat_map(|team| &team.players) {
+            let champion = player.champion.as_ref().expect("a champion");
+            assert_eq!(snapshot.icons[&champion.picture()].size, CHAMPION_ICON_SIZE);
+            champions += 1;
+            for item in &player.items {
+                assert_eq!(snapshot.icons[&item.picture()].size, ITEM_ICON_SIZE);
+                items += 1;
+            }
+            assert!(player.item_value.is_some(), "{player:?}");
+        }
+        assert_eq!(champions, 10);
+        assert!(items > 0, "the players have items");
+
+        // Without demo data there is no client to ask, and nothing is made up.
+        let snapshot = last_game(false).await;
+        assert!(snapshot.icons.is_empty());
+        let game = snapshot.game.unwrap();
+        let mut players = game.teams.iter().flat_map(|team| &team.players);
+        assert!(players.all(|p| p.item_value.is_none()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hidden_names_stay_hidden_in_a_game() {
+        let snapshots = play("hidden_names.jsonl", true).await;
+        let mut seen = 0;
+        for game in snapshots.iter().filter_map(|s| s.game.as_ref()) {
+            seen += 1;
+            for player in game.teams.iter().flat_map(|team| &team.players) {
+                if !player.me {
+                    assert_eq!(player.lookup, Lookup::Off, "{player:?}");
+                    assert!(player.riot_id.is_none(), "{player:?}");
+                }
+            }
+        }
+        assert!(seen > 0, "the recording has a game");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_window_shows_recorded_games_without_any_hidden_name() {
+        // The recorder calls the players Player1#TAG1 and so on, also where the
+        // game hides them: in the second game that is everyone but you.
+        for (recording, names) in [("normal.jsonl", 10), ("hidden_names.jsonl", 1)] {
+            let mut last = None;
+            for snapshot in play(recording, true).await {
+                if snapshot.game.is_none() || snapshot.game == last {
+                    continue;
+                }
+                last.clone_from(&snapshot.game);
+                for width in [480.0, 320.0] {
+                    // Tall enough to need no scrolling.
+                    let drawn = testing::draw(&snapshot, [width, 2000.0], 1.0);
+                    assert_eq!(drawn.misplaced(), [""; 0], "{recording}, {width}");
+                    let texts = drawn.texts.iter().map(|t| t.text.as_str());
+                    let shown: Vec<&str> = texts
+                        .filter(|t| t.contains("Player") || t.contains("TAG"))
+                        .collect();
+                    assert_eq!(shown.len(), names, "{recording}: {shown:?}");
+                    assert!(shown.contains(&"Player1#TAG1"), "you: {shown:?}");
+                }
+            }
+            assert!(last.is_some(), "{recording} has a game");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn replays_without_demo_data_by_leaving_the_lines_off() {
-        let snapshots = play(false).await;
+        let snapshots = play(RECORDING, false).await;
         assert!(snapshots.iter().any(|s| s.champ_select.is_some()));
         assert!(
             snapshots

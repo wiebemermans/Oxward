@@ -3,9 +3,9 @@
 //! A local TLS server presents a self-signed test certificate
 //! (`fixtures/tls/not-riot.pem`, made for these tests only, with a key that
 //! protects nothing). A connector that trusts that certificate gets through,
-//! which proves the server works; Oxward's REST client and event stream must
-//! refuse it, and never send it a request (which would carry the client's
-//! password).
+//! which proves the server works; Oxward's REST client, event stream and game
+//! client must refuse it, and never send it a request (which would carry the
+//! League Client's password).
 //!
 //! The server can't tell whether the client accepted its certificate: with
 //! TLS 1.3 its side of the handshake may finish before the client checks the
@@ -16,7 +16,7 @@ use std::net::{TcpListener, TcpStream};
 use std::thread::{self, JoinHandle};
 
 use native_tls::{Certificate, Identity, TlsAcceptor, TlsConnector};
-use oxward_lcu::{Credentials, Error, EventStream, LcuClient};
+use oxward_lcu::{Credentials, Error, EventStream, LcuClient, LiveClient};
 
 const CERT: &[u8] = include_bytes!("fixtures/tls/not-riot.pem");
 const KEY: &[u8] = include_bytes!("fixtures/tls/not-riot.key");
@@ -74,6 +74,20 @@ async fn rest_client_rejects_a_certificate_riot_did_not_sign() {
     let client = LcuClient::new(credentials(port)).unwrap();
     let result = client.get::<u32>("/lol-gameflow/v1/gameflow-phase").await;
     assert!(matches!(result, Err(Error::Http(_))), "{result:?}");
+    assert!(result.unwrap_err().is_certificate_problem());
+    assert!(
+        server.join().unwrap().is_empty(),
+        "a request reached the server"
+    );
+}
+
+#[tokio::test]
+async fn game_client_rejects_a_certificate_riot_did_not_sign() {
+    let (port, server) = serve_once();
+    let client = LiveClient::with_base_url(format!("https://127.0.0.1:{port}")).unwrap();
+    let result = client.player_list().await;
+    assert!(matches!(result, Err(Error::Http(_))), "{result:?}");
+    assert!(result.unwrap_err().is_certificate_problem());
     assert!(
         server.join().unwrap().is_empty(),
         "a request reached the server"
@@ -87,8 +101,9 @@ async fn event_stream_rejects_a_certificate_riot_did_not_sign() {
     assert!(
         matches!(result, Err(Error::WebSocket(_))),
         "{:?}",
-        result.err()
+        result.as_ref().err()
     );
+    assert!(result.err().unwrap().is_certificate_problem());
     assert!(
         server.join().unwrap().is_empty(),
         "a request reached the server"

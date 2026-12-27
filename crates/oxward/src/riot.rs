@@ -1,14 +1,14 @@
-//! Riot API lookups for the players in champ select, run as a background
-//! task so the champ select view never waits for them.
+//! Riot API lookups for the players shown by name in champ select or in a
+//! game, run as a background task so the view never waits for them.
 //!
 //! The view says who it wants over a `watch` channel; results come back over
-//! an `mpsc` channel as each stage arrives. Allies first get rank and
-//! mastery, then recent games.
+//! an `mpsc` channel as each stage arrives. Everyone first gets rank and
+//! mastery, then in champ select their recent games.
 
 use oxward_lcu::LcuClient;
 use oxward_lcu::champ_select::Session;
 use oxward_lcu::region::RegionLocale;
-use oxward_riot::players::{PlayerInfo, PlayerLookup, RiotId};
+use oxward_riot::players::{FORM_GAMES, PlayerInfo, PlayerLookup, RECENT_GAMES, RiotId};
 use oxward_riot::{ApiKey, Platform, RiotClient, Target};
 use oxward_ui::model::RiotStatus;
 use tokio::sync::{mpsc, watch};
@@ -24,21 +24,28 @@ pub const PLATFORM_VAR: &str = "OXWARD_PLATFORM";
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Wanted {
     pub queue: Option<i64>,
+    /// Your team first, then the enemies of a game.
     pub players: Vec<RiotId>,
+    /// Whether to load their recent games too. Only for champ select: a game
+    /// doesn't show them, and they are most of what a lookup costs
+    /// (docs/riot-api.md).
+    pub games: bool,
 }
 
 impl Wanted {
     /// The allies the game shows by name. Hidden players are never included,
     /// so they are never looked up.
     pub fn from_session(session: &Session) -> Self {
+        let players: Vec<RiotId> = session
+            .my_team
+            .iter()
+            .filter(|p| p.lookup_allowed())
+            .map(|p| RiotId::new(&p.game_name, &p.tag_line))
+            .collect();
         Self {
             queue: (session.queue_id > 0).then_some(session.queue_id),
-            players: session
-                .my_team
-                .iter()
-                .filter(|p| p.lookup_allowed())
-                .map(|p| RiotId::new(&p.game_name, &p.tag_line))
-                .collect(),
+            players,
+            games: true,
         }
     }
 }
@@ -70,7 +77,7 @@ fn read_settings(config: &Config) -> (Option<ApiKey>, Option<Platform>) {
 
 pub enum Update {
     Player(RiotId, Box<PlayerInfo>),
-    /// This ally couldn't be looked up (not found, or the API failed).
+    /// This player couldn't be looked up (not found, or the API failed).
     Unavailable(RiotId),
     /// The key was refused; no more lookups until the key is reloaded.
     KeyRejected,
@@ -95,7 +102,8 @@ pub struct Riot {
     platform_override: Option<Platform>,
     task: Option<Task>,
     /// Starting failed for a reason that may pass (the client didn't say
-    /// which server it is on yet), so try again at the next champ select.
+    /// which server it is on yet), so try again once there is a champ select
+    /// or a game.
     retry: bool,
     /// The client's server isn't one Oxward knows.
     unknown_server: bool,
@@ -243,9 +251,10 @@ impl Riot {
     }
 }
 
-/// Looks up whoever is wanted: rank and mastery for everyone first, then
-/// recent games. When the wanted players change, the lookup under way is
-/// dropped and a new pass starts; the caches make that cheap.
+/// Looks up whoever is wanted: rank and mastery for everyone first, then, if
+/// games are wanted, everyone's form and the older games behind their win
+/// rates. When the wanted players change, the lookup under way is dropped and a new
+/// pass starts; the caches make that cheap.
 async fn run(
     mut lookup: PlayerLookup,
     mut wanted: watch::Receiver<Wanted>,
@@ -297,7 +306,7 @@ async fn pass(
             }
             Err(e) if e.is_unauthorized() => return reject(updates, &e).await,
             Err(e) => {
-                debug!("could not look up an ally: {e}");
+                debug!("could not look up a player: {e}");
                 Update::Unavailable(id.clone())
             }
         };
@@ -306,23 +315,32 @@ async fn pass(
         }
     }
 
-    for (id, slot) in current.players.iter().zip(&mut infos) {
-        let Some(info) = slot else { continue };
-        let result = tokio::select! {
-            changed = wanted.changed() => return if changed.is_ok() { Pass::Changed } else { Pass::Stop },
-            result = lookup.recent(id, current.queue) => result,
-        };
-        match result {
-            Ok(games) => {
-                info.recent = Some(games);
-                let update = Update::Player(id.clone(), Box::new(info.clone()));
-                if updates.send(update).await.is_err() {
-                    return Pass::Stop;
+    let stages: &[u32] = if current.games {
+        &[FORM_GAMES, RECENT_GAMES]
+    } else {
+        &[]
+    };
+    for &count in stages {
+        for (id, slot) in current.players.iter().zip(&mut infos) {
+            let Some(info) = slot else { continue };
+            let result = tokio::select! {
+                changed = wanted.changed() => return if changed.is_ok() { Pass::Changed } else { Pass::Stop },
+                result = lookup.recent(id, current.queue, count) => result,
+            };
+            match result {
+                // Nothing older to add.
+                Ok(games) if info.recent.as_ref() == Some(&games) => {}
+                Ok(games) => {
+                    info.recent = Some(games);
+                    let update = Update::Player(id.clone(), Box::new(info.clone()));
+                    if updates.send(update).await.is_err() {
+                        return Pass::Stop;
+                    }
                 }
+                Err(e) if e.is_unauthorized() => return reject(updates, &e).await,
+                // The line keeps what it had.
+                Err(e) => debug!("could not load a player's recent games: {e}"),
             }
-            Err(e) if e.is_unauthorized() => return reject(updates, &e).await,
-            // The line keeps rank and mastery, without form.
-            Err(e) => debug!("could not load an ally's recent games: {e}"),
         }
     }
     Pass::Done
@@ -362,7 +380,7 @@ mod tests {
 
         use oxward_riot::Target;
         use serde_json::json;
-        use wiremock::matchers::{path, path_regex};
+        use wiremock::matchers::{path, path_regex, query_param};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
         use super::*;
@@ -427,6 +445,7 @@ mod tests {
             Wanted {
                 queue: Some(420),
                 players: names.iter().map(|(n, t)| RiotId::new(*n, *t)).collect(),
+                games: true,
             }
         }
 
@@ -457,6 +476,99 @@ mod tests {
             };
             assert_eq!(id, RiotId::new("Fast", "TAG2"));
             assert_eq!(info.recent, Some(vec![]));
+        }
+
+        /// Two premades who played the same games. Expects requests for
+        /// `loaded` of those, checked when the server is dropped.
+        async fn server_with_games(loaded: u32) -> MockServer {
+            let server = MockServer::start().await;
+            for (name, puuid) in [("Duo", "puuid-1"), ("Fast", "puuid-2")] {
+                Mock::given(path_regex(format!(
+                    "^/europe/riot/account/v1/accounts/by-riot-id/{name}/"
+                )))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"puuid": puuid})))
+                .mount(&server)
+                .await;
+            }
+            Mock::given(path_regex("^/euw1/lol/(league|champion-mastery)/"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+                .mount(&server)
+                .await;
+            // Like Riot, no more ids than asked for.
+            let ids: Vec<String> = (1..=RECENT_GAMES).map(|n| format!("EUW1_{n}")).collect();
+            Mock::given(path_regex("^/europe/lol/match/v5/matches/by-puuid/"))
+                .and(query_param("count", RECENT_GAMES.to_string()))
+                .respond_with(ResponseTemplate::new(200).set_body_json(ids))
+                .mount(&server)
+                .await;
+            // Shared and cached, so each game is asked for once.
+            Mock::given(path_regex("^/europe/lol/match/v5/matches/EUW1_"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "info": {"participants": [
+                        {"puuid": "puuid-1", "championId": 103, "win": true},
+                        {"puuid": "puuid-2", "championId": 222, "win": true},
+                    ]}
+                })))
+                .expect(u64::from(loaded))
+                .mount(&server)
+                .await;
+            server
+        }
+
+        #[tokio::test]
+        async fn older_games_come_after_everyones_form() {
+            let server = server_with_games(RECENT_GAMES).await;
+            let (wanted_tx, mut updates, _task) = start(&server);
+            wanted_tx
+                .send(wanted(&[("Duo", "TAG1"), ("Fast", "TAG2")]))
+                .unwrap();
+
+            let mut seen = Vec::new();
+            for _ in 0..6 {
+                let Update::Player(id, info) = next(&mut updates).await else {
+                    panic!("expected player info");
+                };
+                seen.push((id.game_name, info.recent.map(|games| games.len())));
+            }
+            let expected = [
+                ("Duo", None),
+                ("Fast", None),
+                ("Duo", Some(5)),
+                ("Fast", Some(5)),
+                ("Duo", Some(15)),
+                ("Fast", Some(15)),
+            ];
+            assert_eq!(seen, expected.map(|(name, n)| (name.to_owned(), n)));
+
+            // A new pass, because somebody left: the older games don't drop
+            // out while it works, and nothing is asked twice.
+            wanted_tx.send(wanted(&[("Fast", "TAG2")])).unwrap();
+            assert!(matches!(next(&mut updates).await,
+                Update::Player(_, info) if info.recent.is_none()));
+            assert!(matches!(next(&mut updates).await,
+                Update::Player(_, info) if info.recent.as_ref().is_some_and(|g| g.len() == 15)));
+        }
+
+        #[tokio::test]
+        async fn a_game_asks_for_no_recent_games() {
+            let server = server_with_games(0).await;
+            let (wanted_tx, mut updates, _task) = start(&server);
+            let game = Wanted {
+                games: false,
+                ..wanted(&[("Duo", "TAG1"), ("Fast", "TAG2")])
+            };
+            wanted_tx.send(game).unwrap();
+
+            for name in ["Duo", "Fast"] {
+                let Update::Player(id, info) = next(&mut updates).await else {
+                    panic!("expected player info");
+                };
+                assert_eq!((id.game_name.as_str(), info.recent), (name, None));
+            }
+            let more = tokio::time::timeout(Duration::from_millis(300), updates.recv()).await;
+            assert!(more.is_err(), "nothing after rank and mastery");
+            let asked = server.received_requests().await.unwrap();
+            assert!(!asked.iter().any(|r| r.url.path().contains("/match/")));
         }
 
         #[tokio::test]
