@@ -61,9 +61,11 @@ From the game's own
       [38 MB](measurements.md#with-the-live-panel)
 - [x] What that game showed: a solo rank for who has no flex rank, and a wider and
       calmer panel, with recent games only in champ select
-- [ ] Play a game on top lane: is your own jungler's CS right, next to Tab? Then
-      `creep_score_is_minimum` can leave out your team, and the `+` goes there
-- [ ] See the calmer panel in a real game (the same one will do)
+- [x] Play a game on top lane: your own jungler's CS is right, so only the enemy
+      jungler's still has a `+`
+      ([details](recording.md#the-api-next-to-the-tab-scoreboard))
+- [ ] See the calmer panel in a real game: it ran in the one on top lane, but does
+      it read well?
 - [ ] Screenshot of the window for the Oxward page on the personal site: demo
       champ select (`--replay crates/oxward-lcu/tests/fixtures/aram_mayhem.jsonl
       --demo`), without real names and without champion icons (Riot's artwork)

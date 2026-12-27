@@ -96,8 +96,7 @@ with six screenshots of Tab, taken between 4:29 and 16:30.
 - **The enemy jungler's CS is also far too low:** 20 where Tab said 105. The same
   in the two games of 2026-12-22, where it ended at 60 and 100 while the local
   player, also a jungler, had 230 and 260. The local player's own was only off by
-  the rounding. No recording has somebody else as the jungler of the local
-  player's team. So the panel shows every other jungler's CS as a minimum: `20+`.
+  the rounding. So the panel shows the enemy jungler's CS as a minimum: `20+`.
 - **A bot laner's boots disappear** from the items partway through the game. The
   role quest moves them to a slot that the API leaves out
   ([#1238](https://github.com/RiotGames/developer-relations/issues/1238)). Seen
@@ -124,6 +123,23 @@ Six of them, from 1:49 to 25:06, so 60 rows:
   game gives another number than it shows. Riot's web API agrees with Tab
   afterwards: 10 minions and 128 monsters, where the game's API ended at 70.
 
+A third, on 2026-12-27: a ranked flex game with names shown, the local player on
+top lane. Sixteen pictures of Tab and the panel, from 2:56 to 26:50, so 160 rows:
+
+- **Your own jungler's CS is right**, also when you aren't the jungler: only
+  rounded down, in all sixteen. 45 on Tab was 40 in the API, 102 was 100 and 145
+  was 140. The same goes for the rest of your team. So only the enemy jungler
+  gets a `+`.
+- **The enemy jungler's** was far too low again: 28 on Tab was 0, 114 was 50 and
+  181 was 70.
+- **Other enemies can be too low as well**, by more than the rounding. The mid
+  laner had 205 where the API said 190, then 212 and still 190, and later 222 and
+  210. The support stood at 0 with 11 and 13 on Tab. The top and bot laner were
+  right. Why isn't known. The panel shows no `+` for them, because the error is
+  small.
+- **K/D/A** was the same everywhere. A few levels, items and CS numbers were one
+  poll behind, as before.
+
 **The exact CS can't be had.** Riot floors it on purpose, also in `activeplayer` and
 `playerscores`
 ([#416](https://github.com/RiotGames/developer-relations/issues/416)), and somebody
@@ -131,4 +147,4 @@ else there saw 70 for a player with 200 as well. The web API has the real number
 only after the game. Reading them off the screen or out of the game's memory is
 not an option: Riot leaves them out so that apps can't follow a jungler.
 
-This is two games, so look again if the panel ever disagrees with Tab.
+This is three games, so look again if the panel ever disagrees with Tab.

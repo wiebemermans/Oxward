@@ -71,6 +71,10 @@ memory, which saves some 1.5 MB.
 39.9 MB at most, with 0.02 % CPU. Champ select before it took 36 MB. Only
 resizing the window went higher: 48 MB for two steps, 99 MB for a drag.
 
+The same on 2026-12-27 (`258af94`, window of 640×864): in 28 minutes of ranked
+flex, 36.2 MB on average and 39.0 MB at most, with 0.02 % CPU. Champ select took
+38.9 MB at most, and a drag to resize 99 MB again.
+
 It doesn't grow with the length of a game: it stayed flat over 500 updates of the
 panel.
 
