@@ -496,19 +496,21 @@ impl State {
     }
 
     fn game_snapshot(&self, game: &RunningGame) -> Game {
+        let my_side = self.my_side(game);
         Game {
             queue: game.queue,
             teams: self.sides(game).map(|side| Team {
                 side,
                 players: game
                     .team(side)
-                    .map(|p| self.game_player(p, game.queue))
+                    .map(|p| self.game_player(p, my_side == Some(side), game.queue))
                     .collect(),
             }),
         }
     }
 
-    fn game_player(&self, player: &live::Player, queue: Option<i64>) -> GamePlayer {
+    /// `ally` is only true when Oxward knows that they are on your team.
+    fn game_player(&self, player: &live::Player, ally: bool, queue: Option<i64>) -> GamePlayer {
         let champion_id = self.champion_id(player);
         let id = self.shown_in_game(player);
         GamePlayer {
@@ -529,19 +531,14 @@ impl State {
             deaths: count(player.scores.deaths),
             assists: count(player.scores.assists),
             creep_score: count(player.scores.creep_score),
-            creep_score_is_minimum: self.creep_score_is_minimum(player),
+            // Far too low for the enemy jungler: 20 where the scoreboard said
+            // 105. Your own team's is right (docs/recording.md).
+            creep_score_is_minimum: !ally
+                && position_from_client(&player.position) == Position::Jungle,
             items: self.items(player),
             item_value: self.item_value(player),
             item_value_missing: self.item_value_missing(player),
         }
-    }
-
-    /// Whether the game's CS for this player is far too low. It is for enemy
-    /// junglers: 20 where the scoreboard said 105 (docs/recording.md). No
-    /// recording has a jungler on your team other than you, so those count as
-    /// wrong too. Yours is right.
-    fn creep_score_is_minimum(&self, player: &live::Player) -> bool {
-        position_from_client(&player.position) == Position::Jungle && !self.is_me(player)
     }
 
     /// The most expensive first, as on the scoreboard, so the two are easy to
@@ -1307,7 +1304,7 @@ mod tests {
         }
 
         #[test]
-        fn only_a_junglers_cs_is_a_minimum_and_never_your_own() {
+        fn only_the_enemy_junglers_cs_is_a_minimum() {
             // The players whose CS is only a minimum, by champion.
             let minimum = |me: Option<&str>, rows: &[Value]| -> Vec<String> {
                 let mut state = in_game(me);
@@ -1325,12 +1322,12 @@ mod tests {
                 row("Support#B", "Support#B", "CHAOS", "UTILITY", "Lulu"),
             ];
             assert_eq!(minimum(Some("Jungle#A"), &rows), ["Elise"]);
-            // Nobody has checked a jungler on your own team.
-            assert_eq!(minimum(Some("Top#A"), &rows), ["Vi", "Elise"]);
-            // Either could be you.
+            assert_eq!(minimum(Some("Top#A"), &rows), ["Elise"]);
+            assert_eq!(minimum(Some("Support#B"), &rows), ["Vi"]);
+            // Either could be the enemy.
             assert_eq!(minimum(None, &rows), ["Vi", "Elise"]);
 
-            // It is about your row, also while names are hidden.
+            // Your row still tells your team while names are hidden.
             let hidden = [
                 row("Jungle#A", "Vi", "ORDER", "JUNGLE", "Vi"),
                 row("Jungle#B", "Elise", "CHAOS", "JUNGLE", "Elise"),
@@ -1736,7 +1733,7 @@ mod tests {
                     assert_eq!(player.riot_id, Some(id.to_string()));
                     assert_eq!(player.lookup, Lookup::Loading);
                 }
-                // You are the jungler here, so only the enemy's CS is wrong.
+                // Only the enemy jungler's CS is that far off.
                 let minimum = |team: &Team| -> Vec<Position> {
                     let players = team.players.iter();
                     let wrong = players.filter(|p| p.creep_score_is_minimum);

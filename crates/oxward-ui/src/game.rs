@@ -66,8 +66,9 @@ const ITEMS_WIDTH: f32 = 4.0 * ITEM + 3.0 * ITEM_GAP + TRINKET_GAP;
 const VALUE_HOVER: &str = "What their items cost in the shop, not their gold. \
                            For an enemy: the items your team last saw. 9.4k+ means at least 9.4k: \
                            the game leaves out a bot laner's boots after their role quest.";
-const CS_HOVER: &str = "The game rounds this down to tens. 20+ means at least 20: \
-                        for other junglers the game leaves out most of their camps.";
+const CS_HOVER: &str = "The game rounds this down to tens, and can be a little further behind \
+                        for enemies. 20+ means at least 20: for the enemy jungler the game \
+                        leaves out most of their camps.";
 const LEAD_HOVER: &str = "How much more this team's items cost than the other team's. \
                           Without a colour, a bot laner's missing boots could turn it around.";
 
