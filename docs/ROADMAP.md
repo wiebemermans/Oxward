@@ -63,9 +63,6 @@ From the game's own
       jungler's still has a `+`
       ([details](recording.md#the-api-next-to-the-tab-scoreboard))
 - [x] See the calmer panel in a real game: it reads well
-- [ ] Screenshot of the window for the Oxward page on the personal site: demo
-      champ select (`--replay crates/oxward-lcu/tests/fixtures/aram_mayhem.jsonl
-      --demo`), without real names and without champion icons (Riot's artwork)
 
 **Not allowed:** enemy cooldown timers, jungle timers, anything the game doesn't
 show you.
@@ -98,6 +95,9 @@ May need `unsafe` for Win32 window styles: one small module that allows it.
 - [ ] Personal key: applied on 2026-12-23, waiting for Riot
 - [ ] Website on our own domain, with a download or video, terms and a privacy
       policy. A production key [needs it](riot-api.md#keys)
+- [ ] Screenshot of the window for the Oxward page on the personal site: demo
+      champ select (`--replay crates/oxward-lcu/tests/fixtures/aram_mayhem.jsonl
+      --demo`), without real names and without champion icons (Riot's artwork)
 - [ ] Production key. **Apply as soon as the website is up:**
       [approval can take over a year](riot-api.md#keys)
 - [ ] Proxy server that holds the key
