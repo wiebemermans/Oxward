@@ -52,9 +52,7 @@ From the game's own
       "Hide other players' names" on
 - [x] Switches automatically when the game phase is `InProgress`
 - [x] Bug: bans didn't show in a draft champ select
-- [ ] **Before merging `phase-4`:** review the code of the live panel, nine commits
-      (`git log -p --reverse f69c874..d9e6de1`). What it may show is decided in
-      `oxward/src/state.rs`, how it looks in `oxward-ui/src/game.rs`
+- [x] Review the code of the live panel before merging `phase-4`
 - [x] Check the panel in a real game: a ranked flex game on 2026-12-26 with all
       ten ranks, the same as Tab except for the CS
       ([details](recording.md#the-api-next-to-the-tab-scoreboard)), at
@@ -64,8 +62,7 @@ From the game's own
 - [x] Play a game on top lane: your own jungler's CS is right, so only the enemy
       jungler's still has a `+`
       ([details](recording.md#the-api-next-to-the-tab-scoreboard))
-- [ ] See the calmer panel in a real game: it ran in the one on top lane, but does
-      it read well?
+- [x] See the calmer panel in a real game: it reads well
 - [ ] Screenshot of the window for the Oxward page on the personal site: demo
       champ select (`--replay crates/oxward-lcu/tests/fixtures/aram_mayhem.jsonl
       --demo`), without real names and without champion icons (Riot's artwork)
