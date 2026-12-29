@@ -140,6 +140,10 @@ budget and the open decisions.
 - [ ] Rune and item set import through the client
 - [ ] Build and tier statistics from a small match collector server
 
+## License
+
+Oxward is released under the [MIT License](LICENSE).
+
 ## Legal
 
 Oxward isn't endorsed by Riot Games and doesn't reflect the views or opinions
