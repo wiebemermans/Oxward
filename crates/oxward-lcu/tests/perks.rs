@@ -1,0 +1,435 @@
+//! Integration tests for the rune pages against a fake LCU. Deleting the
+//! wrong page can't be undone, so every test compares the complete list of
+//! requests: that also shows what was not sent.
+
+use oxward_lcu::perks::{self, Imported, NewPage, Page};
+use oxward_lcu::{Credentials, Error, LcuClient};
+use serde_json::{Value, json};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const PAGES: &str = "/lol-perks/v1/pages";
+const INVENTORY: &str = "/lol-perks/v1/inventory";
+
+fn client_for(server: &MockServer) -> LcuClient {
+    let port = server.address().port();
+    let credentials = Credentials::parse(&format!("LeagueClient:1:{port}:pw:http")).unwrap();
+    LcuClient::new(credentials).unwrap()
+}
+
+fn page(id: i64, name: &str) -> Value {
+    json!({"id": id, "name": name, "isEditable": true, "isDeletable": true})
+}
+
+fn new_page() -> NewPage {
+    NewPage::new("test", 8000, 8100, vec![1, 2, 3])
+}
+
+fn delete_path(id: i64) -> String {
+    format!("{PAGES}/{id}")
+}
+
+async fn reply(server: &MockServer, verb: &str, at: &str, response: ResponseTemplate) {
+    Mock::given(method(verb))
+        .and(path(at))
+        .respond_with(response)
+        .mount(server)
+        .await;
+}
+
+fn ok(body: Value) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(body)
+}
+
+/// A fake client with these pages, that accepts every change.
+async fn server_with(pages: Value, inventory: Value) -> MockServer {
+    let server = MockServer::start().await;
+    reply(&server, "GET", PAGES, ok(pages.clone())).await;
+    reply(&server, "GET", INVENTORY, ok(inventory)).await;
+    reply(&server, "POST", PAGES, ok(json!({"id": 99}))).await;
+    for id in pages
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["id"].as_i64())
+    {
+        reply(
+            &server,
+            "DELETE",
+            &delete_path(id),
+            ResponseTemplate::new(204),
+        )
+        .await;
+    }
+    server
+}
+
+fn room() -> Value {
+    json!({"canAddCustomPage": true, "ownedPageCount": 5})
+}
+
+/// Every request the server got, in order, as method and path.
+async fn requests(server: &MockServer) -> Vec<String> {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| format!("{} {}", r.method, r.url.path()))
+        .collect()
+}
+
+async fn assert_requests(server: &MockServer, expected: &[(&str, &str)]) {
+    let expected: Vec<String> = expected
+        .iter()
+        .map(|(verb, at)| format!("{verb} {at}"))
+        .collect();
+    assert_eq!(requests(server).await, expected);
+}
+
+/// The body of the last `POST`.
+async fn posted(server: &MockServer) -> Value {
+    let requests = server.received_requests().await.unwrap();
+    let post = requests.iter().rfind(|r| r.method.as_str() == "POST");
+    serde_json::from_slice(&post.unwrap().body).unwrap()
+}
+
+fn expected_body() -> Value {
+    json!({
+        "name": "Oxward: test",
+        "primaryStyleId": 8000,
+        "subStyleId": 8100,
+        "selectedPerkIds": [1, 2, 3],
+        "current": true,
+    })
+}
+
+async fn assert_created(pages: Value) {
+    let server = server_with(pages, room()).await;
+
+    let imported = perks::import(&client_for(&server), &new_page()).await;
+
+    assert_eq!(imported.unwrap(), Imported::Created);
+    assert_requests(
+        &server,
+        &[("GET", PAGES), ("GET", INVENTORY), ("POST", PAGES)],
+    )
+    .await;
+    assert_eq!(posted(&server).await, expected_body());
+}
+
+#[tokio::test]
+async fn a_page_is_created_when_there_are_none() {
+    assert_created(json!([])).await;
+}
+
+#[tokio::test]
+async fn our_own_page_is_replaced_without_asking_for_room() {
+    let pages = json!([page(1, "Mine"), page(2, "Oxward: old")]);
+    // No room for one more, which replacing doesn't need.
+    let server = server_with(pages, json!({"canAddCustomPage": false})).await;
+
+    let imported = perks::import(&client_for(&server), &new_page()).await;
+
+    assert_eq!(imported.unwrap(), Imported::Replaced);
+    let delete = delete_path(2);
+    assert_requests(
+        &server,
+        &[("GET", PAGES), ("DELETE", &delete), ("POST", PAGES)],
+    )
+    .await;
+    assert_eq!(posted(&server).await, expected_body());
+}
+
+#[tokio::test]
+async fn several_pages_of_ours_are_all_replaced_by_one() {
+    let pages = json!([page(2, "Oxward: a"), page(3, "Mine"), page(4, "Oxward: b")]);
+    let server = server_with(pages, room()).await;
+
+    let imported = perks::import(&client_for(&server), &new_page()).await;
+
+    assert_eq!(imported.unwrap(), Imported::Replaced);
+    let (first, second) = (delete_path(2), delete_path(4));
+    assert_requests(
+        &server,
+        &[
+            ("GET", PAGES),
+            ("DELETE", &first),
+            ("DELETE", &second),
+            ("POST", PAGES),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn nothing_is_made_without_room() {
+    for inventory in [
+        json!({"canAddCustomPage": false}),
+        json!({"canAddCustomPage": null}),
+        json!({"ownedPageCount": 2}),
+        json!({}),
+    ] {
+        let server = server_with(json!([page(1, "Mine")]), inventory).await;
+
+        let imported = perks::import(&client_for(&server), &new_page()).await;
+
+        assert_eq!(imported.unwrap(), Imported::NoRoom);
+        assert_requests(&server, &[("GET", PAGES), ("GET", INVENTORY)]).await;
+    }
+}
+
+#[tokio::test]
+async fn a_page_of_the_player_is_never_deleted_or_changed() {
+    let pages = json!([
+        page(1, "Mine"),
+        // A preset of the client.
+        {"id": 2, "name": "Precision", "isEditable": false, "isDeletable": false},
+        page(3, "Oxward"),
+        page(4, "Oxward test"),
+        page(5, "oxward: x"),
+        page(6, " Oxward: x"),
+        page(7, "Oxward:x"),
+        {"id": 8, "name": "Oxward: locked", "isDeletable": false},
+    ]);
+    let server = server_with(pages.clone(), room()).await;
+    let client = client_for(&server);
+
+    assert_eq!(perks::remove_own(&client).await.unwrap(), 0);
+    let imported = perks::import(&client, &new_page()).await;
+
+    assert_eq!(imported.unwrap(), Imported::Created);
+    assert_requests(
+        &server,
+        &[
+            ("GET", PAGES),
+            ("GET", PAGES),
+            ("GET", INVENTORY),
+            ("POST", PAGES),
+        ],
+    )
+    .await;
+}
+
+/// `DELETE` on the list itself would remove every page the player has.
+#[tokio::test]
+async fn a_delete_always_names_one_of_our_pages_and_nothing_is_ever_put() {
+    let pages = json!([
+        page(1, "Mine"),
+        page(2, "Oxward: old"),
+        // Ours by name, but without an id there is nothing safe to delete.
+        page(0, "Oxward: zero"),
+        page(-1, "Oxward: negative"),
+        {"name": "Oxward: no id", "isDeletable": true},
+        {"id": null, "name": "Oxward: null id", "isDeletable": true},
+    ]);
+    let server = server_with(pages, room()).await;
+    let client = client_for(&server);
+
+    perks::import(&client, &new_page()).await.unwrap();
+    assert_eq!(perks::remove_own(&client).await.unwrap(), 1);
+
+    for request in requests(&server).await {
+        assert!(!request.starts_with("PUT "), "{request}");
+        if request.starts_with("DELETE ") {
+            assert_eq!(request, format!("DELETE {PAGES}/2"));
+        }
+    }
+    let delete = delete_path(2);
+    assert_requests(
+        &server,
+        &[
+            ("GET", PAGES),
+            ("DELETE", &delete),
+            ("POST", PAGES),
+            ("GET", PAGES),
+            ("DELETE", &delete),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn unknown_missing_and_null_fields_are_fine_and_never_make_a_page_ours() {
+    let pages = json!([
+        {"id": 1, "name": "Oxward: full", "isEditable": true, "isDeletable": true,
+         "unknown": {"nested": [1]}, "pageKeystone": null},
+        {},
+        {"id": null, "name": null, "isEditable": null, "isDeletable": null},
+        {"id": 2, "name": "Oxward: no flags"},
+        {"id": 3, "isDeletable": true},
+    ]);
+    let server = server_with(pages, room()).await;
+
+    let pages = perks::pages(&client_for(&server)).await.unwrap();
+
+    assert_eq!(pages.len(), 5);
+    let ids: Vec<i64> = pages.iter().map(|p| p.id).collect();
+    assert_eq!(ids, [1, 0, 0, 2, 3]);
+    let own: Vec<bool> = pages.iter().map(Page::is_own).collect();
+    assert_eq!(own, [true, false, false, false, false]);
+    assert!(pages[0].is_editable && !pages[1].is_editable);
+    assert_eq!(pages[0].name, "Oxward: full");
+    assert_requests(&server, &[("GET", PAGES)]).await;
+}
+
+#[tokio::test]
+async fn an_unexpected_reply_to_the_new_page_is_not_an_error() {
+    for response in [
+        ok(json!(["not", "a", "page"])),
+        ok(json!("done")),
+        ResponseTemplate::new(204),
+    ] {
+        let server = MockServer::start().await;
+        reply(&server, "GET", PAGES, ok(json!([]))).await;
+        reply(&server, "GET", INVENTORY, ok(room())).await;
+        reply(&server, "POST", PAGES, response).await;
+
+        let imported = perks::import(&client_for(&server), &new_page()).await;
+
+        assert_eq!(imported.unwrap(), Imported::Created);
+        assert_requests(
+            &server,
+            &[("GET", PAGES), ("GET", INVENTORY), ("POST", PAGES)],
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn removing_deletes_only_our_own_pages() {
+    for (pages, removed) in [
+        (json!([]), vec![]),
+        (json!([page(1, "Mine")]), vec![]),
+        (
+            json!([page(1, "Mine"), page(2, "Oxward: a"), page(3, "Oxward: b")]),
+            vec![2, 3],
+        ),
+    ] {
+        let server = server_with(pages, room()).await;
+
+        let count = perks::remove_own(&client_for(&server)).await.unwrap();
+
+        assert_eq!(count, removed.len());
+        let mut expected = vec![format!("GET {PAGES}")];
+        expected.extend(removed.iter().map(|id| format!("DELETE {PAGES}/{id}")));
+        assert_eq!(requests(&server).await, expected);
+    }
+}
+
+/// The names in these tests that no error or `Debug` output may show.
+const SECRET: &str = "Zebra";
+
+fn secret_pages(own: bool) -> Value {
+    let mut pages = vec![page(1, SECRET)];
+    if own {
+        pages.push(page(2, "Oxward: Zebra"));
+        pages.push(page(3, "Oxward: Zebra too"));
+    }
+    Value::Array(pages)
+}
+
+fn assert_hides_names(error: &Error) {
+    for text in [format!("{error}"), format!("{error:?}")] {
+        assert!(!text.contains(SECRET), "{text}");
+    }
+}
+
+/// Runs an import in which `verb` on `at` fails; nothing may follow it.
+async fn assert_stops_at(verb: &str, at: &str, own: bool, expected: &[(&str, &str)]) {
+    let server = MockServer::start().await;
+    // Mounted first, so it wins over the replies that succeed.
+    reply(&server, verb, at, ResponseTemplate::new(403)).await;
+    reply(&server, "GET", PAGES, ok(secret_pages(own))).await;
+    reply(&server, "GET", INVENTORY, ok(room())).await;
+    reply(&server, "POST", PAGES, ok(json!({}))).await;
+    for id in [2, 3] {
+        reply(
+            &server,
+            "DELETE",
+            &delete_path(id),
+            ResponseTemplate::new(204),
+        )
+        .await;
+    }
+
+    let error = perks::import(&client_for(&server), &new_page())
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(&error, Error::Status { status, .. } if status.as_u16() == 403),
+        "{error:?}"
+    );
+    assert_hides_names(&error);
+    assert_requests(&server, expected).await;
+}
+
+#[tokio::test]
+async fn a_refused_request_stops_the_import() {
+    let (two, three) = (delete_path(2), delete_path(3));
+    assert_stops_at("GET", PAGES, true, &[("GET", PAGES)]).await;
+    assert_stops_at("DELETE", &two, true, &[("GET", PAGES), ("DELETE", &two)]).await;
+    assert_stops_at(
+        "DELETE",
+        &three,
+        true,
+        &[("GET", PAGES), ("DELETE", &two), ("DELETE", &three)],
+    )
+    .await;
+    assert_stops_at(
+        "GET",
+        INVENTORY,
+        false,
+        &[("GET", PAGES), ("GET", INVENTORY)],
+    )
+    .await;
+    assert_stops_at(
+        "POST",
+        PAGES,
+        false,
+        &[("GET", PAGES), ("GET", INVENTORY), ("POST", PAGES)],
+    )
+    .await;
+    assert_stops_at(
+        "POST",
+        PAGES,
+        true,
+        &[
+            ("GET", PAGES),
+            ("DELETE", &two),
+            ("DELETE", &three),
+            ("POST", PAGES),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_reply_that_cannot_be_read_stops_without_quoting_it() {
+    let server = MockServer::start().await;
+    let pages = json!([{"id": SECRET, "name": SECRET}]);
+    reply(&server, "GET", PAGES, ok(pages)).await;
+
+    let error = perks::import(&client_for(&server), &new_page())
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, Error::Json { .. }), "{error:?}");
+    assert_hides_names(&error);
+    assert_requests(&server, &[("GET", PAGES)]).await;
+}
+
+#[tokio::test]
+async fn debug_output_leaves_the_names_out() {
+    let server = server_with(secret_pages(true), room()).await;
+    let pages = perks::pages(&client_for(&server)).await.unwrap();
+    let new = NewPage::new(SECRET, 8000, 8100, vec![1]);
+
+    let text = format!("{pages:?} {new:?}");
+
+    assert!(!text.contains(SECRET), "{text}");
+    assert!(!text.contains(perks::OWN_PREFIX), "{text}");
+    assert!(text.contains("is_deletable"), "{text}");
+    assert_requests(&server, &[("GET", PAGES)]).await;
+}

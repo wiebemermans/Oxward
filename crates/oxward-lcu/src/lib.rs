@@ -19,6 +19,7 @@ pub mod gameflow;
 pub mod items;
 pub mod live;
 pub mod lockfile;
+pub mod perks;
 pub mod region;
 pub mod summoner;
 mod tls;

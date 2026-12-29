@@ -27,5 +27,9 @@ name = "record"
 # Also run the example's unit tests: they cover the redaction.
 test = true
 
+[[example]]
+name = "rune_page"
+test = true
+
 [lints]
 workspace = true
