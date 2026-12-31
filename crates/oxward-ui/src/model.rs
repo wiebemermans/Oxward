@@ -15,6 +15,8 @@ pub struct Snapshot {
     pub champ_select: Option<ChampSelect>,
     /// The game being played, or just played. Only while champ select isn't on.
     pub game: Option<Game>,
+    /// The rune buttons. Only in a live champ select, once you show a champion.
+    pub runes: Option<RuneLine>,
     /// Where the data comes from.
     pub source: Source,
     /// True only while showing made-up player data, so a view can label it.
@@ -61,6 +63,46 @@ pub enum Command {
     /// Read the Riot API key (and server) from `.env` again, after the user
     /// put a new one there.
     ReloadKey,
+    /// Save the rune page that is selected in the client for the champion with
+    /// this id. The id is that of the button, so a swap at the same moment
+    /// can't save it for another one.
+    SaveRunes(i64),
+    /// Put the rune page saved for this champion into the client.
+    ImportRunes(i64),
+}
+
+/// The rune page saved for the champion you show in champ select.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuneLine {
+    pub champion: Champion,
+    /// Whether there is one.
+    pub saved: bool,
+    pub status: RuneStatus,
+}
+
+/// How far the last click on a rune button is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RuneStatus {
+    #[default]
+    Idle,
+    Busy,
+    Saved,
+    Imported,
+    Failed(RuneFailure),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuneFailure {
+    /// The client didn't say which page is selected.
+    NotRead,
+    /// The selected page isn't filled in.
+    Unfinished,
+    /// The file with the saved pages couldn't be read or written.
+    NotSaved,
+    /// The client has no place for one more page.
+    NoRoom,
+    /// The client refused the page, or didn't answer.
+    NotImported,
 }
 
 /// Where a snapshot's data comes from.

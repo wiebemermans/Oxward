@@ -7,6 +7,8 @@ use anyhow::{Context, Result};
 use oxward_ui::settings::Settings;
 use tracing::warn;
 
+use crate::files;
+
 pub const FILE_NAME: &str = "settings.toml";
 
 const HEADER: &str = "\
@@ -30,31 +32,16 @@ pub fn load(path: &Path) -> Settings {
             return Settings::default();
         }
     };
-    // Notepad may save a byte order mark, which TOML doesn't allow.
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    toml::from_str(text).unwrap_or_else(|_| {
+    toml::from_str(files::without_bom(&text)).unwrap_or_else(|_| {
         warn!(path = %path.display(), "the settings file isn't valid; using the defaults");
         Settings::default()
     })
 }
 
-/// Writes the settings so a crash part way never leaves half a file: the
-/// text goes to a temporary file in the same folder, which then replaces the
-/// real one in one step.
+/// Writes the settings, in one step.
 pub fn save(path: &Path, settings: &Settings) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).context("could not create the settings folder")?;
-    }
     let text = toml::to_string(settings).context("could not write the settings")?;
-    let mut temp = path.as_os_str().to_owned();
-    temp.push(".tmp");
-    let temp = std::path::PathBuf::from(temp);
-    std::fs::write(&temp, format!("{HEADER}{text}")).context("could not write the settings")?;
-    std::fs::rename(&temp, path).map_err(|e| {
-        // Best effort: a stray temporary file is harmless.
-        let _ = std::fs::remove_file(&temp);
-        anyhow::Error::new(e).context("could not replace the settings file")
-    })
+    files::replace(path, &format!("{HEADER}{text}")).context("could not save the settings")
 }
 
 #[cfg(test)]

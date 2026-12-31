@@ -22,7 +22,10 @@ use crate::champion_cache;
 use crate::config::Config;
 use crate::icons::{Arrived, Icons};
 use crate::live::Live;
+use crate::paths;
 use crate::riot::{Riot, Update};
+use crate::rune_book;
+use crate::rune_pages::RunePages;
 use crate::state::{GAMEFLOW_PHASE_PATH, State};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -46,17 +49,19 @@ pub async fn run(
     let install_dir = options.install_dir.clone();
     let events = connection::watch(options);
     let game = Live::start();
-    run_with(config, commands, &install_dir, events, game, publish).await;
+    let runes = RunePages::load(paths::config_dir().map(|dir| dir.join(rune_book::FILE_NAME)));
+    run_with(config, commands, &install_dir, events, game, runes, publish).await;
 }
 
-/// [`run`] with the client's events and the running game to ask, so tests can
-/// give fake ones.
+/// [`run`] with the client's events, the running game to ask and the saved
+/// runes, so tests can give their own.
 async fn run_with(
     config: &Config,
     commands: UnboundedReceiver<Command>,
     install_dir: &Path,
     mut events: Receiver<ConnectionEvent>,
     mut game: Live,
+    mut runes: RunePages,
     mut publish: impl FnMut(Snapshot),
 ) {
     let mut state = State::new(Champions::default());
@@ -114,9 +119,20 @@ async fn run_with(
                 Arrived::Shop(shop) => state.set_shop(shop),
             },
             players = game.next() => state.game_players(players),
+            () = runes.finished() => {}
             command = next_command(&mut commands) => match command {
                 Command::ReloadKey => {
                     riot.reload(&Config::load(), lcu.as_ref()).await;
+                }
+                Command::SaveRunes(id) => {
+                    if let (Some(client), Some(champion)) = (&lcu, state.champion(id)) {
+                        runes.save_current(client, champion);
+                    }
+                }
+                Command::ImportRunes(id) => {
+                    if let (Some(client), Some(champion)) = (&lcu, state.champion(id)) {
+                        runes.import(client, champion);
+                    }
                 }
             },
         }
@@ -126,6 +142,7 @@ async fn run_with(
         riot.want(state.wanted());
         icons.want(lcu.as_ref(), state.wanted_icons());
         state.set_riot(riot.status());
+        state.set_runes(runes.line(state.my_champion()));
         publish(state.snapshot());
     }
 }
@@ -267,9 +284,10 @@ fn still_running(install_dir: &Path, credentials: &Credentials) -> bool {
 mod tests {
     use oxward_lcu::LcuEvent;
     use oxward_lcu::live::PLAYER_LIST_PATH;
+    use oxward_ui::model::RuneStatus;
     use serde_json::{Value, json};
     use tokio::sync::mpsc::unbounded_channel;
-    use wiremock::matchers::path;
+    use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
@@ -423,9 +441,19 @@ mod tests {
         let (snapshots, mut published) = unbounded_channel();
         let live = Live::spawn(Some(game.uri()), Duration::from_millis(15));
         let config = Config::parse("");
-        let backend = run_with(&config, commands, dir.path(), received, live, |snapshot| {
+        let runes = RunePages::load(None);
+        let publish = |snapshot| {
             let _ = snapshots.send(snapshot);
-        });
+        };
+        let backend = run_with(
+            &config,
+            commands,
+            dir.path(),
+            received,
+            live,
+            runes,
+            publish,
+        );
         let client = async {
             events
                 .send(ConnectionEvent::Connected(lcu_client))
@@ -460,6 +488,102 @@ mod tests {
                 done.expect("the backend didn't get that far");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn saves_and_imports_runes_in_champ_select() {
+        const PAGES: &str = "/lol-perks/v1/pages";
+        let lcu = MockServer::start().await;
+        let answer = async |verb: &str, at: &str, body: Value| {
+            Mock::given(method(verb))
+                .and(path(at))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(&lcu)
+                .await;
+        };
+        let names = "/lol-game-data/assets/v1/champion-summary.json";
+        answer("GET", names, json!([])).await;
+        let selected = json!({
+            "id": 1, "name": "Mine",
+            "primaryStyleId": 8100, "subStyleId": 8000, "selectedPerkIds": [1, 2, 3],
+        });
+        answer("GET", "/lol-perks/v1/currentpage", selected).await;
+        answer("GET", PAGES, json!([])).await;
+        let inventory = json!({"canAddCustomPage": true});
+        answer("GET", "/lol-perks/v1/inventory", inventory).await;
+        answer("POST", PAGES, json!({})).await;
+        let port = lcu.address().port();
+        let lockfile = format!("LeagueClient:1:{port}:pw:http");
+        let lcu_client = LcuClient::new(Credentials::parse(&lockfile).unwrap()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(rune_book::FILE_NAME);
+        let (command_sender, commands) = unbounded_channel();
+        let (events, received) = tokio::sync::mpsc::channel(8);
+        let (snapshots, mut published) = unbounded_channel();
+        let config = Config::parse("");
+        let publish = |snapshot| {
+            let _ = snapshots.send(snapshot);
+        };
+        let backend = run_with(
+            &config,
+            commands,
+            dir.path(),
+            received,
+            Live::start(),
+            RunePages::load(Some(file.clone())),
+            publish,
+        );
+        let client = async {
+            events
+                .send(ConnectionEvent::Connected(lcu_client))
+                .await
+                .unwrap();
+            let session = json!({
+                "localPlayerCellId": 1,
+                "myTeam": [{"cellId": 0, "championId": 222}, {"cellId": 1, "championId": 103}],
+            });
+            let event = |event_type: &str, data: Value| {
+                ConnectionEvent::Event(LcuEvent {
+                    uri: champ_select::SESSION_PATH.to_owned(),
+                    event_type: event_type.to_owned(),
+                    data,
+                })
+            };
+            events.send(event("Update", session)).await.unwrap();
+            let line = |s: &Snapshot| s.runes.as_ref().map(|r| (r.champion.id, r.saved, r.status));
+            until(&mut published, |s| {
+                line(s) == Some((103, false, RuneStatus::Idle))
+            })
+            .await;
+
+            command_sender.send(Command::SaveRunes(103)).unwrap();
+            until(&mut published, |s| {
+                line(s) == Some((103, true, RuneStatus::Saved))
+            })
+            .await;
+            assert!(file.exists());
+
+            command_sender.send(Command::ImportRunes(103)).unwrap();
+            until(&mut published, |s| {
+                line(s) == Some((103, true, RuneStatus::Imported))
+            })
+            .await;
+
+            // The buttons go with champ select.
+            events.send(event("Delete", Value::Null)).await.unwrap();
+            until(&mut published, |s| s.runes.is_none()).await;
+        };
+        tokio::select! {
+            () = backend => panic!("the backend ended"),
+            done = tokio::time::timeout(Duration::from_secs(20), client) => {
+                done.expect("the backend didn't get that far");
+            }
+        }
+        let requests = lcu.received_requests().await.unwrap();
+        let posted = requests.iter().find(|r| r.method.as_str() == "POST");
+        let page: Value = serde_json::from_slice(&posted.unwrap().body).unwrap();
+        assert_eq!(page["selectedPerkIds"], json!([1, 2, 3]));
+        assert_eq!(page["current"], json!(true));
     }
 
     fn failing() -> std::future::Ready<oxward_lcu::Result<()>> {

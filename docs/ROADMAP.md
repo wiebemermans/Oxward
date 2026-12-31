@@ -74,9 +74,9 @@ Doesn't depend on phase 4.
 - [ ] Decide where builds come from: a script that samples matches each patch
       (the favourite, see [riot-api.md](riot-api.md#storing-matches)), or
       bundled and user-made pages
-- [ ] Import a rune page into the client (`/lol-perks/v1/pages`).
-      The layer is there (`oxward_lcu::perks`, example `rune_page`); it still
-      has to be tried against a real client.
+- [x] Save the selected rune page per champion and import it again, with two
+      buttons in champ select
+- [ ] Try those buttons in a real champ select (so far only with a fake client)
 - [ ] Import an item set (`/lol-item-sets/...`)
 - [ ] Champion and item data from Data Dragon, cached per patch
 

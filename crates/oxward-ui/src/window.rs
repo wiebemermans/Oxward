@@ -352,8 +352,8 @@ impl eframe::App for App {
             settings_open.then_some(settings_page),
         );
 
-        if clicks.reload_key {
-            (self.on_command)(Command::ReloadKey);
+        if let Some(command) = clicks.command {
+            (self.on_command)(command);
         }
         if clicks.settings {
             self.page = if settings_open {
@@ -401,17 +401,21 @@ pub(crate) fn contents(
     textures: &mut Textures,
     now: Instant,
     settings_page: Option<impl FnOnce(&mut egui::Ui)>,
-) -> screens::StatusClicks {
+) -> screens::Clicks {
     let settings_open = settings_page.is_some();
-    let clicks = egui::Panel::bottom("status")
+    let mut clicks = egui::Panel::bottom("status")
         .show(ui, |ui| screens::status_bar(ui, snapshot, settings_open))
         .inner;
 
     let mut pictures = Pictures::new(textures, &snapshot.icons);
-    egui::CentralPanel::default().show(ui, |ui| match settings_page {
-        Some(page) => page(ui),
+    let command = egui::CentralPanel::default().show(ui, |ui| match settings_page {
+        Some(page) => {
+            page(ui);
+            None
+        }
         None => screens::main(ui, snapshot, &mut pictures, now),
     });
+    clicks.command = clicks.command.or(command.inner);
 
     // A frame that drew no icon (a champ select that ended, or the settings
     // page) frees their texture.
