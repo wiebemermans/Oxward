@@ -1,4 +1,5 @@
-//! Rune pages: putting Oxward's page into the client.
+//! Rune pages: reading the selected one, and putting Oxward's page into the
+//! client.
 //!
 //! Oxward keeps at most one page of its own and never touches another. The
 //! name is the contract: a page whose name starts with [`OWN_PREFIX`] is
@@ -15,7 +16,32 @@ use crate::{LcuClient, Result};
 pub const OWN_PREFIX: &str = "Oxward: ";
 
 const PAGES_PATH: &str = "/lol-perks/v1/pages";
+const CURRENT_PATH: &str = "/lol-perks/v1/currentpage";
 const INVENTORY_PATH: &str = "/lol-perks/v1/inventory";
+
+/// What is on a rune page, apart from its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Runes {
+    pub primary_style: i64,
+    pub sub_style: i64,
+    /// The runes and the stat shards, in the client's order.
+    pub perks: Vec<i64>,
+}
+
+impl Runes {
+    /// `None` when something isn't filled in: the client has 0 or less there.
+    pub fn new(primary_style: i64, sub_style: i64, perks: Vec<i64>) -> Option<Self> {
+        let filled_in = primary_style > 0
+            && sub_style > 0
+            && !perks.is_empty()
+            && perks.iter().all(|id| *id > 0);
+        filled_in.then_some(Self {
+            primary_style,
+            sub_style,
+            perks,
+        })
+    }
+}
 
 /// A page to put into the client. Its name always starts with [`OWN_PREFIX`].
 #[derive(Clone, Serialize)]
@@ -31,12 +57,12 @@ pub struct NewPage {
 
 impl NewPage {
     /// `title` is the name without [`OWN_PREFIX`].
-    pub fn new(title: &str, primary_style: i64, sub_style: i64, perks: Vec<i64>) -> Self {
+    pub fn new(title: &str, runes: Runes) -> Self {
         Self {
             name: format!("{OWN_PREFIX}{title}"),
-            primary_style_id: primary_style,
-            sub_style_id: sub_style,
-            selected_perk_ids: perks,
+            primary_style_id: runes.primary_style,
+            sub_style_id: runes.sub_style,
+            selected_perk_ids: runes.perks,
             current: true,
         }
     }
@@ -67,12 +93,32 @@ pub struct Page {
     pub is_editable: bool,
     #[serde(deserialize_with = "or_default")]
     pub is_deletable: bool,
+    /// Whether the game accepts the page; `None` when the client doesn't say.
+    pub is_valid: Option<bool>,
+    #[serde(deserialize_with = "or_default")]
+    pub primary_style_id: i64,
+    #[serde(deserialize_with = "or_default")]
+    pub sub_style_id: i64,
+    #[serde(deserialize_with = "or_default")]
+    pub selected_perk_ids: Vec<i64>,
 }
 
 impl Page {
     /// Whether this is Oxward's page, which it may delete.
     pub fn is_own(&self) -> bool {
         self.name.starts_with(OWN_PREFIX) && self.is_deletable && self.id > 0
+    }
+
+    /// The runes on this page; `None` when the page isn't finished.
+    pub fn runes(&self) -> Option<Runes> {
+        if self.is_valid == Some(false) {
+            return None;
+        }
+        Runes::new(
+            self.primary_style_id,
+            self.sub_style_id,
+            self.selected_perk_ids.clone(),
+        )
     }
 }
 
@@ -82,6 +128,10 @@ impl fmt::Debug for Page {
             .field("id", &self.id)
             .field("is_editable", &self.is_editable)
             .field("is_deletable", &self.is_deletable)
+            .field("is_valid", &self.is_valid)
+            .field("primary_style_id", &self.primary_style_id)
+            .field("sub_style_id", &self.sub_style_id)
+            .field("selected_perk_ids", &self.selected_perk_ids)
             .finish_non_exhaustive()
     }
 }
@@ -115,6 +165,11 @@ struct Inventory {
 /// The pages the client has.
 pub async fn pages(client: &LcuClient) -> Result<Vec<Page>> {
     client.get(PAGES_PATH).await
+}
+
+/// The page that is selected in the client, also in champ select.
+pub async fn current(client: &LcuClient) -> Result<Page> {
+    client.get(CURRENT_PATH).await
 }
 
 /// Puts `page` into the client in place of Oxward's earlier page, or as a new

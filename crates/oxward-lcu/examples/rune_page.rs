@@ -2,30 +2,34 @@
 //!
 //! ```text
 //! cargo run -p oxward-lcu --example rune_page -- list
+//! cargo run -p oxward-lcu --example rune_page -- current
 //! cargo run -p oxward-lcu --example rune_page -- test
 //! cargo run -p oxward-lcu --example rune_page -- remove
 //! ```
 //!
-//! `list` shows the pages, `test` puts "Oxward: test" in the client with the
+//! `list` shows the pages, `current` the runes on the selected one, `test` puts "Oxward: test" in the client with the
 //! client's own default runes, and `remove` takes Oxward's page away again.
-//! `list` prints the names of your pages; don't paste them in an issue.
+//! `list` and `current` print the names of your pages; don't paste them in an
+//! issue.
 
 use std::process::ExitCode;
 
-use oxward_lcu::perks::{self, Imported, NewPage, Page};
+use oxward_lcu::perks::{self, Imported, NewPage, Page, Runes};
 use oxward_lcu::{Credentials, Error, LcuClient};
 use serde::Deserialize;
 
 const STYLES_PATH: &str = "/lol-perks/v1/styles";
 
-const USAGE: &str = "usage: rune_page <list|test|remove>
+const USAGE: &str = "usage: rune_page <list|current|test|remove>
   list    show the rune pages
+  current show the selected page and its runes
   test    add the page \"Oxward: test\", in place of Oxward's earlier one
   remove  delete Oxward's own page";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Command {
     List,
+    Current,
     Test,
     Remove,
 }
@@ -33,6 +37,7 @@ enum Command {
 fn parse(mut args: impl Iterator<Item = String>) -> Option<Command> {
     let command = match args.next()?.as_str() {
         "list" => Command::List,
+        "current" => Command::Current,
         "test" => Command::Test,
         "remove" => Command::Remove,
         _ => return None,
@@ -56,7 +61,10 @@ fn test_page(styles: &[Style]) -> Option<NewPage> {
         let primary = style.id.filter(|id| *id > 0)?;
         let sub = style.default_sub_style.filter(|id| *id > 0)?;
         let runes = style.default_perks.as_ref().filter(|p| !p.is_empty())?;
-        Some(NewPage::new("test", primary, sub, runes.clone()))
+        Some(NewPage::new(
+            "test",
+            Runes::new(primary, sub, runes.clone())?,
+        ))
     })
 }
 
@@ -80,6 +88,14 @@ async fn run(command: Command) -> Result<ExitCode, Error> {
             }
             for page in &pages {
                 println!("{}", line(page));
+            }
+        }
+        Command::Current => {
+            let page = perks::current(&client).await?;
+            println!("{}", line(&page));
+            match page.runes() {
+                Some(runes) => println!("{runes:?}"),
+                None => println!("The page isn't finished, so Oxward can't save it."),
             }
         }
         Command::Test => {
@@ -142,6 +158,7 @@ mod tests {
     #[test]
     fn takes_exactly_one_command() {
         assert_eq!(parsed(&["list"]), Some(Command::List));
+        assert_eq!(parsed(&["current"]), Some(Command::Current));
         assert_eq!(parsed(&["test"]), Some(Command::Test));
         assert_eq!(parsed(&["remove"]), Some(Command::Remove));
         assert_eq!(parsed(&[]), None);
@@ -188,6 +205,7 @@ mod tests {
             name: name.to_owned(),
             is_editable: editable,
             is_deletable: editable,
+            ..Page::default()
         };
         assert_eq!(line(&page("Precision", false)), "Precision (not editable)");
         assert_eq!(line(&page("Mine", true)), "Mine (editable)");

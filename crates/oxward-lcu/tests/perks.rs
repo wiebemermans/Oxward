@@ -2,13 +2,14 @@
 //! wrong page can't be undone, so every test compares the complete list of
 //! requests: that also shows what was not sent.
 
-use oxward_lcu::perks::{self, Imported, NewPage, Page};
+use oxward_lcu::perks::{self, Imported, NewPage, Page, Runes};
 use oxward_lcu::{Credentials, Error, LcuClient};
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const PAGES: &str = "/lol-perks/v1/pages";
+const CURRENT: &str = "/lol-perks/v1/currentpage";
 const INVENTORY: &str = "/lol-perks/v1/inventory";
 
 fn client_for(server: &MockServer) -> LcuClient {
@@ -21,8 +22,12 @@ fn page(id: i64, name: &str) -> Value {
     json!({"id": id, "name": name, "isEditable": true, "isDeletable": true})
 }
 
+fn runes() -> Runes {
+    Runes::new(8000, 8100, vec![1, 2, 3]).unwrap()
+}
+
 fn new_page() -> NewPage {
-    NewPage::new("test", 8000, 8100, vec![1, 2, 3])
+    NewPage::new("test", runes())
 }
 
 fn delete_path(id: i64) -> String {
@@ -424,7 +429,7 @@ async fn a_reply_that_cannot_be_read_stops_without_quoting_it() {
 async fn debug_output_leaves_the_names_out() {
     let server = server_with(secret_pages(true), room()).await;
     let pages = perks::pages(&client_for(&server)).await.unwrap();
-    let new = NewPage::new(SECRET, 8000, 8100, vec![1]);
+    let new = NewPage::new(SECRET, runes());
 
     let text = format!("{pages:?} {new:?}");
 
@@ -432,4 +437,42 @@ async fn debug_output_leaves_the_names_out() {
     assert!(!text.contains(perks::OWN_PREFIX), "{text}");
     assert!(text.contains("is_deletable"), "{text}");
     assert_requests(&server, &[("GET", PAGES)]).await;
+}
+
+#[tokio::test]
+async fn the_selected_page_gives_its_runes() {
+    let selected = json!({
+        "id": 7, "name": "Mine", "current": true, "isValid": true,
+        "primaryStyleId": 8000, "subStyleId": 8100, "selectedPerkIds": [1, 2, 3],
+    });
+    let server = MockServer::start().await;
+    reply(&server, "GET", CURRENT, ok(selected)).await;
+
+    let page = perks::current(&client_for(&server)).await.unwrap();
+
+    assert_eq!(page.runes(), Some(runes()));
+    assert_requests(&server, &[("GET", CURRENT)]).await;
+}
+
+#[test]
+fn a_page_that_is_not_finished_has_no_runes() {
+    let full = json!({"primaryStyleId": 8000, "subStyleId": 8100, "selectedPerkIds": [1, 2, 3]});
+    let with = |field: &str, value: Value| {
+        let mut page = full.clone();
+        page[field] = value;
+        serde_json::from_value::<Page>(page).unwrap().runes()
+    };
+    // The client doesn't have to say that a page is valid.
+    assert_eq!(with("isValid", Value::Null), Some(runes()));
+    assert_eq!(with("isValid", json!(true)), Some(runes()));
+
+    assert_eq!(with("isValid", json!(false)), None);
+    for style in ["primaryStyleId", "subStyleId"] {
+        assert_eq!(with(style, json!(0)), None, "{style}");
+        assert_eq!(with(style, json!(-1)), None, "{style}");
+        assert_eq!(with(style, Value::Null), None, "{style}");
+    }
+    for perks in [json!([]), json!([1, 0, 3]), json!([1, -1]), Value::Null] {
+        assert_eq!(with("selectedPerkIds", perks.clone()), None, "{perks}");
+    }
 }
