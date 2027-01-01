@@ -24,6 +24,8 @@ pub struct Drawn {
     pub dots: Vec<Dot>,
     /// Around each line with corners in it, such as the lead on that chart.
     pub lines: Vec<Place>,
+    /// The filled areas, one for each colour in a mesh.
+    pub fills: Vec<Dot>,
     /// How many icons were copied into the atlas over all the frames.
     pub uploads: usize,
 }
@@ -70,7 +72,7 @@ pub struct Icon {
     pub tint: [u8; 4],
 }
 
-/// One dot on screen.
+/// One dot on screen, or another area in one colour.
 #[derive(Clone, Debug)]
 pub struct Dot {
     pub place: Place,
@@ -156,6 +158,7 @@ pub fn draw_with_mouse(
         drawn.icons.clear();
         drawn.dots.clear();
         drawn.lines.clear();
+        drawn.fills.clear();
         for clipped in &output.shapes {
             collect(&clipped.shape, clipped.clip_rect, &mut drawn);
         }
@@ -177,6 +180,25 @@ pub(crate) fn collect(shape: &Shape, clip: egui::Rect, drawn: &mut Drawn) {
             place: Place::new(shape.rect, clip),
             tint: shape.fill.to_array(),
         }),
+        Shape::Rect(shape) => drawn.fills.push(Dot {
+            place: Place::new(shape.rect, clip),
+            color: shape.fill.to_array(),
+        }),
+        Shape::Mesh(mesh) => {
+            let mut around: Vec<(Color32, egui::Rect)> = Vec::new();
+            for corner in &mesh.vertices {
+                match around.iter_mut().find(|(color, _)| *color == corner.color) {
+                    Some((_, rect)) => rect.extend_with(corner.pos),
+                    None => around.push((corner.color, egui::Rect::from_pos(corner.pos))),
+                }
+            }
+            drawn
+                .fills
+                .extend(around.into_iter().map(|(color, rect)| Dot {
+                    place: Place::new(rect, clip),
+                    color: color.to_array(),
+                }));
+        }
         Shape::Circle(circle) => drawn.dots.push(Dot {
             place: Place::new(circle.visual_bounding_rect(), clip),
             color: circle.fill.to_array(),

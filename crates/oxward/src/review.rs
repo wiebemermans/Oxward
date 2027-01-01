@@ -138,6 +138,9 @@ fn chart(played: &Played) -> Option<Chart> {
 
 /// The fights, each for the team that had more kills in it. An even one is for
 /// neither, so it isn't in here.
+///
+/// A fight is at the middle one of the kills that team had. At its first kill, it
+/// could be in the minute before, where the other team did better.
 fn fights(events: &[Happened]) -> Vec<Mark> {
     let mut kills: Vec<&Happened> = events.iter().filter(|e| e.what == What::Kill).collect();
     kills.sort_by_key(|kill| kill.at);
@@ -147,11 +150,16 @@ fn fights(events: &[Happened]) -> Vec<Mark> {
         .filter(|fight| fight.len() >= FIGHT);
     fights
         .filter_map(|fight| {
-            let ours = fight.iter().filter(|kill| kill.ours).count();
-            let theirs = fight.len() - ours;
-            (ours != theirs).then(|| Mark {
-                at: seconds(fight[0].at),
-                ours: ours > theirs,
+            let (ours, theirs): (Vec<&Happened>, Vec<&Happened>) =
+                fight.iter().partition(|kill| kill.ours);
+            let more = if ours.len() > theirs.len() {
+                &ours
+            } else {
+                &theirs
+            };
+            (ours.len() != theirs.len()).then(|| Mark {
+                at: seconds(more[more.len() / 2].at),
+                ours: ours.len() > theirs.len(),
                 what: Marked::Fight(u32::try_from(fight.len()).unwrap_or(u32::MAX)),
             })
         })
@@ -426,11 +434,14 @@ mod tests {
         assert_eq!(fights(&[(100, true), (110, true)]), []);
         // Each at most 15 seconds after the one before, in whatever order.
         let long = [(130, true), (100, true), (115, false)];
-        assert_eq!(fights(&long), [(100, true, 3)]);
+        assert_eq!(fights(&long), [(130, true, 3)]);
         assert_eq!(fights(&[(100, true), (115, true), (131, true)]), []);
         // For who had more kills, and an even one for nobody.
         let theirs = [(10, true), (11, false), (12, false)];
-        assert_eq!(fights(&theirs), [(10, false, 3)]);
+        assert_eq!(fights(&theirs), [(12, false, 3)]);
+        // In the minute where they won it, and not in yours before that.
+        let over_a_minute = [(895, true), (904, false), (908, false)];
+        assert_eq!(fights(&over_a_minute), [(908, false, 3)]);
         let even = [(10, true), (11, false), (12, false), (13, true)];
         assert_eq!(fights(&even), []);
         let two = [
@@ -441,7 +452,7 @@ mod tests {
             (41, false),
             (42, false),
         ];
-        assert_eq!(fights(&two), [(10, true, 3), (40, false, 3)]);
+        assert_eq!(fights(&two), [(11, true, 3), (41, false, 3)]);
     }
 
     #[test]

@@ -151,17 +151,22 @@ fn lead(ui: &Ui, painter: &Painter, scale: &Scale, chart: &Chart, hovered: Optio
     let hairline = ui.visuals().widgets.noninteractive.bg_stroke;
     let mut zero = scale.y(0);
     hairline.round_center_to_pixel(ui.pixels_per_point(), &mut zero);
+    // The lead moves along with it, or a game that starts even would start with
+    // a sliver of the wrong colour.
+    let moved = zero - scale.y(0);
     let points: Vec<Pos2> = chart
         .frames
         .iter()
         .zip(&scale.frames)
-        .map(|(frame, x)| egui::pos2(*x, scale.y(frame.lead)))
+        .map(|(frame, x)| egui::pos2(*x, scale.y(frame.lead) + moved))
         .collect();
 
     if let Some(place) = hovered.filter(|place| *place > 0) {
         let minute = scale.frames[place - 1]..=scale.frames[place];
-        let minute = Rect::from_x_y_ranges(minute, scale.plot.y_range());
-        painter.rect_filled(minute, 0.0, ui.visuals().faint_bg_color);
+        // With the marks above and below it, which the text is about as well.
+        let height = scale.plot.y_range().expand(ROWS);
+        let color = ui.visuals().text_color().gamma_multiply(0.1);
+        painter.rect_filled(Rect::from_x_y_ranges(minute, height), 0.0, color);
     }
     let colors = style::colors(ui);
     let fill = |color: Color32| color.gamma_multiply(0.35);
@@ -479,6 +484,17 @@ mod tests {
         drawn.texts.iter().map(|t| t.text.as_str()).collect()
     }
 
+    /// Those that [`draw`] uses.
+    fn colors() -> &'static style::Colors {
+        let ctx = egui::Context::default();
+        style::apply(&ctx, Theme::Dark);
+        let mut colors = None;
+        let input = egui::RawInput::default();
+        let output = ctx.run_ui(input, |ui| colors = Some(style::colors(ui)));
+        output.drop_without_applying_deltas();
+        colors.unwrap()
+    }
+
     /// The marks on the chart, without the dot of the status bar.
     fn dots(drawn: &Drawn) -> Vec<&crate::testing::Dot> {
         let on_chart = |dot: &&crate::testing::Dot| dot.place.top < DEFAULT[1] - 40.0;
@@ -587,20 +603,51 @@ mod tests {
         };
         assert!(ours.place.bottom <= line.top && theirs.place.top >= line.bottom);
         assert!(ours.place.right - ours.place.left > theirs.place.right - theirs.place.left);
-        let ctx = egui::Context::default();
-        style::apply(&ctx, Theme::Dark);
-        let colors = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let colors = style::colors(ui);
-            assert_eq!(ours.color, colors.win.to_array());
-            assert_eq!(theirs.color, colors.loss.to_array());
-        });
-        colors.drop_without_applying_deltas();
+        assert_eq!(ours.color, colors().win.to_array());
+        assert_eq!(theirs.color, colors().loss.to_array());
         // The scale, and the lead at the end.
         for text in ["+5k", "-2k", "+4.7k", "10 min"] {
             place(text);
         }
         let zeros = texts(&drawn).iter().filter(|text| **text == "0").count();
         assert_eq!(zeros, 2, "nobody ahead, and the first minute");
+    }
+
+    #[test]
+    fn the_lead_is_filled_and_the_turning_point_has_a_band() {
+        let mut snapshot = snapshot(Chart {
+            frames: frames(&LEAD),
+            marks: Vec::new(),
+        });
+        let turn = Turn {
+            from: 3,
+            to: Some(6),
+            lead: [-800, 2_200],
+            during: Tally::default(),
+        };
+        snapshot.review.as_mut().unwrap().turning_point = Some(TurningPoint::Found(turn));
+        let drawn = draw(&snapshot, DEFAULT, 1.0);
+        let line = drawn.lines[0];
+        let filled = |color: Color32, strength: f32| {
+            let color = color.gamma_multiply(strength).to_array();
+            let found: Vec<_> = drawn.fills.iter().filter(|f| f.color == color).collect();
+            assert_eq!(found.len(), 1, "{:?}", drawn.fills);
+            found[0].place
+        };
+        // The line itself is a bit wider than where it runs.
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 1.5, "{a} and {b}");
+        let minute = (line.right - line.left) / 10.0;
+        let band = filled(colors().accent, 0.18);
+        near(band.left, line.left + 3.0 * minute);
+        near(band.right, line.left + 6.0 * minute);
+        assert!(band.top < line.top && band.bottom > line.bottom);
+        // Green above zero and red below it: it crosses in the fourth minute.
+        let (ahead, behind) = (filled(colors().win, 0.35), filled(colors().loss, 0.35));
+        near(ahead.top, line.top);
+        near(ahead.bottom, behind.top);
+        near(behind.bottom, line.bottom);
+        near(ahead.left, behind.right);
+        near(ahead.left, line.left + (3.0 + 8.0 / 14.0) * minute);
     }
 
     #[test]
