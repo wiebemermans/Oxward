@@ -133,8 +133,8 @@ Augment or Arena item win rates, and in TFT no scouting during a game.
 
 ## Roadmap
 
-In short below; see [docs/ROADMAP.md](docs/ROADMAP.md) for the phases, the RAM
-budget and the open decisions.
+In short below; see [docs/ROADMAP.md](docs/ROADMAP.md) for the phases, the memory
+target and the open decisions.
 
 - [x] Find the client, follow game phase and champ select
 - [x] Riot API: rank, mastery and recent form of the players in your game

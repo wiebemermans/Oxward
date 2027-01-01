@@ -115,8 +115,8 @@ only the hotkey needs `unsafe`: one small module that allows it, or a crate.
 - [ ] Crash logs written locally, never sent without asking
 - [ ] User docs and a changelog
 
-**Done when:** a stranger can install Oxward and use it for a week, within the
-memory budget.
+**Done when:** a stranger can install Oxward and use it for a week, and it stays
+near the memory target above.
 
 ## Later
 

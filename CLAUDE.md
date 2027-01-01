@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Oxward is a lightweight League of Legends companion in Rust (edition 2024, Rust 1.95+), built as an alternative to Chromium/Overwolf apps like Porofessor. Low resource use is the whole point: under 40 MB in Task Manager while idle (about 23 MB for the window, 30–35 MB in champ select, 38–41 MB with the live panel). Avoid heavy dependencies, and keep the release profile (`lto`, `codegen-units = 1`, `strip`, `panic = "abort"`).
+Oxward is a lightweight League of Legends companion in Rust (edition 2024, Rust 1.95+), built as an alternative to Chromium/Overwolf apps like Porofessor. Low resource use is the whole point: aim for about 40 MB in Task Manager (about 23 MB for the window, 30–35 MB in champ select, 38–41 MB with the live panel). That is a target, not a hard limit: 50 MB is fine for a feature that is worth it, and so is a little more CPU. Avoid heavy dependencies, and keep the release profile (`lto`, `codegen-units = 1`, `strip`, `panic = "abort"`).
 
 ## Commands
 
@@ -62,7 +62,7 @@ Read these in `docs/` only when a task needs them:
 
 - Use only the client's local API and Riot's official APIs. Never read game memory or inject into the game process (Vanguard blocks this, and Riot's policies forbid it). An overlay must be a separate window.
 - Never show information the game hides. Players who arrive without a name (the enemy team, anonymous champ select) are shown as `(hidden)`. Never try to de-anonymise them.
-- Gold: only "item value", the shop price of the items the scoreboard shows. Never estimate anyone's gold from kills, CS or time; Riot leaves it out of the game's API on purpose.
+- Gold: during a game, only "item value", the shop price of the items the scoreboard shows. Never estimate anyone's gold from kills, CS or time; Riot leaves it out of the game's API on purpose. A finished game is different: the client's match history gives the real gold, and the look back may show it. It never goes into the live panel.
 - No features that make decisions for the player. No MMR calculators, no Augment or Arena item win rates, no TFT scouting during a game, no enemy cooldown tracking.
 
 ## How to work with me
