@@ -42,7 +42,7 @@ Every phase keeps two promises:
 - [x] Try those buttons in a real champ select
 - [x] Show the pages League itself recommends for your champion and role in
       champ select, with the same Import button. Matters most to new players
-- [ ] Try those in a real champ select
+- [x] Try those in a real champ select
 - [ ] Show how many games each of those pages was played in. League doesn't say,
       so that is what Oxward can add to it. Needs the build data above
 - [ ] Import an item set (`/lol-item-sets/...`). Needs the build data above too:
