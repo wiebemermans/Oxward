@@ -34,14 +34,27 @@ games of one player, with four ways to count the gold:
 | Only when the lead last changed sides | In 4 games minute 4 or earlier, and in one the very last fight, although most of a 6k lead was lost minutes before |
 | `tanh(lead / 6000)`: a big lead counts for less | Never a moment when the winner was more than 2.9k ahead, and in one game the comeback from 6.4k behind |
 
-So start with the last one. The player was shown four of its moments and, from
-memory, found them right. Ten games still say little about the 6000.
+So Oxward uses the last one. The player was shown four of its moments and, from
+memory, found them right.
+
+With one addition: a swing under 0.35 is no turning point. That is some 2,200 gold
+when nobody is ahead. In two of the ten games the best and the second-best moment
+scored 0.31 and 0.30, and another 6000 picked the other one. The four that the
+player knew score 0.51 and up.
+
+Ten games say little about the 6000, but others counted more: `tanh(lead / 6000)`
+is the same curve as a win chance whose odds grow 1.4 times with every 1,000 gold,
+and in [11,911 ranked games](https://github.com/JulianGomezPalencia/lol-early-game)
+those grow 1.46 times at 15 minutes and 1.41 times at 20 and 25. Earlier, gold counts for more
+(1.78 at 5 minutes, 1.62 at 10). A scale per minute from those numbers picks the
+same four moments, so it isn't worth the extra code yet.
 
 ### A win-probability model
 
 This can take the place of the rule later. The rule treats a lead of 3,000 gold
-the same at 12 minutes as at 35, where it means less. A model that has seen many
-games knows the difference.
+the same at 5 minutes as at 25, where it means less. A model that has seen many
+games knows the difference. Oxward saves the lead per minute of every game, so a
+better rule also works on old ones.
 
 - **It can be simple.** In a
   [student project](https://astro-wen.github.io/UCLA_C111_LoL/report.html) on

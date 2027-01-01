@@ -123,6 +123,10 @@ in steps of 16 ms, too coarse for this.
 
 ## How to measure
 
+A demo replay of a game ends on the look back. For the live panel, replay a copy that
+stops before the end of the game: `Get-Content <file> -TotalCount 37 > <copy>` for
+`normal.jsonl`.
+
 ```powershell
 pwsh -File scripts/measure.ps1 [-Seconds 60] [-NoBuild] [-Arguments "--replay <file> --demo"]   # RAM and CPU of the release build
 pwsh -File scripts/measure.ps1 -NoBuild -Interval 0.25 -NoPrivateWs -Csv <file> -Arguments "..."   # every sample to a CSV, for spikes

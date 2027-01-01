@@ -52,7 +52,7 @@ history.
 - [x] Save every game for phase 7, and your rank after it. From the first version
       on, because the client keeps only 20 games and no history of your LP. No
       names, no account codes and no game ids. The privacy page has to say so first
-- [ ] The view: the turning point, and you next to your lane opponent in gold, XP
+- [x] The view: the turning point, and you next to your lane opponent in gold, XP
       and CS. Your last game stays on screen until the next champ select
 - [ ] The gold lead per minute, with the fights and objectives on it
 - [ ] Arrows to older games, to judge the turning points of more than ten
