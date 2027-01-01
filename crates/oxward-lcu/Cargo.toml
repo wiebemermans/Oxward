@@ -32,5 +32,9 @@ test = true
 name = "rune_page"
 test = true
 
+[[example]]
+name = "match_history"
+test = true
+
 [lints]
 workspace = true
