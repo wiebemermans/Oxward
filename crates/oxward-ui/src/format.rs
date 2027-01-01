@@ -173,6 +173,23 @@ pub fn lead(lead: i64) -> String {
     gold((lead.unsigned_abs() + 50) / 100 * 100)
 }
 
+/// The biggest lead of your team and of the other:
+/// `Biggest lead: yours 3.1k, theirs none.`
+pub fn biggest_leads(ours: i64, theirs: i64) -> String {
+    let size = |side: i64| (side.unsigned_abs() >= EVEN).then(|| lead(side));
+    let text = |side: Option<String>| side.unwrap_or_else(|| "none".to_owned());
+    match (size(ours), size(theirs)) {
+        (None, None) => format!("Nobody was ever {EVEN} gold ahead."),
+        (ours, theirs) => {
+            format!(
+                "Biggest lead: yours {}, theirs {}.",
+                text(ours),
+                text(theirs)
+            )
+        }
+    }
+}
+
 /// How the gold went from one lead to another, as your team sees it:
 /// `From 1.3k gold behind to 1.9k ahead.`
 pub fn lead_change([before, after]: [i64; 2]) -> String {
@@ -343,6 +360,18 @@ mod tests {
         assert_eq!(gold_lead(-850), "-850");
         assert_eq!(gold_lead(-12_345), "-12.3k");
         assert_eq!(gold_lead(0), "0");
+    }
+
+    #[test]
+    fn says_who_was_ahead_the_most() {
+        for (ours, theirs, expected) in [
+            (3_140, 1_020, "Biggest lead: yours 3.1k, theirs 1.0k."),
+            (3_200, 0, "Biggest lead: yours 3.2k, theirs none."),
+            (499, 500, "Biggest lead: yours none, theirs 500."),
+            (499, 300, "Nobody was ever 500 gold ahead."),
+        ] {
+            assert_eq!(biggest_leads(ours, theirs), expected);
+        }
     }
 
     #[test]
