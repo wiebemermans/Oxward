@@ -11,7 +11,8 @@ use oxward_lcu::champ_select::{self, Champions, Session};
 use oxward_lcu::connection::{self, ConnectionEvent, Options};
 use oxward_lcu::end_of_game::StatsBlock;
 use oxward_lcu::events::{
-    CHAMP_SELECT_SESSION, END_OF_GAME_STATS, GAMEFLOW_PHASE, GAMEFLOW_SESSION, LP_CHANGE,
+    CHAMP_SELECT_SESSION, CURRENT_SUMMONER, END_OF_GAME_STATS, GAMEFLOW_PHASE, GAMEFLOW_SESSION,
+    LP_CHANGE,
 };
 use oxward_lcu::lockfile::INSTALL_DIR_ENV;
 use oxward_lcu::ranked::LpChange;
@@ -56,6 +57,9 @@ pub async fn run(
         GAMEFLOW_PHASE,
         GAMEFLOW_SESSION,
         CHAMP_SELECT_SESSION,
+        // Nothing reads what it says: after any event Oxward asks who is signed
+        // in, for as long as it doesn't know.
+        CURRENT_SUMMONER,
         END_OF_GAME_STATS,
         LP_CHANGE,
     ]);
@@ -893,6 +897,8 @@ mod tests {
         const GAME: &str = "/lol-match-history/v1/games/7000000001";
         const TIMELINE: &str = "/lol-match-history/v1/game-timelines/7000000001";
         const LIST: &str = "/lol-match-history/v1/products/lol/current-summoner/matches";
+        const SIGNED_IN: &str = "/lol-summoner/v1/current-summoner";
+        const ME: &str = r#"{"gameName": "Player2", "tagLine": "TAG2", "puuid": "puuid-2"}"#;
 
         /// A fake client, and the folder with Oxward's file.
         struct Client {
@@ -904,16 +910,19 @@ mod tests {
             /// Signed in, with an empty list of games. Everything else is a 404
             /// until it gets an answer.
             async fn new() -> Self {
+                let client = Self::signed_out().await;
+                client.answers(SIGNED_IN, ME).await;
+                client
+            }
+
+            /// The same, before anybody is signed in.
+            async fn signed_out() -> Self {
                 let client = Self {
                     server: MockServer::start().await,
                     dir: tempfile::tempdir().unwrap(),
                 };
                 let names = "/lol-game-data/assets/v1/champion-summary.json";
                 client.answers(names, "[]").await;
-                let me = r#"{"gameName": "Player2", "tagLine": "TAG2", "puuid": "puuid-2"}"#;
-                client
-                    .answers("/lol-summoner/v1/current-summoner", me)
-                    .await;
                 client
             }
 
@@ -1179,15 +1188,9 @@ mod tests {
                     events.send(ConnectionEvent::Disconnected).await;
 
                     // Somebody else signs in, on a client that has the game.
-                    let other = Client::new().await;
+                    let other = Client::signed_out().await;
                     let they = r#"{"gameName": "Player9", "tagLine": "T", "puuid": "puuid-9"}"#;
-                    other.server.reset().await;
-                    other
-                        .answers("/lol-game-data/assets/v1/champion-summary.json", "[]")
-                        .await;
-                    other
-                        .answers("/lol-summoner/v1/current-summoner", they)
-                        .await;
+                    other.answers(SIGNED_IN, they).await;
                     other.has_the_game().await;
                     events.send(other.connection("pw")).await;
                     tokio::time::sleep(Duration::from_millis(80)).await;
@@ -1219,6 +1222,24 @@ mod tests {
                         (1_700_000_000_000, "JUNGLE")
                     );
                     assert!(games[0].rank.is_none());
+                })
+                .await;
+        }
+
+        #[tokio::test]
+        async fn waits_for_somebody_to_sign_in() {
+            let client = Client::signed_out().await;
+            client.answers(LIST, &with_one_game()).await;
+            client.has_the_game().await;
+            client
+                .plays(async |events: Events| {
+                    events.send(client.connection("pw")).await;
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    assert!(client.games().is_empty());
+                    client.answers(SIGNED_IN, ME).await;
+                    // The only thing that the client has to say about it.
+                    events.push(SIGNED_IN, ME).await;
+                    client.saves(1).await;
                 })
                 .await;
         }
