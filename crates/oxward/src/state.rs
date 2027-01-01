@@ -1795,6 +1795,27 @@ mod tests {
             }
         }
 
+        /// In a draft the client says your role from the start, and your
+        /// champion as soon as you hover it.
+        #[test]
+        fn a_recorded_draft_asks_for_runes_for_the_assigned_role() {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../oxward-lcu/tests/fixtures/normal.jsonl");
+            let mut state = State::new(Champions::default());
+            state.connected();
+            let mut asks = Vec::new();
+            for line in std::fs::read_to_string(path).unwrap().lines() {
+                state.handle(&LcuEvent::from_frame(line).unwrap());
+                let ask = state.recommended_ask();
+                let ask = ask.map(|ask| (ask.champion.id, ask.role, ask.map));
+                if asks.last() != Some(&ask) {
+                    asks.push(ask);
+                }
+            }
+            // The same from the first hover until champ select is over.
+            assert_eq!(asks, [None, Some((56, "jungle".to_owned(), 11)), None]);
+        }
+
         /// Every state of a recorded game from its first player list on, with
         /// what is wanted then.
         fn recorded_game(file: &str) -> Vec<(Game, Wanted)> {
