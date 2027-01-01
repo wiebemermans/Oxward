@@ -181,6 +181,9 @@ impl Following {
 
     /// The client is gone. What is still missing is asked from the next one.
     pub fn disconnected(&mut self) {
+        // Of a game without an account nobody knows any more who played it, and
+        // the next to sign in can be somebody else. Their list has it if not.
+        self.games.retain(|game| game.account.is_some());
         self.elsewhere();
         self.ask_again();
     }
@@ -280,10 +283,12 @@ impl Following {
         games.filter(|g| !g.is_done()).map(|g| g.id).collect()
     }
 
-    /// The game that ended last. While the post-game screens are open that is
-    /// the one they are about, if it is one to look back at.
-    pub fn latest(&self, on_post_game_screens: bool) -> Latest {
-        let mut over = self.games.iter().filter(|game| game.over.is_some());
+    /// The game of this account that ended last. While the post-game screens
+    /// are open that is the one they are about, if it is one to look back at.
+    pub fn latest(&self, account: Option<&Account>, on_post_game_screens: bool) -> Latest {
+        let mine = self.games.iter();
+        let mine = mine.filter(|game| game.account.as_ref() == account);
+        let mut over = mine.filter(|game| game.over.is_some());
         let game = if on_post_game_screens {
             over.find(|game| Some(game.id) == self.on_screen)
         } else {
@@ -579,6 +584,14 @@ mod tests {
         assert_eq!(following.to_ask(&account()), [id()]);
         arrive(&mut following);
         assert_eq!(following.take_finished()[0].account, account());
+
+        // And never found out: it isn't of whoever comes next.
+        let mut following = Following::default();
+        following.post_game(Some((id(), true)), None);
+        following.disconnected();
+        following.set_account(&somebody);
+        assert!(following.to_ask(&somebody).is_empty());
+        assert!(following.ids().is_empty());
     }
 
     #[test]
@@ -646,7 +659,7 @@ mod tests {
 
     /// What [`Following::latest`] says, in short.
     fn latest(following: &Following, on_post_game_screens: bool) -> String {
-        match following.latest(on_post_game_screens) {
+        match following.latest(Some(&account()), on_post_game_screens) {
             Latest::Nothing => "nothing".to_owned(),
             Latest::Missing(missing) => format!("{missing:?}"),
             Latest::In(played) => format!("in, {} LP", played.rank.map_or(0, |r| r.lp)),

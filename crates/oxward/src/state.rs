@@ -252,7 +252,8 @@ impl State {
             return (None, None);
         }
         let last = self.last_game.as_ref().map(Cow::Borrowed);
-        match self.following.latest(after_a_game) {
+        let account = self.account.as_ref();
+        match self.following.latest(account, after_a_game) {
             Latest::In(played) => (Some(Cow::Owned(*played)), None),
             // A recording has no client to wait for.
             Latest::Missing(_) if self.source != Source::Live => (None, None),
@@ -2421,6 +2422,47 @@ mod tests {
             // A game of the first one that comes in late.
             state.game_saved(saved(9));
             assert_eq!(on_screen(&state), "nothing");
+        }
+
+        #[test]
+        fn nobody_sees_what_is_still_coming_for_another_account() {
+            // The first one closed the client before the game was there, or
+            // before its timeline was.
+            for without_timeline in [false, true] {
+                let mut state = just_ended();
+                if without_timeline {
+                    let (id, game) = (GameId::new(GAME), Box::new(samples::game()));
+                    state.following().arrived(id, game, None, false);
+                    assert_eq!(on_screen(&state), "review");
+                }
+                state.disconnected();
+                state.connected();
+                state.set_phase("Lobby");
+                assert_eq!(on_screen(&state), "nothing", "nobody is signed in yet");
+                let other = Account::of("puuid-9").unwrap();
+                state.signed_in(RiotId::new("Player9", "TAG9"), Some(other.clone()));
+                assert_eq!(on_screen(&state), "nothing");
+                // With a last game of their own there is no line about it either.
+                let mine = Played {
+                    account: other.clone(),
+                    ..saved(3)
+                };
+                state.set_last_game(other, Some(mine));
+                assert_eq!(on_screen(&state), "review");
+
+                // It is still there for the one who played it.
+                state.disconnected();
+                state.connected();
+                state.set_phase("Lobby");
+                state.signed_in(RiotId::new("Player2", "TAG2"), Some(account()));
+                state.set_last_game(account(), Some(saved(5)));
+                let expected = if without_timeline {
+                    "review"
+                } else {
+                    "review, Waiting"
+                };
+                assert_eq!(on_screen(&state), expected);
+            }
         }
 
         /// A ranked game that just ended, with an older one saved.
