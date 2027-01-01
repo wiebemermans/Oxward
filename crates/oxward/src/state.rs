@@ -8,6 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use oxward_lcu::champ_select::{self, Champions, Player, Session};
+use oxward_lcu::end_of_game::{self, StatsBlock};
+use oxward_lcu::ranked::{self, LpChange};
 use oxward_lcu::{LcuEvent, gameflow, live, perks};
 use oxward_riot::league::{FLEX_QUEUE_ID, LeagueEntry, RANKED_FLEX};
 use oxward_riot::players::{FORM_GAMES, PlayerInfo, RiotId};
@@ -19,13 +21,15 @@ use oxward_ui::model::{
 use serde_json::Value;
 use tracing::debug;
 
+use crate::following::Following;
 use crate::icons::Shop;
+use crate::played::Account;
 use crate::recommended::Ask;
 use crate::riot::Wanted;
 
 pub const GAMEFLOW_PHASE_PATH: &str = "/lol-gameflow/v1/gameflow-phase";
 
-/// The modes whose games Oxward follows: known ones with two teams. TFT stays
+/// The modes whose games Oxward shows: known ones with two teams. TFT stays
 /// out because Riot forbids scouting during a game, Arena and Swarm because
 /// they have no two teams, and a mode this version doesn't know to be safe.
 const GAME_MODES: [&str; 11] = [
@@ -40,8 +44,17 @@ const GAME_MODES: [&str; 11] = [
     "ULTBOOK",
     "NEXUSBLITZ",
     "BRAWL",
-    "PRACTICETOOL",
+    PRACTICE_TOOL,
 ];
+const PRACTICE_TOOL: &str = "PRACTICETOOL";
+
+/// Solo/duo and flex.
+const RANKED_QUEUES: [i64; 2] = [420, FLEX_QUEUE_ID];
+
+/// Whether to look back at games in this mode.
+pub(crate) fn looks_back_at(mode: &str) -> bool {
+    mode != PRACTICE_TOOL && GAME_MODES.contains(&mode)
+}
 
 /// The game going on, or the last that was seen of one that just ended.
 struct RunningGame {
@@ -64,12 +77,17 @@ pub struct State {
     connected: bool,
     /// Who is signed in, once known.
     me: Option<RiotId>,
+    /// The same, from the client only: a recording has no account code.
+    account: Option<Account>,
     phase: Option<Phase>,
+    stage: Stage,
     /// The queue and mode being played.
     flow: gameflow::Session,
     /// The champ select going on, and when the client last reported it.
     session: Option<(Session, Instant)>,
     game: Option<RunningGame>,
+    /// The games to save once they are over.
+    following: Following,
     /// Riot API data for the players on screen; `None` when the lookup
     /// failed.
     players: HashMap<RiotId, Option<PlayerInfo>>,
@@ -93,10 +111,13 @@ impl State {
             champions,
             connected: false,
             me: None,
+            account: None,
             phase: None,
+            stage: Stage::default(),
             flow: gameflow::Session::default(),
             session: None,
             game: None,
+            following: Following::default(),
             players: HashMap::new(),
             riot: RiotStatus::default(),
             icons: Arc::default(),
@@ -147,24 +168,42 @@ impl State {
         self.connected = true;
     }
 
-    /// The client closed: forget everything about it.
+    /// The client closed: forget everything about it, except the games that
+    /// aren't saved yet.
     pub fn disconnected(&mut self) {
         self.connected = false;
         self.me = None;
+        self.account = None;
         self.phase = None;
+        self.stage = Stage::default();
+        self.following.disconnected();
         self.flow = gameflow::Session::default();
         self.game = None;
         self.end_champ_select();
     }
 
     /// The client said who is signed in.
-    pub fn set_me(&mut self, me: RiotId) {
+    pub fn signed_in(&mut self, me: RiotId, account: Option<Account>) {
         self.me = Some(me);
+        if let Some(account) = &account {
+            self.following.set_account(account);
+        }
+        self.account = account;
     }
 
-    /// Whether to ask the client who is signed in.
-    pub fn needs_me(&self) -> bool {
-        self.connected && self.me.is_none()
+    /// Whether to ask the client who is signed in. Champ select also says who
+    /// you are, but not with your account code.
+    pub fn needs_account(&self) -> bool {
+        self.connected && self.account.is_none()
+    }
+
+    pub fn account(&self) -> Option<&Account> {
+        self.account.as_ref()
+    }
+
+    /// The games that Oxward saw being played and that aren't saved yet.
+    pub fn following(&mut self) -> &mut Following {
+        &mut self.following
     }
 
     pub fn handle(&mut self, event: &LcuEvent) {
@@ -185,6 +224,19 @@ impl State {
                     self.gameflow(flow);
                 }
             }
+            end_of_game::STATS_PATH => {
+                // `null` when the screen closes.
+                let parse = serde_json::from_value::<Option<StatsBlock>>;
+                if let Some(Some(lanes)) = read(event, parse) {
+                    self.following.lanes(lanes);
+                }
+            }
+            ranked::LP_CHANGE_PATH => {
+                let parse = serde_json::from_value::<Option<LpChange>>;
+                if let Some(Some(lp)) = read(event, parse) {
+                    self.following.lp(lp);
+                }
+            }
             // Only in a recording: live, the lists come from the game itself.
             live::PLAYER_LIST_PATH => {
                 if let Some(players) = read(event, serde_json::from_value) {
@@ -196,6 +248,8 @@ impl State {
     }
 
     pub fn set_phase(&mut self, phase: &str) {
+        self.stage = Stage::of(phase);
+        self.follow();
         let phase = phase_from_client(phase);
         let shows = shows_game(&phase);
         self.phase = Some(phase);
@@ -208,6 +262,40 @@ impl State {
     /// The queue or mode changed.
     pub fn gameflow(&mut self, flow: gameflow::Session) {
         self.flow = flow;
+        self.follow();
+    }
+
+    /// Where the client is now, after Oxward wasn't there to see it get there.
+    /// Both at once: the game doesn't go with the phase from before, nor the
+    /// phase with the game from before.
+    pub fn catch_up(&mut self, flow: Option<gameflow::Session>, phase: &str) {
+        if let Some(flow) = flow {
+            self.flow = flow;
+        }
+        self.set_phase(phase);
+    }
+
+    /// Keeps track of which games are played and which are over. Called for
+    /// both the phase and the game, because either can come first.
+    fn follow(&mut self) {
+        let wanted = !self.flow.is_custom() && looks_back_at(self.flow.mode());
+        let game = self.flow.game_id().filter(|_| wanted);
+        let queue = self.flow.queue();
+        let ranked = queue.is_some_and(|queue| RANKED_QUEUES.contains(&queue));
+        let account = self.account.as_ref();
+        match (self.stage, game) {
+            (Stage::Playing, Some(id)) => self.following.playing(id, ranked, account),
+            (Stage::PostGame, _) => {
+                let game = game.map(|id| (id, ranked));
+                self.following.post_game(game, account);
+            }
+            (Stage::Playing, None) | (Stage::Elsewhere, _) => self.following.elsewhere(),
+        }
+    }
+
+    /// Whether the client is on the screens after a game.
+    pub fn on_post_game_screens(&self) -> bool {
+        self.stage == Stage::PostGame
     }
 
     pub fn champ_select(&mut self, session: Session) {
@@ -263,6 +351,15 @@ impl State {
             Some(game) => game.queue,
             None => self.flow.queue(),
         };
+        if let Some(me) = players.iter().find(|p| self.is_me(p))
+            && let Some(side) = side(&me.team)
+        {
+            let team = match side {
+                Side::Blue => 100,
+                Side::Red => 200,
+            };
+            self.following.set_you(team, self.champion_id(me));
+        }
         self.game = Some(RunningGame { queue, players });
         self.forget_unwanted();
     }
@@ -657,6 +754,26 @@ fn read<T>(event: &LcuEvent, parse: fn(Value) -> serde_json::Result<T>) -> Optio
     parse(event.data.clone())
         .map_err(|e| debug!("{}: {}", event.uri, oxward_lcu::Error::from(e)))
         .ok()
+}
+
+/// Where the client is, as far as looking back at a game goes. Finer than
+/// [`Phase`]: a game that is only starting may never begin.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Stage {
+    Playing,
+    PostGame,
+    #[default]
+    Elsewhere,
+}
+
+impl Stage {
+    fn of(phase: &str) -> Self {
+        match phase {
+            "InProgress" | "Reconnect" => Self::Playing,
+            "WaitingForStats" | "PreEndOfGame" | "EndOfGame" => Self::PostGame,
+            _ => Self::Elsewhere,
+        }
+    }
 }
 
 /// The phases in which the scoreboard is on screen: during a game, and after it
@@ -1244,7 +1361,7 @@ mod tests {
             state.connected();
             state.set_riot(RiotStatus::On("euw1".into()));
             if let Some((name, tag)) = me.and_then(|id| id.split_once('#')) {
-                state.set_me(RiotId::new(name, tag));
+                state.signed_in(RiotId::new(name, tag), Account::of(name));
             }
             state.handle(&flow("CLASSIC"));
             state.set_phase("InProgress");
@@ -1316,9 +1433,9 @@ mod tests {
             assert_eq!(state.snapshot().game.unwrap().teams[0].side, Side::Blue);
 
             // The client says who is signed in a moment later.
-            assert!(state.needs_me());
-            state.set_me(RiotId::new("Me", "M"));
-            assert!(!state.needs_me());
+            assert!(state.needs_account());
+            state.signed_in(RiotId::new("Me", "M"), Account::of("p-me"));
+            assert!(!state.needs_account());
             assert_eq!(names(&state.wanted().players), ["Me#M"]);
             assert_eq!(state.snapshot().game.unwrap().teams[0].side, Side::Red);
         }
@@ -1636,7 +1753,9 @@ mod tests {
             let mut state = in_game(None);
             // Your own row in champ select says who you are, as in a replay.
             state.champ_select(session(103));
-            assert!(!state.needs_me());
+            assert!(state.me.is_some());
+            // But not with your account code, so the client is still asked.
+            assert!(state.needs_account());
             let id = RiotId::new("Player1", "TAG1");
             state.player_info(id.clone(), PlayerInfo::default());
 
@@ -1942,6 +2061,241 @@ mod tests {
                 }
                 assert!(seen_champ_select, "{} has no champ select", path.display());
             }
+        }
+    }
+
+    /// Which games are looked back at, and when they are over.
+    mod looking_back {
+        use std::path::Path;
+
+        use oxward_lcu::GameId;
+
+        use super::*;
+        use crate::played::samples::{self, account};
+
+        const GAME: i64 = 7_000_000_001;
+
+        fn state() -> State {
+            let maokai = ChampionSummary {
+                id: 57,
+                name: "Maokai".into(),
+                alias: "Maokai".into(),
+            };
+            let mut state = State::new(Champions::from_summaries([maokai]));
+            state.connected();
+            state.signed_in(RiotId::new("Player2", "TAG2"), Some(account()));
+            state
+        }
+
+        /// What the client's gameflow session says about a game.
+        fn flow(queue: i64, mode: &str, custom: bool) -> gameflow::Session {
+            serde_json::from_value(json!({"gameData": {
+                "gameId": GAME, "isCustomGame": custom,
+                "queue": {"id": queue, "gameMode": mode},
+            }}))
+            .unwrap()
+        }
+
+        fn event(uri: &str, data: &str) -> LcuEvent {
+            LcuEvent {
+                uri: uri.to_owned(),
+                event_type: "Update".to_owned(),
+                data: serde_json::from_str(data).unwrap(),
+            }
+        }
+
+        fn to_ask(state: &mut State) -> Vec<GameId> {
+            state.following().to_ask(&account())
+        }
+
+        fn arrive(state: &mut State) {
+            let game = Box::new(samples::game());
+            let timeline = Some(samples::timeline());
+            state
+                .following()
+                .arrived(GameId::new(GAME), game, timeline, true);
+        }
+
+        #[test]
+        fn a_game_is_followed_from_its_start_until_its_end() {
+            let mut state = state();
+            // The id is there near the end of champ select.
+            state.set_phase("ChampSelect");
+            state.gameflow(flow(440, "CLASSIC", false));
+            state.set_phase("GameStart");
+            assert!(state.following().ids().is_empty(), "it may never begin");
+            for phase in ["InProgress", "Reconnect", "InProgress"] {
+                state.set_phase(phase);
+                assert_eq!(state.following().ids(), [GameId::new(GAME)]);
+                assert!(to_ask(&mut state).is_empty(), "{phase}");
+            }
+            for phase in ["WaitingForStats", "PreEndOfGame", "EndOfGame", "Lobby"] {
+                state.set_phase(phase);
+                assert_eq!(to_ask(&mut state), [GameId::new(GAME)], "{phase}");
+            }
+        }
+
+        #[test]
+        fn the_end_of_a_game_may_be_missed() {
+            let in_game = || {
+                let mut state = state();
+                state.gameflow(flow(440, "CLASSIC", false));
+                state.set_phase("InProgress");
+                state
+            };
+            // The connection dropped, or the PC slept.
+            for phase in ["Lobby", "None", "ChampSelect"] {
+                let mut state = in_game();
+                state.set_phase(phase);
+                assert_eq!(to_ask(&mut state), [GameId::new(GAME)], "{phase}");
+            }
+            // The client closed.
+            let mut state = in_game();
+            state.disconnected();
+            assert_eq!(to_ask(&mut state), [GameId::new(GAME)]);
+            assert_eq!(state.account(), None);
+        }
+
+        #[test]
+        fn a_game_that_has_yet_to_start_is_not_followed_after_a_reconnect() {
+            for phase in ["InProgress", "EndOfGame"] {
+                let mut state = state();
+                state.gameflow(flow(440, "CLASSIC", false));
+                state.set_phase(phase);
+                // The connection was gone until the next champ select.
+                let next = json!({"gameData": {
+                    "gameId": GAME + 1, "queue": {"id": 440, "gameMode": "CLASSIC"},
+                }});
+                state.catch_up(serde_json::from_value(next).ok(), "ChampSelect");
+                assert_eq!(to_ask(&mut state), [GameId::new(GAME)], "{phase}");
+                assert_eq!(state.following().ids().len(), 1, "{phase}");
+            }
+        }
+
+        #[test]
+        fn starting_late_follows_a_game_too() {
+            // During the game, where the session comes after the phase.
+            let mut state = state();
+            state.set_phase("InProgress");
+            state.gameflow(flow(440, "CLASSIC", false));
+            assert_eq!(state.following().ids(), [GameId::new(GAME)]);
+
+            // On the post-game screens.
+            let mut state = super::looking_back::state();
+            state.catch_up(Some(flow(440, "CLASSIC", false)), "EndOfGame");
+            assert!(state.on_post_game_screens());
+            assert_eq!(to_ask(&mut state), [GameId::new(GAME)]);
+
+            // Back in the lobby the id may still be there, but it may also be
+            // that of a game long ago. The client's list has it, if it was one.
+            let mut state = super::looking_back::state();
+            state.gameflow(flow(440, "CLASSIC", false));
+            state.set_phase("Lobby");
+            assert!(state.following().ids().is_empty());
+        }
+
+        #[test]
+        fn other_games_are_not_followed() {
+            for (queue, mode, custom) in [
+                (3140, "PRACTICETOOL", true),
+                (3140, "PRACTICETOOL", false),
+                // In the same mode as a drafted one.
+                (0, "CLASSIC", true),
+                (1100, "TFT", false),
+                (1700, "CHERRY", false),
+            ] {
+                let mut state = state();
+                state.gameflow(flow(queue, mode, custom));
+                for phase in ["InProgress", "WaitingForStats", "EndOfGame", "Lobby"] {
+                    state.set_phase(phase);
+                    assert!(state.following().ids().is_empty(), "{mode}, {phase}");
+                }
+            }
+        }
+
+        #[test]
+        fn only_a_ranked_game_waits_for_its_lp() {
+            for (queue, ranked) in [(420, true), (440, true), (400, false), (450, false)] {
+                let mut state = state();
+                state.gameflow(flow(queue, "CLASSIC", false));
+                state.set_phase("InProgress");
+                state.set_phase("EndOfGame");
+                arrive(&mut state);
+                state.handle(&event(end_of_game::STATS_PATH, samples::LANES));
+                let ready = state.following().take_finished().len() == 1;
+                assert_eq!(ready, !ranked, "{queue}");
+                state.handle(&event(ranked::LP_CHANGE_PATH, samples::LP));
+                let ready = state.following().take_finished().len() == 1;
+                assert_eq!(ready, ranked, "{queue}");
+            }
+        }
+
+        #[test]
+        fn closing_the_screens_takes_nothing_back() {
+            let mut state = state();
+            state.gameflow(flow(440, "CLASSIC", false));
+            state.set_phase("InProgress");
+            state.set_phase("PreEndOfGame");
+            for (path, reply) in [
+                (end_of_game::STATS_PATH, samples::LANES),
+                (ranked::LP_CHANGE_PATH, samples::LP),
+            ] {
+                state.handle(&event(path, reply));
+                state.handle(&event(path, "null"));
+                state.handle(&event(path, "{}"));
+            }
+            arrive(&mut state);
+            let finished = state.following().take_finished();
+            assert_eq!(finished[0].opponent, Some(28));
+            assert_eq!(finished[0].rank.as_ref().unwrap().change, 21);
+        }
+
+        #[test]
+        fn the_scoreboard_says_who_you_are_when_the_screens_did_not() {
+            let mut state = state();
+            state.gameflow(flow(440, "CLASSIC", false));
+            state.set_phase("InProgress");
+            let row = |id: &str, team: &str, champion: &str| {
+                json!({
+                    "riotId": id, "riotIdGameName": id.split('#').next(),
+                    "riotIdTagLine": id.split('#').nth(1), "summonerName": id,
+                    "team": team, "rawChampionName": format!("game_character_displayname_{champion}"),
+                    "championName": champion,
+                })
+            };
+            let list = json!([
+                row("Player7#TAG7", "CHAOS", "Evelynn"),
+                row("Player2#TAG2", "ORDER", "Maokai"),
+            ]);
+            state.handle(&event(live::PLAYER_LIST_PATH, &list.to_string()));
+            state.set_phase("WaitingForStats");
+            state.set_phase("Lobby");
+            arrive(&mut state);
+            assert_eq!(state.following().take_finished()[0].champion, 57);
+        }
+
+        /// The ids that a recording makes Oxward follow, and whether they are
+        /// over at the end.
+        fn followed(recording: &str) -> (usize, usize) {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../oxward-lcu/tests/fixtures")
+                .join(recording);
+            let text = std::fs::read_to_string(path).unwrap();
+            let mut state = state();
+            for event in text.lines().filter_map(LcuEvent::from_frame) {
+                state.handle(&event);
+            }
+            let over = to_ask(&mut state).len();
+            (state.following().ids().len(), over)
+        }
+
+        #[test]
+        fn recorded_sessions_follow_the_games_that_count() {
+            assert_eq!(followed("normal.jsonl"), (1, 1));
+            assert_eq!(followed("hidden_names.jsonl"), (1, 1));
+            assert_eq!(followed("aram_mayhem.jsonl"), (1, 1));
+            assert_eq!(followed("dodge.jsonl"), (0, 0));
+            assert_eq!(followed("practice_tool.jsonl"), (0, 0));
         }
     }
 }
