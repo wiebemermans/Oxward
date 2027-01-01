@@ -1259,6 +1259,46 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn two_games_can_end_before_the_first_one_is_there() {
+            let client = Client::new().await;
+            client
+                .plays(async |events: Events| {
+                    events.send(client.connection("pw")).await;
+                    events.game_starts().await;
+                    events.phase("EndOfGame").await;
+                    events.push(end_of_game::STATS_PATH, samples::LANES).await;
+                    // Straight into the next one.
+                    let second = |text: &str| text.replace("7000000001", "7000000002");
+                    let session = flow(7_000_000_002);
+                    events.push(gameflow::SESSION_PATH, &session).await;
+                    events.phase("InProgress").await;
+                    events.phase("EndOfGame").await;
+                    let lanes = second(samples::LANES);
+                    events.push(end_of_game::STATS_PATH, &lanes).await;
+                    events.phase("Lobby").await;
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    assert!(client.games().is_empty());
+
+                    let changes = [
+                        ("/gameId", json!(7_000_000_002_i64)),
+                        ("/gameCreation", json!(1_700_003_600_000_i64)),
+                        ("/gameDuration", json!(1_234)),
+                    ];
+                    let game = samples::with(samples::GAME, &changes).to_string();
+                    client.answers(&second(GAME), &game).await;
+                    client.answers(&second(TIMELINE), samples::TIMELINE).await;
+                    assert_eq!(client.looks_back(0).await, 1_234);
+                    client.saves(1).await;
+                    // The first one is saved as well, and doesn't take its place.
+                    client.has_the_game().await;
+                    let games = client.saves(2).await;
+                    assert!(games.iter().all(|game| game.opponent == Some(28)));
+                    assert_eq!(client.looks_back(0).await, 1_234);
+                })
+                .await;
+        }
+
+        #[tokio::test]
         async fn the_arrows_go_through_the_games_in_the_file() {
             let client = Client::new().await;
             let mut book = GameBook::load(Some(client.file()));
