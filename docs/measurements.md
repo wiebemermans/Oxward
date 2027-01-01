@@ -107,10 +107,11 @@ without icons, hovering another champion every 70 ms:
 | --- | --- | --- |
 | On a map without recommended pages | 30.8 MB | 5 ms |
 | With them | 31.8 MB | 7 ms |
+| With them and a page of your own, in one list | 32.5 MB | 6 ms |
 
-Both start at 22 MB and level off after some 270 champions: that is the upload
-buffer from above filling up. The two requests per champion are 0.4 ms of the CPU
-time.
+All start at 22 MB and level off after some 270 champions: that is the upload
+buffer from above filling up. The requests are 0.4 ms of the CPU time, when there
+were still two per champion; the names of the trees are now loaded only once.
 
 The first version took 22 ms per champion. It published a snapshot for the new
 champion and another one for its pages a few milliseconds later, so the window drew

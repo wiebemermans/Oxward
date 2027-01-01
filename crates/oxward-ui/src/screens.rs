@@ -10,7 +10,7 @@ use crate::format;
 use crate::game;
 use crate::model::{
     Ally, ChampSelect, Champion, Client, Command, Enemy, Lookup, Phase, PlayerStats, Position,
-    RiotStatus, RuneLine, Snapshot, Source,
+    RiotStatus, RuneList, Snapshot, Source,
 };
 use crate::player::{self, champion_icon, dot, weak_line};
 use crate::runes;
@@ -117,7 +117,7 @@ fn message(ui: &mut Ui, title: &str, detail: &str) {
 fn champ_select(
     ui: &mut Ui,
     select: &ChampSelect,
-    runes: Option<&RuneLine>,
+    runes: Option<&RuneList>,
     pictures: &mut Pictures,
     now: Instant,
 ) -> Option<Command> {
@@ -154,9 +154,13 @@ fn champ_select(
                     .as_ref()
                     .is_some_and(|c| pictures.has(c.picture()))
             });
-            for ally in &select.allies {
+            for (place, ally) in select.allies.iter().enumerate() {
+                // Between them only: the line under the last has space of its
+                // own, and a full champ select needs every point.
+                if place > 0 {
+                    ui.add_space(8.0);
+                }
                 ally_block(ui, ally, width, icon_column, select.queue, pictures);
-                ui.add_space(8.0);
             }
             ui.separator();
             enemies(ui, &select.enemies, pictures);
@@ -513,8 +517,8 @@ mod tests {
     use std::sync::Arc;
 
     use crate::model::{
-        ChampSelect, ChampionStats, Icon, Mastery, Picture, Rank, RecommendedPage, RuneStatus,
-        RuneTree, Timer,
+        ChampSelect, ChampionStats, Icon, Mastery, OwnPage, Picture, Rank, RecommendedPage,
+        RuneNames, RuneStatus, RuneTree, Suggested, Timer,
     };
     use crate::testing;
     use crate::textures::Textures;
@@ -681,17 +685,22 @@ mod tests {
             name: name.to_owned(),
             runes: vec![format!("A rune of {name}")],
         };
-        let pages = (1..=3).map(|id| RecommendedPage {
-            id,
-            role: None,
+        let names = |id: u64| RuneNames {
             main: tree(&format!("Tree {id}")),
             second: tree("Sorcery"),
             shards: vec![],
+        };
+        let pages = (1..=3).map(|id| RecommendedPage {
+            id,
+            role: None,
+            suggested: (id == 2).then_some(Suggested { pages: 2, of: 3 }),
+            yours: false,
+            names: names(id),
         });
-        snapshot.runes = Some(RuneLine {
+        snapshot.runes = Some(RuneList {
             champion: champion(11),
-            saved: true,
             recommended: Some(pages.collect()),
+            own: OwnPage::Other(names(4)),
             status: RuneStatus::Idle,
         });
         snapshot.icons = Arc::new(icons(&(1..=20).collect::<Vec<_>>()));

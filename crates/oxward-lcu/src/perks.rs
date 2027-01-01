@@ -19,6 +19,7 @@ const PAGES_PATH: &str = "/lol-perks/v1/pages";
 const CURRENT_PATH: &str = "/lol-perks/v1/currentpage";
 const INVENTORY_PATH: &str = "/lol-perks/v1/inventory";
 const STYLES_PATH: &str = "/lol-perks/v1/styles";
+const PERKS_PATH: &str = "/lol-perks/v1/perks";
 
 /// The maps League has recommended pages for: Summoner's Rift and the Howling
 /// Abyss. For any other map it answers with those of the Rift.
@@ -45,6 +46,19 @@ impl Runes {
             sub_style,
             perks,
         })
+    }
+
+    /// Whether this is the same page. The order says nothing: the client keeps
+    /// the two runes of the second tree in the order they were clicked.
+    pub fn same_as(&self, other: &Self) -> bool {
+        let sorted = |runes: &Self| {
+            let mut perks = runes.perks.clone();
+            perks.sort_unstable();
+            perks
+        };
+        self.primary_style == other.primary_style
+            && self.sub_style == other.sub_style
+            && sorted(self) == sorted(other)
     }
 }
 
@@ -239,6 +253,11 @@ pub async fn current(client: &LcuClient) -> Result<Page> {
 /// The trees of runes.
 pub async fn styles(client: &LcuClient) -> Result<Vec<Style>> {
     client.get(STYLES_PATH).await
+}
+
+/// Every rune and stat shard there is.
+pub async fn perks(client: &LcuClient) -> Result<Vec<Perk>> {
+    client.get(PERKS_PATH).await
 }
 
 /// The pages League recommends for `champion`: mostly three, sometimes fewer

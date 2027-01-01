@@ -43,6 +43,15 @@ Every phase keeps two promises:
 - [x] Show the pages League itself recommends for your champion and role in
       champ select, with the same Import button. Matters most to new players
 - [x] Try those in a real champ select
+- [x] Mark one of them as "Suggested", for beginners: the keystone that most of
+      League's pages for your role share
+- [x] Try that in a real champ select
+- [x] One list: the page you saved under League's, marked instead of shown twice
+      when it is one of those, and no saving of the same page again
+- [x] Try that list in a real champ select
+- [ ] A smarter suggestion, based on what you play. Champ select already loads
+      your last 15 games (with a Riot key), but not the runes in them. The rule is
+      one function, in `suggest.rs`
 - [ ] Show how many games each of those pages was played in. League doesn't say,
       so that is what Oxward can add to it. Needs the build data above
 - [ ] Import an item set (`/lol-item-sets/...`). Needs the build data above too:
@@ -50,7 +59,8 @@ Every phase keeps two promises:
       adds nothing
 
 **Not allowed:** Augment and Arena item win rates. Choosing for the player:
-show several options, and import only after a click.
+show several options, and import only after a click. A suggestion says why, and
+never calls a page the best.
 
 ## Phase 6: Overlay (optional)
 

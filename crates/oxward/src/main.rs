@@ -30,6 +30,7 @@ mod rune_pages;
 mod settings_file;
 mod single_instance;
 mod state;
+mod suggest;
 mod terminal;
 
 use std::path::Path;

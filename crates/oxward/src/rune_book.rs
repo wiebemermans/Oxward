@@ -43,26 +43,24 @@ impl RuneBook {
 
     /// The runes saved for this champion.
     pub fn get(&self, champion: i64) -> Option<Runes> {
-        let page = self.pages.get(&champion.to_string())?;
-        let id = |key| page.get(key).and_then(Value::as_integer);
-        let perks: Option<Vec<i64>> = page
-            .get("runes")?
-            .as_array()?
-            .iter()
-            .map(Value::as_integer)
-            .collect();
-        Runes::new(id("primary_style")?, id("sub_style")?, perks?)
+        runes_of(&self.pages, champion)
     }
 
-    /// Saves the runes for this champion, in place of the earlier ones.
+    /// Saves the runes for this champion, in place of the earlier ones. Says
+    /// whether that made a difference: nothing is written when the same page
+    /// is in the file already.
     ///
     /// Reads the file again first, and fails when that doesn't work: writing
     /// over a file with a typo in it would lose every page the user saved.
-    pub fn save(&mut self, champion: &Champion, runes: &Runes) -> Result<()> {
+    pub fn save(&mut self, champion: &Champion, runes: &Runes) -> Result<bool> {
         let Some(path) = &self.path else {
             bail!("there is no folder to save runes in");
         };
         let mut pages = read(path)?;
+        if runes_of(&pages, champion.id).is_some_and(|saved| saved.same_as(runes)) {
+            self.pages = pages;
+            return Ok(false);
+        }
         let perks = runes.perks.iter().copied().map(Value::Integer).collect();
         let page = Table::from_iter([
             // Only for who reads the file.
@@ -78,8 +76,22 @@ impl RuneBook {
         let text = toml::to_string(&pages).context("could not write the runes")?;
         files::replace(path, &format!("{HEADER}{text}"))?;
         self.pages = pages;
-        Ok(())
+        Ok(true)
     }
+}
+
+/// The runes of a champion in the file. `None` also for an entry that isn't a
+/// complete page.
+fn runes_of(pages: &Table, champion: i64) -> Option<Runes> {
+    let page = pages.get(&champion.to_string())?;
+    let id = |key| page.get(key).and_then(Value::as_integer);
+    let perks: Option<Vec<i64>> = page
+        .get("runes")?
+        .as_array()?
+        .iter()
+        .map(Value::as_integer)
+        .collect();
+    Runes::new(id("primary_style")?, id("sub_style")?, perks?)
 }
 
 /// The errors don't quote the file.
@@ -144,6 +156,26 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(names, [FILE_NAME], "no temporary file stays behind");
+    }
+
+    #[test]
+    fn saving_the_same_page_again_makes_no_difference() {
+        let (_dir, path) = in_temp_dir();
+        let mut book = RuneBook::load(Some(path.clone()));
+        let page = |runes: &[i64]| Runes::new(8100, 8000, runes.to_vec()).unwrap();
+        let (ahri, jinx) = (champion(103, "Ahri"), champion(222, "Jinx"));
+        assert!(book.save(&ahri, &page(&[1, 2, 3])).unwrap());
+        assert!(!book.save(&ahri, &page(&[1, 2, 3])).unwrap());
+        // The same runes, clicked in another order.
+        assert!(!book.save(&ahri, &page(&[1, 3, 2])).unwrap());
+        assert_eq!(book.get(103), Some(page(&[1, 2, 3])));
+
+        assert!(book.save(&jinx, &page(&[1, 2, 3])).unwrap());
+        assert!(book.save(&ahri, &page(&[1, 2, 4])).unwrap());
+        // What counts is the file, not what was read before.
+        std::fs::remove_file(&path).unwrap();
+        assert!(book.save(&ahri, &page(&[1, 2, 4])).unwrap());
+        assert!(path.exists());
     }
 
     #[test]

@@ -16,7 +16,7 @@ pub struct Snapshot {
     /// The game being played, or just played. Only while champ select isn't on.
     pub game: Option<Game>,
     /// The rune buttons. Only in a live champ select, once you show a champion.
-    pub runes: Option<RuneLine>,
+    pub runes: Option<RuneList>,
     /// Where the data comes from.
     pub source: Source,
     /// True only while showing made-up player data, so a view can label it.
@@ -75,14 +75,28 @@ pub enum Command {
 
 /// The rune pages for the champion you show in champ select.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RuneLine {
+pub struct RuneList {
     pub champion: Champion,
-    /// Whether you saved one.
-    pub saved: bool,
     /// Those League recommends. `None` until the client has answered, empty
     /// when there are none.
     pub recommended: Option<Vec<RecommendedPage>>,
+    pub own: OwnPage,
     pub status: RuneStatus,
+}
+
+/// The rune page you saved for a champion.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OwnPage {
+    /// There is none.
+    Missing,
+    /// It is the recommended page with [`RecommendedPage::yours`] set, so that
+    /// no page is on screen twice.
+    Recommended,
+    /// It isn't one of the recommended pages.
+    Other(RuneNames),
+    /// There is one, but the client hasn't said (yet) what is on it or what it
+    /// recommends.
+    Unnamed,
 }
 
 /// A rune page that League recommends.
@@ -93,11 +107,44 @@ pub struct RecommendedPage {
     pub id: u64,
     /// The role it is for, when that isn't yours.
     pub role: Option<Position>,
+    /// Only on the page to suggest to someone who doesn't know which one to
+    /// take, if there is one.
+    pub suggested: Option<Suggested>,
+    /// Whether it is the same as the page you saved.
+    pub yours: bool,
+    pub names: RuneNames,
+}
+
+/// Why a page is the one to suggest: most of the pages for your role have its
+/// keystone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Suggested {
+    /// How many have it, this one included.
+    pub pages: usize,
+    /// How many pages there are for your role.
+    pub of: usize,
+}
+
+/// What is on a rune page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuneNames {
     /// The tree with the keystone, which comes first.
     pub main: RuneTree,
     pub second: RuneTree,
     /// The stat shards.
     pub shards: Vec<String>,
+}
+
+impl RuneNames {
+    pub fn keystone(&self) -> &str {
+        self.main.runes.first().map_or("", String::as_str)
+    }
+
+    /// The runes of both trees, without the stat shards.
+    pub fn runes(&self) -> impl Iterator<Item = &str> {
+        let runes = self.main.runes.iter().chain(&self.second.runes);
+        runes.map(String::as_str)
+    }
 }
 
 /// What a rune page has of one tree, such as Domination.
@@ -114,6 +161,8 @@ pub enum RuneStatus {
     Idle,
     Busy,
     Saved,
+    /// The selected page is the one that was saved before, so nothing changed.
+    AlreadySaved,
     Imported,
     Failed(RuneFailure),
 }

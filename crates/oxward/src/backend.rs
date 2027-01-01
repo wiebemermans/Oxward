@@ -158,7 +158,7 @@ async fn run_with(
             // twice, and wait for the screen in between.
             let _ = tokio::time::timeout(RECOMMENDED_WAIT, recommended.arrived()).await;
         }
-        state.set_runes(runes.line(state.my_champion(), recommended.shown()));
+        state.set_runes(runes.list(state.my_champion(), &recommended));
         publish(state.snapshot());
     }
 }
@@ -300,7 +300,7 @@ fn still_running(install_dir: &Path, credentials: &Credentials) -> bool {
 mod tests {
     use oxward_lcu::LcuEvent;
     use oxward_lcu::live::PLAYER_LIST_PATH;
-    use oxward_ui::model::RuneStatus;
+    use oxward_ui::model::{OwnPage, RuneStatus};
     use serde_json::{Value, json};
     use tokio::sync::mpsc::unbounded_channel;
     use wiremock::matchers::{method, path};
@@ -566,7 +566,11 @@ mod tests {
                 })
             };
             events.send(event("Update", session)).await.unwrap();
-            let line = |s: &Snapshot| s.runes.as_ref().map(|r| (r.champion.id, r.saved, r.status));
+            let line = |s: &Snapshot| {
+                let list = s.runes.as_ref()?;
+                let saved = list.own != OwnPage::Missing;
+                Some((list.champion.id, saved, list.status))
+            };
             until(&mut published, |s| {
                 line(s) == Some((103, false, RuneStatus::Idle))
             })
@@ -578,6 +582,12 @@ mod tests {
             })
             .await;
             assert!(file.exists());
+
+            command_sender.send(Command::SaveRunes(103)).unwrap();
+            until(&mut published, |s| {
+                line(s) == Some((103, true, RuneStatus::AlreadySaved))
+            })
+            .await;
 
             command_sender.send(Command::ImportRunes(103)).unwrap();
             until(&mut published, |s| {
@@ -665,7 +675,7 @@ mod tests {
         fn on_screen(snapshot: &Snapshot) -> Option<(i64, Option<(u64, String)>)> {
             let line = snapshot.runes.as_ref()?;
             let page = line.recommended.as_ref().and_then(|pages| pages.first());
-            let page = page.map(|page| (page.id, page.main.runes[0].clone()));
+            let page = page.map(|page| (page.id, page.names.keystone().to_owned()));
             Some((line.champion.id, page))
         }
         let client = async {
