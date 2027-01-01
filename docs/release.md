@@ -33,6 +33,13 @@ allies when applying for the personal key ([riot-api.md](riot-api.md#keys)).
 Only champ select shows them. For enemies the live panel shows rank and mastery,
 if the game shows their names.
 
+**The suggested rune page.** Champ select marks one of the pages League recommends
+as "Suggested", with the reason. Products "may highlight decisions that are
+important and give multiple choices", but "apps that dictate player decisions"
+aren't approved ([League docs](https://developer.riotgames.com/docs/lol), read on
+2027-01-01). So the other pages stay next to it, nothing is imported without a
+click, and no page is called the best. Mention it when registering the app.
+
 ## Riot's rules on money
 
 - The product must be registered, with the status Approved or Acknowledged,

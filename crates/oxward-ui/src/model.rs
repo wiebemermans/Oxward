@@ -93,11 +93,36 @@ pub struct RecommendedPage {
     pub id: u64,
     /// The role it is for, when that isn't yours.
     pub role: Option<Position>,
+    /// Only on the page to suggest to someone who doesn't know which one to
+    /// take, if there is one.
+    pub suggested: Option<Suggested>,
     /// The tree with the keystone, which comes first.
     pub main: RuneTree,
     pub second: RuneTree,
     /// The stat shards.
     pub shards: Vec<String>,
+}
+
+impl RecommendedPage {
+    pub fn keystone(&self) -> &str {
+        self.main.runes.first().map_or("", String::as_str)
+    }
+
+    /// The runes of both trees, without the stat shards.
+    pub fn runes(&self) -> impl Iterator<Item = &str> {
+        let runes = self.main.runes.iter().chain(&self.second.runes);
+        runes.map(String::as_str)
+    }
+}
+
+/// Why a page is the one to suggest: most of the pages for your role have its
+/// keystone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Suggested {
+    /// How many have it, this one included.
+    pub pages: usize,
+    /// How many pages there are for your role.
+    pub of: usize,
 }
 
 /// What a rune page has of one tree, such as Domination.

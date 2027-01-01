@@ -8,7 +8,7 @@ use eframe::egui::text::LayoutJob;
 use eframe::egui::{self, Align, FontSelection, Layout, RichText, Ui};
 
 use crate::format;
-use crate::model::{Command, RecommendedPage, RuneFailure, RuneLine, RuneStatus};
+use crate::model::{Command, RecommendedPage, RuneFailure, RuneLine, RuneStatus, Suggested};
 use crate::style;
 
 /// How many pages League nearly always recommends. Their place is kept free
@@ -104,24 +104,47 @@ fn recommended_pages(
         ui.scope(|ui| {
             ui.set_invisible();
             for _ in 0..USUAL_PAGES {
-                page_row(ui, "", "", "", busy);
+                page_row(ui, Row::default(), busy);
             }
         });
         return None;
     };
     let mut command = None;
     for page in pages {
-        let about = about(page, pages);
-        if page_row(ui, keystone(page), &about, &all_runes(page), busy) {
+        let row = Row {
+            keystone: page.keystone(),
+            about: about(page, pages),
+            runes: all_runes(page),
+            suggested: page.suggested.map(|why| reason(page, why, pages)),
+        };
+        if page_row(ui, row, busy) {
             command = Some(Command::ImportRecommended(page.id));
         }
     }
     command
 }
 
-/// The keystone, what there is to say about the page, and its button. Says
-/// whether that was clicked.
-fn page_row(ui: &mut Ui, keystone: &str, about: &str, runes: &str, busy: bool) -> bool {
+/// The texts on the row of a page.
+#[derive(Default)]
+struct Row<'a> {
+    keystone: &'a str,
+    /// What comes after the keystone.
+    about: String,
+    /// Everything on the page, as hover text.
+    runes: String,
+    /// Why this is the page to suggest, if it is, as hover text.
+    suggested: Option<String>,
+}
+
+/// Draws the row, with a button to import the page. Says whether that was
+/// clicked.
+fn page_row(ui: &mut Ui, row: Row, busy: bool) -> bool {
+    let Row {
+        keystone,
+        about,
+        runes,
+        suggested,
+    } = row;
     // One text, so that it wraps as one in a narrow window.
     let mut text = LayoutJob::default();
     for part in [
@@ -132,29 +155,49 @@ fn page_row(ui: &mut Ui, keystone: &str, about: &str, runes: &str, busy: bool) -
     }
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
-            let button = egui::Button::new("Import").small();
-            let clicked = ui
-                .add_enabled(!busy, button)
-                .on_hover_text(import_hint("this page"))
-                .clicked();
+            let button = ui
+                .add_enabled(!busy, egui::Button::new("Import").small())
+                .on_hover_text(import_hint("this page"));
+            if let Some(why) = suggested {
+                let mark = RichText::new("Suggested")
+                    .color(style::colors(ui).accent)
+                    .small();
+                // Halfway the button: small letters at the top of the row
+                // look out of line with the rest of it.
+                let size = egui::vec2(ui.available_width(), button.rect.height());
+                ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(mark).on_hover_text(why);
+                });
+            }
             ui.with_layout(Layout::left_to_right(Align::TOP), |ui| {
                 ui.add(egui::Label::new(text).wrap()).on_hover_text(runes);
             });
-            clicked
+            button.clicked()
         })
         .inner
     })
     .inner
 }
 
-fn keystone(page: &RecommendedPage) -> &str {
-    page.main.runes.first().map_or("", String::as_str)
+/// `2 of League's 3 pages use Electrocute.`
+fn reason(page: &RecommendedPage, why: Suggested, pages: &[RecommendedPage]) -> String {
+    // The rest on screen is for another role.
+    let counted = if why.of < pages.len() {
+        " for your role"
+    } else {
+        ""
+    };
+    format!(
+        "{} of League's {} pages{counted} use {}.",
+        why.pages,
+        why.of,
+        page.keystone()
+    )
 }
 
 /// Every rune and stat shard on the page.
 fn names(page: &RecommendedPage) -> impl Iterator<Item = &str> {
-    let runes = page.main.runes.iter().chain(&page.second.runes);
-    runes.chain(&page.shards).map(String::as_str)
+    page.runes().chain(page.shards.iter().map(String::as_str))
 }
 
 /// `Domination + Sorcery`, then `(mid)` when that isn't your role, and `with
@@ -168,7 +211,7 @@ fn about(page: &RecommendedPage, pages: &[RecommendedPage]) -> String {
     let looks_like = |other: &&RecommendedPage| {
         other.id != page.id
             && other.role == page.role
-            && keystone(other) == keystone(page)
+            && other.keystone() == page.keystone()
             && other.main.name == page.main.name
             && other.second.name == page.second.name
     };
@@ -394,6 +437,7 @@ mod tests {
         RecommendedPage {
             id,
             role: None,
+            suggested: None,
             main: tree("Domination", &[keystone, "Cheap Shot", "Grisly Mementos"]),
             second: tree("Sorcery", &["Manaflow Band", "Scorch"]),
             shards: tree("", &["Attack Speed", "Adaptive Force", "Health"]).runes,
@@ -414,7 +458,7 @@ mod tests {
             pages.iter().map(|page| about(page, pages)).collect()
         };
         let plain = page(1, "Electrocute");
-        assert_eq!(keystone(&plain), "Electrocute");
+        assert_eq!(plain.keystone(), "Electrocute");
         assert_eq!(
             abouts(&[plain.clone(), page(2, "Dark Harvest")]),
             ["Domination + Sorcery", "Domination + Sorcery"]
@@ -449,6 +493,47 @@ mod tests {
         assert_eq!(
             abouts(&[plain, support]),
             ["Domination + Sorcery", "Domination + Sorcery (support)"]
+        );
+    }
+
+    #[test]
+    fn a_suggested_page_says_so_and_why() {
+        let mut pages = vec![
+            page(1, "Electrocute"),
+            page(2, "Dark Harvest"),
+            page(3, "Dark Harvest"),
+        ];
+        let places = |pages: &[RecommendedPage], text: &str| -> Vec<testing::Place> {
+            let snapshot = with_recommended(false, Some(pages.to_vec()));
+            let drawn = testing::draw(&snapshot, [560.0, 720.0], 1.0);
+            let texts = drawn.texts.iter().filter(|t| t.text == text);
+            texts.map(|t| t.place).collect()
+        };
+        assert_eq!(places(&pages, "Suggested"), []);
+
+        pages[1].suggested = Some(Suggested { pages: 2, of: 3 });
+        let marks = places(&pages, "Suggested");
+        let mut buttons = places(&pages, "Import");
+        buttons.sort_by(|a, b| a.top.total_cmp(&b.top));
+        // On the second row, and nowhere else.
+        assert_eq!(marks.len(), 1);
+        let middle = |place: testing::Place| f32::midpoint(place.top, place.bottom);
+        assert!(
+            (middle(marks[0]) - middle(buttons[1])).abs() < 2.0,
+            "{marks:?}, {buttons:?}"
+        );
+
+        let why = |pages: &[RecommendedPage], expected: &str| {
+            let shown = hover(&with_recommended(false, Some(pages.to_vec())), "Suggested");
+            assert!(shown.iter().any(|t| t == expected), "{shown:?}");
+        };
+        why(&pages, "2 of League's 3 pages use Dark Harvest.");
+        // A page for another role is on screen, but doesn't count.
+        pages[0].role = Some(Position::Top);
+        pages[1].suggested = Some(Suggested { pages: 2, of: 2 });
+        why(
+            &pages,
+            "2 of League's 2 pages for your role use Dark Harvest.",
         );
     }
 
@@ -522,10 +607,12 @@ mod tests {
 
     #[test]
     fn recommended_pages_fit_whatever_the_width() {
-        // The longest there are: look-alikes, for another role.
+        // The longest there are: look-alikes, for another role, one of them
+        // suggested.
         let long = |id, rune: &str| RecommendedPage {
             id,
             role: Some(Position::Support),
+            suggested: (id == 1).then_some(Suggested { pages: 2, of: 3 }),
             main: tree("Resolve", &["Grasp of the Undying", "Shield Bash"]),
             second: tree("Inspiration", &[rune, "Biscuit Delivery"]),
             shards: vec![],
@@ -547,8 +634,8 @@ mod tests {
             for end in ["with Jack Of All Trades", "with Approach Velocity"] {
                 assert!(texts.iter().any(|t| t.ends_with(end)), "{width}: {texts:?}");
             }
-            let buttons = texts.iter().filter(|&&t| t == "Import").count();
-            assert_eq!(buttons, 4, "{width}");
+            let count = |text: &str| texts.iter().filter(|&&t| t == text).count();
+            assert_eq!((count("Import"), count("Suggested")), (4, 1), "{width}");
         }
     }
 

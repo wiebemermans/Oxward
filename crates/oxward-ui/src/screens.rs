@@ -514,7 +514,7 @@ mod tests {
 
     use crate::model::{
         ChampSelect, ChampionStats, Icon, Mastery, Picture, Rank, RecommendedPage, RuneStatus,
-        RuneTree, Timer,
+        RuneTree, Suggested, Timer,
     };
     use crate::testing;
     use crate::textures::Textures;
@@ -684,6 +684,7 @@ mod tests {
         let pages = (1..=3).map(|id| RecommendedPage {
             id,
             role: None,
+            suggested: (id == 2).then_some(Suggested { pages: 2, of: 3 }),
             main: tree(&format!("Tree {id}")),
             second: tree("Sorcery"),
             shards: vec![],

@@ -29,7 +29,7 @@ Early prototype. Oxward is a small window that:
 - saves your rune page for a champion and puts it back into the client, with a
   button in champ select
 - shows the rune pages League recommends for your champion and role, with a
-  button to import each one
+  button to import each one, and suggests one when most of them agree
 - only looks up players the game shows by name; hidden players stay
   `(hidden)`
 - sits in the tray: closing the window hides it, and it pops up (without

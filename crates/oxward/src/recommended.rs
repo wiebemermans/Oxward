@@ -13,6 +13,7 @@ use tracing::warn;
 
 use crate::rune_pages::in_time;
 use crate::state::position_from_client;
+use crate::suggest::suggest;
 
 /// What to ask the client for the pages of.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,6 +100,11 @@ impl Recommended {
                 self.pages.push((page, runes));
             }
         }
+        if let Some((id, why)) = suggest(self.pages.iter().map(|(page, _)| page), &mine) {
+            for (page, _) in &mut self.pages {
+                page.suggested = (page.id == id).then_some(why);
+            }
+        }
     }
 
     /// The pages to show; `None` while the client hasn't answered.
@@ -150,6 +156,7 @@ fn to_show(
     let shown = RecommendedPage {
         id: 0,
         role: (role != Position::None && role != *mine).then_some(role),
+        suggested: None,
         main: tree(page.primary_perk_style_id)?,
         second: tree(page.secondary_perk_style_id)?,
         shards: page
@@ -272,6 +279,7 @@ mod tests {
             [RecommendedPage {
                 id: pages[0].id,
                 role: None,
+                suggested: None,
                 main: tree("Domination", &["Rune 1", "Rune 2"]),
                 second: tree("Sorcery", &["Rune 3"]),
                 shards: vec!["Rune 4".to_owned()],
@@ -297,6 +305,30 @@ mod tests {
                 ("Rune 1".to_owned(), Some(Position::Top)),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn one_page_is_suggested_when_most_have_its_keystone() {
+        let other = |role: &str| {
+            let mut page = page(role, 5);
+            // Another rune than the two pages have in common.
+            page["perks"][1]["id"] = json!(6);
+            page["perks"][1]["name"] = json!("Rune 6");
+            page
+        };
+        let suggested = |recommended: &Recommended| -> Vec<Option<(usize, usize)>> {
+            let pages = recommended.shown().unwrap().into_iter();
+            pages
+                .map(|page| page.suggested.map(|why| (why.pages, why.of)))
+                .collect()
+        };
+        let pages = json!([page("TOP", 1), page("TOP", 5), other("TOP")]);
+        let recommended = read("top", pages).await;
+        // Of the two with keystone 5, the one that is most like the first.
+        assert_eq!(suggested(&recommended), [None, Some((2, 3)), None]);
+
+        let pages = json!([page("TOP", 1), page("TOP", 5)]);
+        assert_eq!(suggested(&read("top", pages).await), [None, None]);
     }
 
     #[tokio::test]
