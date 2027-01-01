@@ -32,23 +32,14 @@ neither, so it can still move.
 - **Phase 3:** native window, tray and settings
 - **Phase 4:** live game panel, for a second screen. What stays out of it: enemy
   cooldown timers, jungle timers, anything the game doesn't show you
+- **Phase 5:** runes in champ select: the pages League recommends, with a
+  suggestion, and the one you saved. Nothing is added until Riot has shown what
+  [New Dawn](riot-api.md#new-dawn) does to runes
 
 - [ ] Left from phase 1: a full day of normal play (queue, dodge, games, client
       restarts) without a crash or a stale view
 
-## Phase 5: Runes (now)
-
-Champ select has one list with the pages League recommends, one of them marked
-as "Suggested", and the page you saved yourself. Each goes into the client with
-one click.
-
-- [ ] Try that list in a live draft: the Practice Tool gives no role
-
-Then this phase is done. Nothing is added until Riot has shown what
-[New Dawn](riot-api.md#new-dawn) does to runes. The suggestion keeps saying why,
-and never calls a page the best.
-
-## Phase 6: After the game
+## Phase 6: After the game (now)
 
 A look back at the game you just played.
 
