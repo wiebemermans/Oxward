@@ -26,6 +26,8 @@ Early prototype. Oxward is a small window that:
 - shows a live panel during the game, made for a second screen: both teams
   with level, K/D/A, CS, items and what those cost in the shop, and the rank
   and mastery of everyone the game shows by name
+- saves your rune page for a champion and puts it back into the client, with a
+  button in champ select
 - only looks up players the game shows by name; hidden players stay
   `(hidden)`
 - sits in the tray: closing the window hides it, and it pops up (without
@@ -43,7 +45,8 @@ cargo run --release
 
 Start League before or after; Oxward waits for it. Closing the window hides
 it to the tray; quit from the tray icon's menu. Release builds log to
-`%LOCALAPPDATA%\Oxward\oxward.log`; settings live in `%APPDATA%\Oxward`.
+`%LOCALAPPDATA%\Oxward\oxward.log`; settings and saved runes live in
+`%APPDATA%\Oxward`.
 
 The ally lines need a Riot API key. Copy `.env.example` to `.env` and put a
 development key from [developer.riotgames.com](https://developer.riotgames.com) in `RIOT_API_KEY`.
@@ -137,7 +140,8 @@ budget and the open decisions.
 - [x] Native window (egui) instead of the terminal, with a tray icon
 - [x] Live game panel from the Live Client Data API
 - [ ] Optional overlay as a separate transparent window (no injection)
-- [ ] Rune and item set import through the client
+- [x] Rune import through the client
+- [ ] Item set import through the client
 - [ ] Build and tier statistics from a small match collector server
 
 ## License

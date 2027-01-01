@@ -74,13 +74,20 @@ Doesn't depend on phase 4.
 - [ ] Decide where builds come from: a script that samples matches each patch
       (the favourite, see [riot-api.md](riot-api.md#storing-matches)), or
       bundled and user-made pages
-- [ ] Import a rune page into the client (`/lol-perks/v1/pages`).
-      The layer is there (`oxward_lcu::perks`, example `rune_page`); it still
-      has to be tried against a real client.
+- [x] Save the selected rune page per champion and import it again, with two
+      buttons in champ select
+- [x] Try those buttons in a real champ select
+- [ ] Suggest runes for your champion and role in champ select, with the same
+      Import button. Matters most to new players. Less urgent than it was, as
+      League now recommends runes itself, so it has to add something to that:
+      a few common pages side by side, with how many games each was played in.
+      Needs the build data above; first check whether the client's own
+      recommendations can be read, which would need no data at all
 - [ ] Import an item set (`/lol-item-sets/...`)
 - [ ] Champion and item data from Data Dragon, cached per patch
 
-**Not allowed:** Augment and Arena item win rates.
+**Not allowed:** Augment and Arena item win rates. Choosing for the player:
+show several options, and import only after a click.
 
 ## Phase 6: Overlay (optional)
 

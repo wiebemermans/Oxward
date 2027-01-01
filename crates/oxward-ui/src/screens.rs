@@ -9,8 +9,8 @@ use eframe::egui::{self, Align, Color32, Layout, RichText, Ui};
 use crate::format;
 use crate::game;
 use crate::model::{
-    Ally, ChampSelect, Champion, Client, Enemy, Lookup, Phase, PlayerStats, Position, RiotStatus,
-    Snapshot, Source,
+    Ally, ChampSelect, Champion, Client, Command, Enemy, Lookup, Phase, PlayerStats, Position,
+    RiotStatus, RuneFailure, RuneLine, RuneStatus, Snapshot, Source,
 };
 use crate::player::{self, champion_icon, dot, weak_line};
 use crate::settings::{Settings, Theme};
@@ -33,7 +33,13 @@ const LINE_ICON: f32 = 18.0;
 /// Hover note on the settings that need the tray icon.
 const NO_TRAY: &str = "Needs the tray icon, which could not be added this time.";
 
-pub fn main(ui: &mut Ui, snapshot: &Snapshot, pictures: &mut Pictures, now: Instant) {
+/// Returns what the user clicked, if it is something for the app shell.
+pub fn main(
+    ui: &mut Ui,
+    snapshot: &Snapshot,
+    pictures: &mut Pictures,
+    now: Instant,
+) -> Option<Command> {
     if snapshot.demo {
         ui.label(
             RichText::new("Demo data: ranks, icons and prices are made up")
@@ -43,7 +49,9 @@ pub fn main(ui: &mut Ui, snapshot: &Snapshot, pictures: &mut Pictures, now: Inst
         ui.add_space(4.0);
     }
     match (&snapshot.client, &snapshot.champ_select, &snapshot.game) {
-        (_, Some(select), _) => champ_select(ui, select, pictures, now),
+        (_, Some(select), _) => {
+            return champ_select(ui, select, snapshot.runes.as_ref(), pictures, now);
+        }
         (_, None, Some(game)) => game::show(ui, game, pictures),
         (Client::Waiting, None, None) => message(
             ui,
@@ -55,6 +63,7 @@ pub fn main(ui: &mut Ui, snapshot: &Snapshot, pictures: &mut Pictures, now: Inst
             message(ui, title, detail);
         }
     }
+    None
 }
 
 /// When the window must redraw without a new snapshot: when the champ
@@ -104,7 +113,13 @@ fn message(ui: &mut Ui, title: &str, detail: &str) {
     });
 }
 
-fn champ_select(ui: &mut Ui, select: &ChampSelect, pictures: &mut Pictures, now: Instant) {
+fn champ_select(
+    ui: &mut Ui,
+    select: &ChampSelect,
+    runes: Option<&RuneLine>,
+    pictures: &mut Pictures,
+    now: Instant,
+) -> Option<Command> {
     ui.horizontal(|ui| {
         let title = select
             .queue
@@ -120,6 +135,8 @@ fn champ_select(ui: &mut Ui, select: &ChampSelect, pictures: &mut Pictures, now:
     if !select.my_bans.is_empty() || !select.their_bans.is_empty() {
         bans(ui, select, pictures);
     }
+    // Above the list, so it never scrolls out of view.
+    let command = runes.and_then(|runes| rune_line(ui, runes));
     ui.separator();
 
     egui::ScrollArea::vertical()
@@ -143,6 +160,86 @@ fn champ_select(ui: &mut Ui, select: &ChampSelect, pictures: &mut Pictures, now:
             ui.separator();
             enemies(ui, &select.enemies, pictures);
         });
+    command
+}
+
+/// `Runes for Ahri`, with the buttons for them on the right, and a line under
+/// it when something went wrong.
+fn rune_line(ui: &mut Ui, runes: &RuneLine) -> Option<Command> {
+    let colors = style::colors(ui);
+    let RuneLine {
+        champion,
+        saved,
+        status,
+    } = runes;
+    let name = &champion.name;
+    let mut command = None;
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_enabled_ui(*status != RuneStatus::Busy, |ui| {
+                // Named differently once there is a page to lose.
+                let (save, hint) = if *saved {
+                    (
+                        "Replace saved",
+                        format!(
+                            "Save the page selected in the client for {name}, \
+                             in place of the one saved before"
+                        ),
+                    )
+                } else {
+                    (
+                        "Save current",
+                        format!("Save the page selected in the client for {name}"),
+                    )
+                };
+                if ui.button(save).on_hover_text(hint).clicked() {
+                    command = Some(Command::SaveRunes(champion.id));
+                }
+                if *saved
+                    && ui
+                        .button("Import")
+                        .on_hover_text(
+                            "Put the saved page into the client and select it. It takes the \
+                             place of Oxward's earlier page; your own pages stay as they are.",
+                        )
+                        .clicked()
+                {
+                    command = Some(Command::ImportRunes(champion.id));
+                }
+            });
+            let text = match status {
+                RuneStatus::Saved => RichText::new(format!("Saved for {name}")).color(colors.win),
+                RuneStatus::Imported => {
+                    RichText::new(format!("Imported for {name}")).color(colors.win)
+                }
+                RuneStatus::Idle | RuneStatus::Busy | RuneStatus::Failed(_) => {
+                    RichText::new(format!("Runes for {name}")).weak()
+                }
+            };
+            // What is left of the line, for a long name in a narrow window.
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(egui::Label::new(text).truncate());
+            });
+        });
+    });
+    if let RuneStatus::Failed(why) = status {
+        ui.label(RichText::new(rune_failure(*why)).color(colors.loss).small());
+    }
+    command
+}
+
+fn rune_failure(why: RuneFailure) -> &'static str {
+    match why {
+        RuneFailure::NotRead => "Not saved: the client didn't say which page is selected.",
+        RuneFailure::Unfinished => "Not saved: the selected page isn't finished.",
+        RuneFailure::NotSaved => {
+            "Not saved: runes.toml can't be read or written. See Oxward's log."
+        }
+        RuneFailure::NoRoom => "Not imported: no room for one more page. Delete one in the client.",
+        RuneFailure::NotImported => {
+            "Not imported: the client refused the page or didn't answer. Try again."
+        }
+    }
 }
 
 /// `Bans`, then each team's bans as icons, or as names while any icon is
@@ -354,15 +451,16 @@ fn enemies(ui: &mut Ui, enemies: &[Enemy], pictures: &mut Pictures) {
     });
 }
 
-/// What the user clicked in the status bar.
+/// What the user clicked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct StatusClicks {
-    pub reload_key: bool,
+pub struct Clicks {
+    /// Something for the app shell.
+    pub command: Option<Command>,
     pub settings: bool,
 }
 
-pub fn status_bar(ui: &mut Ui, snapshot: &Snapshot, settings_open: bool) -> StatusClicks {
-    let mut clicks = StatusClicks::default();
+pub fn status_bar(ui: &mut Ui, snapshot: &Snapshot, settings_open: bool) -> Clicks {
+    let mut clicks = Clicks::default();
     ui.horizontal(|ui| {
         // Tight, so the buttons fit beside the status in the narrowest window.
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -382,10 +480,10 @@ pub fn status_bar(ui: &mut Ui, snapshot: &Snapshot, settings_open: bool) -> Stat
         }
         if offers_key_reload(snapshot) {
             let button = egui::Button::new(RichText::new("Reload key").small()).small();
-            clicks.reload_key = ui
-                .add(button)
-                .on_hover_text("Read RIOT_API_KEY and OXWARD_PLATFORM from .env again")
-                .clicked();
+            let hint = "Read RIOT_API_KEY and OXWARD_PLATFORM from .env again";
+            if ui.add(button).on_hover_text(hint).clicked() {
+                clicks.command = Some(Command::ReloadKey);
+            }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             // Text, not a gear: the gear comes from the system emoji font, in
@@ -495,6 +593,7 @@ mod tests {
     use crate::model::{ChampSelect, ChampionStats, Icon, Mastery, Picture, Rank, Timer};
     use crate::testing;
     use crate::textures::Textures;
+    use crate::window;
 
     use super::*;
 
@@ -578,8 +677,10 @@ mod tests {
                 ..egui::RawInput::default()
             };
             let mut pictures = Pictures::new(textures, icons);
-            ctx.run_ui(input, |ui| champ_select(ui, &select, &mut pictures, at))
-                .drop_without_applying_deltas();
+            ctx.run_ui(input, |ui| {
+                champ_select(ui, &select, None, &mut pictures, at);
+            })
+            .drop_without_applying_deltas();
         };
 
         // No icons yet: names, and nothing uploaded.
@@ -645,8 +746,9 @@ mod tests {
         let mut textures = Textures::default();
         let icons = HashMap::new();
         let mut pictures = Pictures::new(&mut textures, &icons);
-        let mut output = egui::Context::default()
-            .run_ui(input, |ui| champ_select(ui, &select, &mut pictures, at));
+        let mut output = egui::Context::default().run_ui(input, |ui| {
+            champ_select(ui, &select, None, &mut pictures, at);
+        });
         let mut found = Vec::new();
         for clipped in &output.shapes {
             collect(&clipped.shape, &mut found);
@@ -762,7 +864,9 @@ mod tests {
                 ..egui::RawInput::default()
             };
             let mut pictures = Pictures::new(&mut textures, &icons);
-            let mut output = ctx.run_ui(input, |ui| champ_select(ui, &select, &mut pictures, at));
+            let mut output = ctx.run_ui(input, |ui| {
+                champ_select(ui, &select, None, &mut pictures, at);
+            });
             texts.clear();
             for clipped in &output.shapes {
                 find(&clipped.shape, &mut texts);
@@ -808,6 +912,152 @@ mod tests {
             ] {
                 let shown = hovered(queue, ally.clone(), over);
                 assert!(shown.contains(&tooltip), "{tooltip:?} in {shown:?}");
+            }
+        }
+    }
+
+    fn with_runes(name: &str, saved: bool, status: RuneStatus) -> Snapshot {
+        Snapshot {
+            runes: Some(RuneLine {
+                champion: Champion {
+                    id: 103,
+                    name: name.to_owned(),
+                },
+                saved,
+                status,
+            }),
+            ..with_clock(Duration::from_secs(20), Instant::now())
+        }
+    }
+
+    /// What clicking on the text `on` asks the app shell to do.
+    fn click(snapshot: &Snapshot, on: &str) -> Option<Command> {
+        let size = [380.0, 640.0];
+        let place = testing::draw(snapshot, size, 1.0)
+            .texts
+            .into_iter()
+            .find(|t| t.text == on)
+            .unwrap_or_else(|| panic!("{on}"))
+            .place;
+        let pos = egui::pos2(
+            f32::midpoint(place.left, place.right),
+            f32::midpoint(place.top, place.bottom),
+        );
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        let ctx = egui::Context::default();
+        style::apply(&ctx, Theme::Dark);
+        let mut textures = Textures::default();
+        let mut asked = None;
+        // The first frames lay everything out.
+        for events in [
+            vec![],
+            vec![],
+            vec![egui::Event::PointerMoved(pos)],
+            vec![press(true)],
+            vec![press(false)],
+        ] {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size.into())),
+                events,
+                ..egui::RawInput::default()
+            };
+            ctx.run_ui(input, |ui| {
+                let no_settings = None::<fn(&mut Ui)>;
+                let clicks =
+                    window::contents(ui, snapshot, &mut textures, Instant::now(), no_settings);
+                asked = asked.or(clicks.command);
+            })
+            .drop_without_applying_deltas();
+        }
+        asked
+    }
+
+    #[test]
+    fn the_rune_buttons_ask_for_the_champion_they_name() {
+        let first = with_runes("Ahri", false, RuneStatus::Idle);
+        assert_eq!(click(&first, "Save current"), Some(Command::SaveRunes(103)));
+        assert_eq!(click(&first, "Runes for Ahri"), None);
+
+        let saved = with_runes("Ahri", true, RuneStatus::Idle);
+        assert_eq!(click(&saved, "Import"), Some(Command::ImportRunes(103)));
+        assert_eq!(
+            click(&saved, "Replace saved"),
+            Some(Command::SaveRunes(103))
+        );
+
+        // One at a time.
+        let busy = with_runes("Ahri", true, RuneStatus::Busy);
+        assert_eq!(click(&busy, "Import"), None);
+        assert_eq!(click(&busy, "Replace saved"), None);
+    }
+
+    #[test]
+    fn the_rune_line_says_how_the_click_ended() {
+        let shown = |saved, status| -> Vec<String> {
+            let snapshot = with_runes("Ahri", saved, status);
+            let drawn = testing::draw(&snapshot, [560.0, 720.0], 1.0);
+            drawn.texts.into_iter().map(|t| t.text).collect()
+        };
+        let has = |texts: &[String], text: &str| texts.iter().any(|t| t == text);
+
+        let idle = shown(false, RuneStatus::Idle);
+        assert!(
+            has(&idle, "Runes for Ahri") && !has(&idle, "Import"),
+            "{idle:?}"
+        );
+        assert!(has(&shown(true, RuneStatus::Saved), "Saved for Ahri"));
+        assert!(has(&shown(true, RuneStatus::Imported), "Imported for Ahri"));
+        let failed = shown(true, RuneStatus::Failed(RuneFailure::NoRoom));
+        assert!(
+            has(&failed, rune_failure(RuneFailure::NoRoom)),
+            "{failed:?}"
+        );
+        assert!(has(&failed, "Import"), "to try again: {failed:?}");
+    }
+
+    #[test]
+    fn without_runes_to_act_on_there_are_no_buttons() {
+        let snapshot = with_clock(Duration::from_secs(20), Instant::now());
+        let drawn = testing::draw(&snapshot, [380.0, 640.0], 1.0);
+        for text in ["Save current", "Import", "Replace saved"] {
+            assert!(!drawn.texts.iter().any(|t| t.text == text), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_rune_line_fits_whatever_the_width_and_the_name() {
+        // The names with the texts beside the buttons, and then the failures,
+        // whose own line has no name in it.
+        let mut cases = Vec::new();
+        for name in ["Vi", "Nunu & Willump", "A champion with a very long name"] {
+            cases.push((name, RuneStatus::Idle));
+            cases.push((name, RuneStatus::Imported));
+        }
+        cases.push(("Ahri", RuneStatus::Saved));
+        for why in [
+            RuneFailure::NotRead,
+            RuneFailure::Unfinished,
+            RuneFailure::NotSaved,
+            RuneFailure::NoRoom,
+            RuneFailure::NotImported,
+        ] {
+            cases.push(("Ahri", RuneStatus::Failed(why)));
+        }
+        for (name, status) in cases {
+            // The narrowest window and the default one.
+            for width in [320.0, 560.0] {
+                let drawn = testing::draw(&with_runes(name, true, status), [width, 640.0], 1.0);
+                let wrong = drawn.misplaced();
+                assert!(wrong.is_empty(), "{name}, {width}, {status:?}: {wrong:?}");
+                // Cutting the name off is fine, the buttons never.
+                for button in ["Import", "Replace saved"] {
+                    assert!(drawn.texts.iter().any(|t| t.text == button), "{button}");
+                }
             }
         }
     }

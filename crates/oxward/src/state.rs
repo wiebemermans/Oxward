@@ -13,8 +13,8 @@ use oxward_riot::league::{FLEX_QUEUE_ID, LeagueEntry, RANKED_FLEX};
 use oxward_riot::players::{FORM_GAMES, PlayerInfo, RiotId};
 use oxward_ui::model::{
     Ally, ChampSelect, Champion, ChampionStats, Client, Enemy, Game, GamePlayer, Icon, Item,
-    Lookup, Mastery, Phase, Picture, PlayerStats, Position, Rank, RankedQueue, RiotStatus, Side,
-    Snapshot, Source, Team, Timer,
+    Lookup, Mastery, Phase, Picture, PlayerStats, Position, Rank, RankedQueue, RiotStatus,
+    RuneLine, Side, Snapshot, Source, Team, Timer,
 };
 use serde_json::Value;
 use tracing::debug;
@@ -80,6 +80,8 @@ pub struct State {
     /// What each item costs, and which ones are boots. Empty until the
     /// client's item list is in, then kept like the icons.
     shop: Shop,
+    /// The rune buttons. Never in a replay, which has no client to use them on.
+    runes: Option<RuneLine>,
     source: Source,
     demo: bool,
 }
@@ -98,6 +100,7 @@ impl State {
             riot: RiotStatus::default(),
             icons: Arc::default(),
             shop: Shop::default(),
+            runes: None,
             source: Source::default(),
             demo: false,
         }
@@ -120,6 +123,11 @@ impl State {
     /// What the client's item list says arrived.
     pub fn set_shop(&mut self, shop: Shop) {
         self.shop = shop;
+    }
+
+    /// The rune buttons for [`my_champion`](Self::my_champion).
+    pub fn set_runes(&mut self, runes: Option<RuneLine>) {
+        self.runes = runes;
     }
 
     /// Live client or a replay; views label what isn't live.
@@ -285,6 +293,17 @@ impl State {
         self.session.is_some()
     }
 
+    /// The champion the signed-in player has locked in champ select, or else
+    /// hovers.
+    pub fn my_champion(&self) -> Option<Champion> {
+        let (session, _) = self.session.as_ref()?;
+        let me = session
+            .my_team
+            .iter()
+            .find(|p| p.cell_id == session.local_player_cell_id)?;
+        self.champion(me.shown_champion().0)
+    }
+
     fn is_wanted(&self, id: &RiotId) -> bool {
         self.wanted().players.contains(id)
     }
@@ -439,6 +458,7 @@ impl State {
                 .as_ref()
                 .filter(|_| self.session.is_none())
                 .map(|game| self.game_snapshot(game)),
+            runes: self.runes.clone(),
             source: self.source.clone(),
             demo: self.demo,
             icons: Arc::clone(&self.icons),
@@ -606,7 +626,7 @@ impl State {
 
     /// `None` for "no champion" (0, or -1 for an empty ban); `#id` when the
     /// name isn't known.
-    fn champion(&self, id: i64) -> Option<Champion> {
+    pub fn champion(&self, id: i64) -> Option<Champion> {
         (id > 0).then(|| Champion {
             id,
             name: self
@@ -804,6 +824,31 @@ mod tests {
 
     fn only_ally(state: &State) -> Ally {
         state.snapshot().champ_select.unwrap().allies.remove(0)
+    }
+
+    #[test]
+    fn my_champion_is_that_of_the_own_row_locked_or_hovered() {
+        let id = |me: i64, locked: i64, hovered: i64| {
+            let session = serde_json::from_value(json!({
+                "localPlayerCellId": me,
+                "myTeam": [
+                    {"cellId": 3, "championId": 222},
+                    {"cellId": 4, "championId": locked, "championPickIntent": hovered},
+                ],
+            }));
+            state_with(session.unwrap()).my_champion().map(|c| c.id)
+        };
+        assert_eq!(id(4, 0, 0), None);
+        assert_eq!(id(4, 0, 103), Some(103));
+        assert_eq!(id(4, 103, 22), Some(103));
+        assert_eq!(id(3, 103, 0), Some(222));
+        // Nobody on the team is you.
+        assert_eq!(id(-1, 103, 0), None);
+
+        let mut state = state_with(session(103));
+        assert_eq!(state.my_champion().unwrap().name, "Ahri");
+        state.end_champ_select();
+        assert_eq!(state.my_champion(), None);
     }
 
     #[test]
