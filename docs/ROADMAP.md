@@ -43,17 +43,19 @@ neither, so it can still move.
 
 A look back at the game you just played.
 
-- [ ] First, with the client running: does its own match history really give
-      gold, XP and events per minute, and your runes, as it does
-      [on paper](riot-api.md#your-own-games)? If not, use Riot's web API, which
-      needs a key
+- [x] Check what the client's own match history gives: gold, XP and events per
+      minute, and your runes, [without a key](riot-api.md#your-own-games)
 - [ ] The gold lead per minute, with the fights and objectives on it
-- [ ] You next to your lane opponent: gold, XP and CS
-- [ ] The turning point: the biggest gold swing that was never won back, and what
-      happened around it. It says when a game turned, not why or through whom
+- [ ] You next to your lane opponent: gold, XP and CS. The match history has the
+      lanes wrong, the client's post-game screen does better
+- [ ] The turning point: the biggest gold swing that was never won back, where
+      gold counts for less the further a team is ahead
+      ([tried on ten games](backlog.md#the-turning-point)). It says when a game
+      turned, not why or through whom
 - [ ] Save a short summary of every game for phase 7, and your rank after it.
-      Only your own numbers and the champions, nothing that identifies others.
-      The privacy page has to say so first
+      From the first version on, because the client keeps only 20 games and no
+      history of your LP. Only your own numbers and the champions, nothing that
+      identifies others. The privacy page has to say so first
 
 Players show as their champion, not by name: the match history doesn't say who
 hid theirs.
@@ -64,7 +66,8 @@ What Oxward shows when it opens, instead of a line of text. One question: what i
 changing in how you play?
 
 - [ ] Your last 20 games against the 100 before: CS, deaths, vision and early
-      gold
+      gold. Those 100 are what phase 6 saved, or come from Riot's web API with a
+      key
 - [ ] Results per champion
 - [ ] When the games you lose usually turn, from phase 6
 - [ ] Your rank over time. Neither the client nor Riot's web API seems to keep a
@@ -120,7 +123,7 @@ memory budget.
 In any order; the release doesn't wait for these.
 
 - [ ] A small model for the turning point, which knows what a lead is worth at
-      that minute of the game ([backlog.md](backlog.md#win-probability-model))
+      that minute of the game ([backlog.md](backlog.md#a-win-probability-model))
 - [ ] Decide where build data comes from: a script that samples matches each
       patch is the favourite ([riot-api.md](riot-api.md#storing-matches))
 - [ ] With that data: how many games each rune page was played in. League doesn't

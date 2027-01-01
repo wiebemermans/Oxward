@@ -74,24 +74,38 @@ For the post-game view and the overview. Two places have them:
 | | The League client | Riot's web API |
 | --- | --- | --- |
 | Key | none | yes, and a production key for a public release |
-| Your games | `/lol-match-history/v1/products/lol/current-summoner/matches` | match-v5, `by-puuid/{puuid}/ids` |
+| Your games | `/lol-match-history/v1/products/lol/current-summoner/matches`, only the last 20 | match-v5, `by-puuid/{puuid}/ids`, goes back further |
 | One game | `/lol-match-history/v1/games/{gameId}` | match-v5, `matches/{matchId}` |
 | Per minute | `/lol-match-history/v1/game-timelines/{gameId}` | match-v5, `matches/{matchId}/timeline` |
 | Can change | with any client update, and with [New Dawn](#new-dawn): Riot doesn't support it | Riot supports it, but [has announced changes](#keys) |
 
-**Try the client first:** without a key it works for everyone. Keep the source
-behind one type, so that the web API can take over.
+**Use the client:** it has enough for the post-game view, and without a key it
+works for everyone. Keep the source behind one type, so that the web API can take
+over.
 
-**Not tried yet.** The client's side comes from a
-[community description](https://raw.githubusercontent.com/dysolix/hasagi-types/main/swagger.json)
-of patch 16.21 (read on 2027-01-01). On paper:
+Tried on 2027-01-01 with a real client (patch 16.24), right after a ranked flex
+game. `cargo run -p oxward-lcu --example match_history -- 1` shows your latest
+game, also to see whether this still works after a patch.
 
-- A timeline has gold, XP, level and CS per player in every frame, and events
-  with a time and a place: kills, buildings and monsters.
-- A player's stats in a game have the runes, items, vision score and gold.
-- Every game lists the names and PUUIDs of all ten players, and nothing says who
-  hid theirs. So find your own row and model nothing else of who they are.
-- Neither side seems to have a history of your rank, only the current one.
+- **The list** is always your last 20 games, of all modes, and a game is in it
+  within minutes after it ends. `begIndex` and `endIndex` do nothing, not even for
+  fewer games. So an overview without a key only goes back further with games that
+  Oxward saved.
+- **Which player you are:** the list has your row alone, with the number you have
+  in the whole game (`participantId`). So nobody has to be found by name. The
+  whole game holds the names and PUUIDs of all ten, and nothing says who hid
+  theirs: model none of that.
+- **A timeline** has a frame for every minute and one for the end, with gold, XP,
+  level and CS per player. Its events have a time and a place: kills, buildings
+  (`teamId` is the team that lost it) and big monsters. 71 KB for 23 minutes.
+- **Your row** also has your runes, items, vision score and gold.
+- **The lanes are wrong:** one team had two junglers. The client's post-game
+  screen does better, with ten different positions in `detectedTeamPosition`
+  (`/lol-end-of-game/v1/eog-stats-block`). That was there while the screen was
+  open, so read it then.
+- **LP:** `/lol-ranked/v1/current-lp-change-notification` says what a ranked game
+  gave or cost, and your rank after it. Neither side seems to have a history of
+  that, so save it after every game.
 
 Riot has players viewing their own match history and stats among its
 [approved use cases](https://developer.riotgames.com/docs/lol) (read on

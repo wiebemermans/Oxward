@@ -10,7 +10,8 @@ policy pages, so check again before a release.
 | Feature | Own use | Public release |
 | --- | --- | --- |
 | Champ select, live panel, overlay, rune and item set import | nothing | nothing, it is all local |
-| Post-game view and overview | nothing, if [the client's match history](riot-api.md#your-own-games) is enough | the same, or else a production key and a proxy |
+| Post-game view, and an overview of [the games Oxward saved](riot-api.md#your-own-games) | nothing | nothing, it is all local |
+| An overview that goes back further | development or personal key | production key and a proxy |
 | Rank and mastery, and in champ select form and win rate (over 15 games) | development or personal key | production key and a proxy |
 | Builds and matchups | a script that samples matches | the same script on a server |
 | Season win rates for everyone | not feasible | production key and stored matches |
