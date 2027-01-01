@@ -21,12 +21,27 @@ position.
 - Needs the build data that is under [Later](ROADMAP.md#later) in the roadmap.
 - Room is tight: a section under the enemies, or its own tab.
 
-## Win-probability model
+## The turning point
 
-For the turning point in the post-game view. That starts as a rule: the biggest
-gold swing that was never won back. The rule treats a lead of 3,000 gold the same
-at 12 minutes as at 35, where it means less. A model that has seen many games
-knows the difference.
+For the post-game view. It starts as a rule: the three minutes with the biggest
+gold swing that was never won back. Tried on 2027-01-01 on ten Summoner's Rift
+games of one player, with four ways to count the gold:
+
+| Counting | What it picked |
+| --- | --- |
+| Plain gold | In 6 games a moment when the winner was already 3.5k to 7.8k ahead |
+| The lead as a share of all gold | In 5 games something in the first 6 minutes |
+| Only when the lead last changed sides | In 4 games minute 4 or earlier, and in one the very last fight, although most of a 6k lead was lost minutes before |
+| `tanh(lead / 6000)`: a big lead counts for less | Never a moment when the winner was more than 2.9k ahead, and in one game the comeback from 6.4k behind |
+
+So start with the last one. Whether a player would name the same moments still
+has to be seen, and ten games say little about the 6000.
+
+### A win-probability model
+
+This can take the place of the rule later. The rule treats a lead of 3,000 gold
+the same at 12 minutes as at 35, where it means less. A model that has seen many
+games knows the difference.
 
 - **It can be simple.** In a
   [student project](https://astro-wen.github.io/UCLA_C111_LoL/report.html) on
