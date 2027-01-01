@@ -567,6 +567,54 @@ async fn the_trees_have_a_name() {
     assert_eq!(styles.len(), 3);
 }
 
+#[tokio::test]
+async fn every_rune_and_shard_has_a_name() {
+    let server = MockServer::start().await;
+    let perks = json!([
+        {"id": 8112, "name": "Electrocute", "styleId": 8100, "slotType": "kKeyStone",
+         "tooltip": "...", "recommendationDescriptor": "Burst Damage"},
+        {"id": 5008, "name": "Adaptive Force", "styleId": 8400, "slotType": "kStatMod"},
+        {"id": null, "name": null, "styleId": null, "slotType": null},
+    ]);
+    reply(&server, "GET", "/lol-perks/v1/perks", ok(perks)).await;
+
+    let perks = perks::perks(&client_for(&server)).await.unwrap();
+
+    let read: Vec<_> = perks
+        .iter()
+        .map(|p| (p.id, p.name.as_str(), p.is_shard()))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (8112, "Electrocute", false),
+            (5008, "Adaptive Force", true),
+            (0, "", false),
+        ]
+    );
+}
+
+#[test]
+fn the_same_page_is_recognised_in_any_order() {
+    let page = |main, second, perks: &[i64]| Runes::new(main, second, perks.to_vec()).unwrap();
+    let saved = page(8000, 8100, &[1, 2, 3, 4, 5, 6, 8, 8, 9]);
+    assert!(saved.same_as(&saved));
+    // The second tree clicked the other way around.
+    assert!(saved.same_as(&page(8000, 8100, &[1, 2, 3, 4, 6, 5, 8, 8, 9])));
+
+    for other in [
+        // Another rune, another number of the same shard, another tree.
+        page(8000, 8100, &[1, 2, 3, 4, 5, 7, 8, 8, 9]),
+        page(8000, 8100, &[1, 2, 3, 4, 5, 6, 8, 9, 9]),
+        page(8000, 8200, &[1, 2, 3, 4, 5, 6, 8, 8, 9]),
+        page(8100, 8000, &[1, 2, 3, 4, 5, 6, 8, 8, 9]),
+        page(8000, 8100, &[1, 2, 3, 4, 5, 6, 8, 8]),
+    ] {
+        assert!(!saved.same_as(&other), "{other:?}");
+        assert!(!other.same_as(&saved), "{other:?}");
+    }
+}
+
 #[test]
 fn a_page_that_is_not_finished_has_no_runes() {
     let full = json!({"primaryStyleId": 8000, "subStyleId": 8100, "selectedPerkIds": [1, 2, 3]});

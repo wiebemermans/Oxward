@@ -1,13 +1,16 @@
-//! The rune pages League recommends for the champion you show in champ select.
+//! The rune pages for the champion you show in champ select: those League
+//! recommends, and what is on the one you saved.
 //!
-//! The client has them per champion, role and map, so it is asked again each
-//! time one of those changes. The request runs in a task of its own, so a slow
-//! client never holds up the backend.
+//! The client has its recommendations per champion, role and map, so it is
+//! asked again each time one of those changes. The request runs in a task of
+//! its own, so a slow client never holds up the backend.
+
+use std::sync::Arc;
 
 use anyhow::Result;
-use oxward_lcu::perks::{self, Runes, Style};
+use oxward_lcu::perks::{self, Perk, Runes, Style};
 use oxward_lcu::{Credentials, LcuClient};
-use oxward_ui::model::{Champion, Position, RecommendedPage, RuneTree};
+use oxward_ui::model::{Champion, OwnPage, Position, RecommendedPage, RuneNames, RuneTree};
 use tokio::task::JoinHandle;
 use tracing::warn;
 
@@ -21,7 +24,8 @@ pub struct Ask {
     pub champion: Champion,
     /// Your role as champ select names it: `utility`, or empty without roles.
     pub role: String,
-    pub map: i64,
+    /// `None` on a map League recommends nothing for.
+    pub map: Option<i64>,
 }
 
 #[derive(Default)]
@@ -32,12 +36,22 @@ pub struct Recommended {
     pages: Vec<(RecommendedPage, Runes)>,
     /// How many pages there have been, which is the id of the next one.
     count: u64,
+    /// What this client calls the runes. Loaded once: they only change with a
+    /// patch.
+    names: Option<(Credentials, Arc<Names>)>,
+}
+
+/// What the runes and their trees are called, in the client's language.
+struct Names {
+    styles: Vec<Style>,
+    /// Empty when they didn't load. Only the page you saved needs them, as
+    /// League's come with names.
+    perks: Vec<Perk>,
 }
 
 struct Reply {
     pages: Vec<perks::RecommendedPage>,
-    /// For the names of the trees, which aren't on the pages.
-    styles: Vec<Style>,
+    names: Arc<Names>,
 }
 
 impl Recommended {
@@ -60,7 +74,12 @@ impl Recommended {
         if let Some(job) = self.job.take() {
             job.abort();
         }
-        self.job = wanted.map(|(client, ask)| tokio::spawn(fetch(client.clone(), ask)));
+        self.job = wanted.map(|(client, ask)| {
+            let names = self.names.as_ref();
+            let names = names.filter(|(from, _)| from == client.credentials());
+            let names = names.map(|(_, names)| Arc::clone(names));
+            tokio::spawn(fetch(client.clone(), ask, names))
+        });
         self.job.is_some()
     }
 
@@ -73,7 +92,7 @@ impl Recommended {
         let reply = job.await;
         self.job = None;
         match reply {
-            Ok(Ok(reply)) => self.read(&reply),
+            Ok(Ok(reply)) => self.read(reply),
             // Not asked again until something changes: the next champion you
             // hover, for one.
             Ok(Err(e)) => warn!("could not read the runes League recommends: {e:#}"),
@@ -82,19 +101,25 @@ impl Recommended {
         }
     }
 
-    fn read(&mut self, reply: &Reply) {
-        let Some((_, ask)) = &self.asked else { return };
+    fn read(&mut self, reply: Reply) {
+        let Some((client, ask)) = &self.asked else {
+            return;
+        };
+        let Reply { pages, names } = reply;
         let mine = position_from_client(&ask.role);
-        let mut pages: Vec<_> = reply
-            .pages
+        let mut pages: Vec<_> = pages
             .iter()
-            .filter_map(|page| to_show(page, &reply.styles, &mine))
+            .filter_map(|page| to_show(page, &names.styles, &mine))
             .collect();
+        // Without the runes' names, try again with the next champion.
+        if !names.perks.is_empty() {
+            self.names = Some((client.clone(), names));
+        }
         // One reply can have pages for two roles. Yours go first, and a page
         // that is in there twice is the one for your role.
         pages.sort_by_key(|(page, _)| page.role.is_some());
         for (mut page, runes) in pages {
-            if self.pages.iter().all(|(_, known)| *known != runes) {
+            if self.pages.iter().all(|(_, known)| !known.same_as(&runes)) {
                 page.id = self.count;
                 self.count += 1;
                 self.pages.push((page, runes));
@@ -107,10 +132,41 @@ impl Recommended {
         }
     }
 
-    /// The pages to show; `None` while the client hasn't answered.
-    pub fn shown(&self) -> Option<Vec<RecommendedPage>> {
-        let pages = self.pages.iter().map(|(page, _)| page.clone());
-        self.job.is_none().then(|| pages.collect())
+    /// The pages to show, `None` while the client hasn't answered, and where
+    /// the page you saved goes among them. No page is in there twice.
+    pub fn with_own(&self, own: Option<&Runes>) -> (Option<Vec<RecommendedPage>>, OwnPage) {
+        let answered = self.job.is_none();
+        let map = self.asked.as_ref().and_then(|(_, ask)| ask.map);
+        let mut pages: Vec<_> = self.pages.iter().map(|(page, _)| page.clone()).collect();
+        let own = match own {
+            None => OwnPage::Missing,
+            // It can still turn out to be one of League's.
+            Some(_) if !answered => OwnPage::Unnamed,
+            Some(own) => {
+                let same = self.pages.iter().position(|(_, runes)| runes.same_as(own));
+                if let Some(place) = same {
+                    pages[place].yours = true;
+                    OwnPage::Recommended
+                } else {
+                    let names = self.names_of(own);
+                    names.map_or(OwnPage::Unnamed, OwnPage::Other)
+                }
+            }
+        };
+        // Nothing to wait for on a map without any.
+        ((answered || map.is_none()).then_some(pages), own)
+    }
+
+    /// `None` when this client hasn't said what these runes are called.
+    fn names_of(&self, runes: &Runes) -> Option<RuneNames> {
+        let (from, names) = self.names.as_ref()?;
+        let (asked, _) = self.asked.as_ref()?;
+        if from != asked {
+            return None;
+        }
+        let perk = |id: &i64| names.perks.iter().find(|perk| perk.id == *id);
+        let perks: Vec<&Perk> = runes.perks.iter().filter_map(perk).collect();
+        names_on_page(runes, &perks, &names.styles)
     }
 
     /// What is on the page with this id, and for which champion. `None` when
@@ -122,15 +178,33 @@ impl Recommended {
     }
 }
 
-async fn fetch(client: LcuClient, ask: Ask) -> Result<Reply> {
-    let (pages, styles) = in_time(async {
-        tokio::try_join!(
-            perks::recommended(&client, ask.champion.id, &ask.role, ask.map),
-            perks::styles(&client),
-        )
+async fn fetch(client: LcuClient, ask: Ask, known: Option<Arc<Names>>) -> Result<Reply> {
+    let pages = async {
+        match ask.map {
+            Some(map) => perks::recommended(&client, ask.champion.id, &ask.role, map).await,
+            None => Ok(Vec::new()),
+        }
+    };
+    let names = async {
+        match known {
+            Some(names) => Ok(names),
+            None => load_names(&client).await.map(Arc::new),
+        }
+    };
+    let (pages, names) = in_time(async { tokio::try_join!(pages, names) }).await?;
+    Ok(Reply { pages, names })
+}
+
+async fn load_names(client: &LcuClient) -> oxward_lcu::Result<Names> {
+    let (styles, perks) = tokio::join!(perks::styles(client), perks::perks(client));
+    let perks = perks.unwrap_or_else(|e| {
+        warn!("could not read what the runes are called: {e}");
+        Vec::new()
+    });
+    Ok(Names {
+        styles: styles?,
+        perks,
     })
-    .await?;
-    Ok(Reply { pages, styles })
 }
 
 /// The page for a player whose role is `mine`, without an id yet. `None` when
@@ -142,31 +216,40 @@ fn to_show(
     mine: &Position,
 ) -> Option<(RecommendedPage, Runes)> {
     let runes = page.runes()?;
+    let perks: Vec<&Perk> = page.perks.iter().collect();
+    let role = position_from_client(&page.position);
+    let shown = RecommendedPage {
+        id: 0,
+        role: (role != Position::None && role != *mine).then_some(role),
+        suggested: None,
+        yours: false,
+        names: names_on_page(&runes, &perks, styles)?,
+    };
+    Some((shown, runes))
+}
+
+/// The names of `perks`, the runes and shards on the page with these `runes`.
+/// `None` when the keystone, or anything of a tree, has no name.
+fn names_on_page(runes: &Runes, perks: &[&Perk], styles: &[Style]) -> Option<RuneNames> {
+    if perks.first().map(|perk| &perk.id) != runes.perks.first() {
+        return None;
+    }
     let tree = |id: i64| {
         let style = styles.iter().find(|style| style.id == id)?;
-        let of_tree = |perk: &&perks::Perk| !perk.is_shard() && perk.style_id == id;
-        let runes: Vec<_> = page.perks.iter().filter(of_tree).collect();
+        let of_tree = |perk: &&&Perk| !perk.is_shard() && perk.style_id == id;
+        let runes: Vec<_> = perks.iter().filter(of_tree).collect();
         let named = !style.name.is_empty() && runes.iter().all(|rune| !rune.name.is_empty());
         (named && !runes.is_empty()).then(|| RuneTree {
             name: style.name.clone(),
             runes: runes.iter().map(|rune| rune.name.clone()).collect(),
         })
     };
-    let role = position_from_client(&page.position);
-    let shown = RecommendedPage {
-        id: 0,
-        role: (role != Position::None && role != *mine).then_some(role),
-        suggested: None,
-        main: tree(page.primary_perk_style_id)?,
-        second: tree(page.secondary_perk_style_id)?,
-        shards: page
-            .perks
-            .iter()
-            .filter(|perk| perk.is_shard())
-            .map(|perk| perk.name.clone())
-            .collect(),
-    };
-    Some((shown, runes))
+    let shards = perks.iter().filter(|perk| perk.is_shard());
+    Some(RuneNames {
+        main: tree(runes.primary_style)?,
+        second: tree(runes.sub_style)?,
+        shards: shards.map(|shard| shard.name.clone()).collect(),
+    })
 }
 
 #[cfg(test)]
@@ -180,6 +263,7 @@ mod tests {
     use super::*;
 
     const STYLES: &str = "/lol-perks/v1/styles";
+    const PERKS: &str = "/lol-perks/v1/perks";
 
     fn recommended_path(champion: i64, role: &str) -> String {
         format!("/lol-perks/v1/recommended-pages/champion/{champion}/position/{role}/map/11")
@@ -204,6 +288,18 @@ mod tests {
             {"id": 8300, "name": "Inspiration"}, {"id": 8400, "name": null},
         ]);
         answer(&server, STYLES, ok(styles)).await;
+        // `Rune 1` to `Rune 9`: the odd ones in Domination, the even ones in
+        // Sorcery, and two shards.
+        let perk = |id: i64| {
+            let (style, slot) = match id {
+                8 | 9 => (8400, "kStatMod"),
+                _ if id % 2 == 1 => (8100, "kMixedRegularSplashable"),
+                _ => (8200, "kMixedRegularSplashable"),
+            };
+            json!({"id": id, "name": format!("Rune {id}"), "styleId": style, "slotType": slot})
+        };
+        let perks: Vec<Value> = (1..=9).map(perk).collect();
+        answer(&server, PERKS, ok(json!(perks))).await;
         server
     }
 
@@ -220,7 +316,7 @@ mod tests {
                 name: format!("Champion {champion}"),
             },
             role: role.to_owned(),
-            map: 11,
+            map: Some(11),
         }
     }
 
@@ -256,33 +352,45 @@ mod tests {
         recommended
     }
 
+    /// The pages on screen for a player who saved none.
+    fn pages(recommended: &Recommended) -> Option<Vec<RecommendedPage>> {
+        let (pages, own) = recommended.with_own(None);
+        assert_eq!(own, OwnPage::Missing);
+        pages
+    }
+
     /// The keystone and the role of each page on screen.
     fn shown(recommended: &Recommended) -> Vec<(String, Option<Position>)> {
-        let pages = recommended.shown().expect("an answer");
+        let pages = pages(recommended).expect("an answer").into_iter();
         pages
-            .into_iter()
-            .map(|page| (page.main.runes[0].clone(), page.role))
+            .map(|page| (page.names.keystone().to_owned(), page.role))
             .collect()
+    }
+
+    fn tree(name: &str, runes: &[&str]) -> RuneTree {
+        RuneTree {
+            name: name.to_owned(),
+            runes: runes.iter().map(|&rune| rune.to_owned()).collect(),
+        }
     }
 
     #[tokio::test]
     async fn a_page_has_its_runes_per_tree_and_can_be_imported() {
         let recommended = read("utility", json!([page("UTILITY", 1)])).await;
 
-        let pages = recommended.shown().unwrap();
-        let tree = |name: &str, runes: &[&str]| RuneTree {
-            name: name.to_owned(),
-            runes: runes.iter().map(|&rune| rune.to_owned()).collect(),
-        };
+        let pages = pages(&recommended).unwrap();
         assert_eq!(
             pages,
             [RecommendedPage {
                 id: pages[0].id,
                 role: None,
                 suggested: None,
-                main: tree("Domination", &["Rune 1", "Rune 2"]),
-                second: tree("Sorcery", &["Rune 3"]),
-                shards: vec!["Rune 4".to_owned()],
+                yours: false,
+                names: RuneNames {
+                    main: tree("Domination", &["Rune 1", "Rune 2"]),
+                    second: tree("Sorcery", &["Rune 3"]),
+                    shards: vec!["Rune 4".to_owned()],
+                },
             }]
         );
         let runes = Runes::new(8100, 8200, vec![1, 2, 3, 4]).unwrap();
@@ -317,7 +425,7 @@ mod tests {
             page
         };
         let suggested = |recommended: &Recommended| -> Vec<Option<(usize, usize)>> {
-            let pages = recommended.shown().unwrap().into_iter();
+            let pages = pages(recommended).unwrap().into_iter();
             pages
                 .map(|page| page.suggested.map(|why| (why.pages, why.of)))
                 .collect()
@@ -388,33 +496,35 @@ mod tests {
         let client = client_for(&server, "pw");
         let mut recommended = Recommended::default();
         // Nothing to show is not the same as no answer yet.
-        assert_eq!(recommended.shown(), Some(vec![]));
+        assert_eq!(pages(&recommended), Some(vec![]));
 
         let mut ids = Vec::new();
         let asks = [ask(1, "top"), ask(2, "top"), ask(2, "utility")];
         for ask in asks {
             assert!(recommended.want(Some(&client), Some(ask.clone())));
-            assert_eq!(recommended.shown(), None);
+            assert_eq!(pages(&recommended), None);
             assert!(!recommended.want(Some(&client), Some(ask.clone())));
             arrive(&mut recommended).await;
             assert!(!recommended.want(Some(&client), Some(ask)));
-            ids.push(recommended.shown().unwrap()[0].id);
+            ids.push(pages(&recommended).unwrap()[0].id);
         }
         // The pages look the same, but an old button doesn't work any more.
         assert_eq!(ids, [0, 1, 2]);
         assert_eq!(recommended.get(ids[1]), None);
         assert!(recommended.get(ids[2]).is_some());
+        // The names are only loaded the first time.
         let requests = server.received_requests().await.unwrap();
-        assert_eq!(requests.len(), 6, "{requests:?}");
+        let to = |at: &str| requests.iter().filter(|r| r.url.path() == at).count();
+        assert_eq!((to(STYLES), to(PERKS), requests.len()), (1, 1, 5));
 
         // A client that restarted has to be asked again.
         recommended.want(Some(&client_for(&server, "new")), Some(ask(2, "utility")));
-        assert_eq!(recommended.shown(), None);
+        assert_eq!(pages(&recommended), None);
         // Champ select ended, or the client closed.
         assert!(!recommended.want(Some(&client), None));
-        assert_eq!(recommended.shown(), Some(vec![]));
+        assert_eq!(pages(&recommended), Some(vec![]));
         recommended.want(None, Some(ask(2, "utility")));
-        assert_eq!(recommended.shown(), Some(vec![]));
+        assert_eq!(pages(&recommended), Some(vec![]));
         let wait = Duration::from_millis(50);
         assert!(
             tokio::time::timeout(wait, recommended.arrived())
@@ -444,23 +554,126 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
 
         assert_eq!(shown(&recommended), [("Rune 5".to_owned(), None)]);
-        let id = recommended.shown().unwrap()[0].id;
+        let id = pages(&recommended).unwrap()[0].id;
         assert_eq!(recommended.get(id).unwrap().0.id, 2);
+    }
+
+    #[tokio::test]
+    async fn the_page_you_saved_is_marked_when_league_recommends_it() {
+        let recommended = read("top", json!([page("TOP", 1), page("TOP", 5)])).await;
+        // The same page, with the runes in another order.
+        let saved = Runes::new(8100, 8200, vec![5, 3, 2, 4]).unwrap();
+
+        let (pages, own) = recommended.with_own(Some(&saved));
+
+        let yours: Vec<bool> = pages.unwrap().iter().map(|page| page.yours).collect();
+        assert_eq!(yours, [false, true]);
+        assert_eq!(own, OwnPage::Recommended);
+    }
+
+    #[tokio::test]
+    async fn another_page_you_saved_has_names_of_its_own() {
+        let recommended = read("top", json!([page("TOP", 1)])).await;
+        let saved = Runes::new(8100, 8200, vec![7, 3, 6, 8, 8, 9]).unwrap();
+
+        let (pages, own) = recommended.with_own(Some(&saved));
+
+        assert!(pages.unwrap().iter().all(|page| !page.yours));
+        let names = RuneNames {
+            main: tree("Domination", &["Rune 7", "Rune 3"]),
+            second: tree("Sorcery", &["Rune 6"]),
+            shards: tree("", &["Rune 8", "Rune 8", "Rune 9"]).runes,
+        };
+        assert_eq!(own, OwnPage::Other(names));
+
+        // A keystone that a patch took out of the game: no page with the
+        // wrong one.
+        let old = Runes::new(8100, 8200, vec![77, 3, 6, 8, 8, 9]).unwrap();
+        assert_eq!(recommended.with_own(Some(&old)).1, OwnPage::Unnamed);
+    }
+
+    #[tokio::test]
+    async fn your_page_has_no_name_until_the_client_has_answered() {
+        let server = server().await;
+        let slow = ok(json!([page("TOP", 1)])).set_delay(Duration::from_millis(50));
+        answer(&server, &recommended_path(1, "TOP"), slow).await;
+        answer(&server, &recommended_path(2, "TOP"), ok(json!([]))).await;
+        let client = client_for(&server, "pw");
+        let mut recommended = Recommended::default();
+        let saved = Runes::new(8100, 8200, vec![1, 2, 3, 4]).unwrap();
+        // The client has said what the runes are called, for another champion.
+        recommended.want(Some(&client), Some(ask(2, "top")));
+        arrive(&mut recommended).await;
+        let named = recommended.with_own(Some(&saved)).1;
+        assert!(matches!(named, OwnPage::Other(_)), "{named:?}");
+        recommended.want(Some(&client), Some(ask(1, "top")));
+
+        // It could be one of League's, and then it has no row of its own.
+        let waiting = recommended.with_own(Some(&saved));
+        assert_eq!(waiting, (None, OwnPage::Unnamed));
+        arrive(&mut recommended).await;
+        assert_eq!(recommended.with_own(Some(&saved)).1, OwnPage::Recommended);
+    }
+
+    #[tokio::test]
+    async fn on_a_map_without_recommended_pages_yours_still_has_names() {
+        let server = server().await;
+        let mut recommended = Recommended::default();
+        let nowhere = Ask {
+            map: None,
+            ..ask(1, "")
+        };
+        recommended.want(Some(&client_for(&server, "pw")), Some(nowhere));
+        // No place to keep free for pages that won't come.
+        assert_eq!(pages(&recommended), Some(vec![]));
+        arrive(&mut recommended).await;
+
+        let saved = Runes::new(8100, 8200, vec![1, 2, 8]).unwrap();
+        let (pages, own) = recommended.with_own(Some(&saved));
+        assert_eq!(pages, Some(vec![]));
+        assert!(matches!(own, OwnPage::Other(names) if names.keystone() == "Rune 1"));
+        let requests = server.received_requests().await.unwrap();
+        let recommended = |r: &&wiremock::Request| r.url.path().contains("recommended");
+        assert_eq!(requests.iter().filter(recommended).count(), 0);
+    }
+
+    #[tokio::test]
+    async fn without_the_names_of_the_runes_leagues_pages_still_show() {
+        let server = MockServer::start().await;
+        let styles = json!([{"id": 8100, "name": "Domination"}, {"id": 8200, "name": "Sorcery"}]);
+        answer(&server, STYLES, ok(styles)).await;
+        for champion in [1, 2] {
+            let at = recommended_path(champion, "TOP");
+            answer(&server, &at, ok(json!([page("TOP", 1)]))).await;
+        }
+        let client = client_for(&server, "pw");
+        let saved = Runes::new(8100, 8200, vec![7, 2, 8]).unwrap();
+        let mut recommended = Recommended::default();
+        for champion in [1, 2] {
+            recommended.want(Some(&client), Some(ask(champion, "top")));
+            arrive(&mut recommended).await;
+            let (pages, own) = recommended.with_own(Some(&saved));
+            assert_eq!(pages.unwrap().len(), 1);
+            assert_eq!(own, OwnPage::Unnamed);
+        }
+        // Asked again with the next champion.
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.iter().filter(|r| r.url.path() == PERKS).count(), 2);
     }
 
     #[tokio::test]
     async fn without_an_answer_there_are_no_pages() {
         let at = recommended_path(1, "TOP");
-        for (pages, styles) in [(500, 200), (200, 500)] {
+        for (status, styles) in [(500, 200), (200, 500)] {
             let server = MockServer::start().await;
-            let reply = ResponseTemplate::new(pages).set_body_json(json!([page("TOP", 1)]));
+            let reply = ResponseTemplate::new(status).set_body_json(json!([page("TOP", 1)]));
             answer(&server, &at, reply).await;
             let reply = ResponseTemplate::new(styles).set_body_json(json!([]));
             answer(&server, STYLES, reply).await;
             let mut recommended = Recommended::default();
             recommended.want(Some(&client_for(&server, "pw")), Some(ask(1, "top")));
             arrive(&mut recommended).await;
-            assert_eq!(recommended.shown(), Some(vec![]));
+            assert_eq!(pages(&recommended), Some(vec![]));
         }
     }
 }

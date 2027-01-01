@@ -24,16 +24,15 @@ pub fn suggest<'a>(
     let counts = |page: &&RecommendedPage| *mine == Position::None || page.role.is_none();
     let pages: Vec<_> = pages.filter(counts).collect();
     let same_keystone = |page: &RecommendedPage| {
-        let same = pages.iter().filter(|p| p.keystone() == page.keystone());
+        let keystone = page.names.keystone();
+        let same = pages.iter().filter(|p| p.names.keystone() == keystone);
         same.count()
     };
     let in_common = |page: &RecommendedPage| -> usize {
         let others = pages.iter().filter(|other| other.id != page.id);
         let shared = |other: &&RecommendedPage| {
-            let runes = page.runes();
-            runes
-                .filter(|rune| other.runes().any(|r| r == *rune))
-                .count()
+            let on_other = |rune: &&str| other.names.runes().any(|r| r == *rune);
+            page.names.runes().filter(on_other).count()
         };
         others.map(shared).sum()
     };
@@ -41,7 +40,10 @@ pub fn suggest<'a>(
         .iter()
         .filter(|page| same_keystone(page) > 1 && same_keystone(page) * 2 > pages.len())
         // Between equal pages the names decide, so that it is always the same one.
-        .max_by_key(|page| (in_common(page), Reverse(page.runes().collect::<Vec<_>>())))?;
+        .max_by_key(|page| {
+            let names: Vec<_> = page.names.runes().collect();
+            (in_common(page), Reverse(names))
+        })?;
     let why = Suggested {
         pages: same_keystone(best),
         of: pages.len(),
@@ -51,7 +53,7 @@ pub fn suggest<'a>(
 
 #[cfg(test)]
 mod tests {
-    use oxward_ui::model::RuneTree;
+    use oxward_ui::model::{RuneNames, RuneTree};
 
     use super::*;
 
@@ -66,10 +68,13 @@ mod tests {
             id,
             role: None,
             suggested: None,
-            main: tree(&runes[..2]),
-            second: tree(&runes[2..]),
-            // The same on every page, which must not count.
-            shards: vec!["Health".to_owned()],
+            yours: false,
+            names: RuneNames {
+                main: tree(&runes[..2]),
+                second: tree(&runes[2..]),
+                // The same on every page, which must not count.
+                shards: vec!["Health".to_owned()],
+            },
         }
     }
 

@@ -11,10 +11,11 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use oxward_lcu::LcuClient;
 use oxward_lcu::perks::{self, Imported, NewPage, Page, Runes};
-use oxward_ui::model::{Champion, RecommendedPage, RuneFailure, RuneLine, RuneStatus};
+use oxward_ui::model::{Champion, RuneFailure, RuneList, RuneStatus};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
+use crate::recommended::Recommended;
 use crate::rune_book::RuneBook;
 
 /// How long the client gets. Without a limit, one lost reply would keep the
@@ -123,10 +124,11 @@ impl RunePages {
             return RuneStatus::Failed(RuneFailure::Unfinished);
         };
         match self.book.save(champion, &runes) {
-            Ok(()) => {
+            Ok(true) => {
                 info!("Saved a rune page for {}.", champion.name);
                 RuneStatus::Saved
             }
+            Ok(false) => RuneStatus::AlreadySaved,
             Err(e) => {
                 warn!("could not save the runes: {e:#}");
                 RuneStatus::Failed(RuneFailure::NotSaved)
@@ -137,11 +139,11 @@ impl RunePages {
     /// What to show for the champion the player has now, with the pages that
     /// are `recommended` for it. `None` for no champion. How a click ended is
     /// only shown until the player has another one.
-    pub fn line(
+    pub fn list(
         &mut self,
         champion: Option<Champion>,
-        recommended: Option<Vec<RecommendedPage>>,
-    ) -> Option<RuneLine> {
+        recommended: &Recommended,
+    ) -> Option<RuneList> {
         let shown = champion.as_ref().map(|c| c.id);
         self.last = self.last.take().filter(|(id, _)| Some(*id) == shown);
         let champion = champion?;
@@ -150,10 +152,12 @@ impl RunePages {
             Some((_, status)) => *status,
             None => RuneStatus::Idle,
         };
-        Some(RuneLine {
-            saved: self.book.get(champion.id).is_some(),
+        let saved = self.book.get(champion.id);
+        let (recommended, own) = recommended.with_own(saved.as_ref());
+        Some(RuneList {
             champion,
             recommended,
+            own,
             status,
         })
     }
@@ -185,6 +189,8 @@ mod tests {
     use serde_json::{Value, json};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use oxward_ui::model::OwnPage;
 
     use super::*;
     use crate::rune_book::FILE_NAME;
@@ -232,9 +238,11 @@ mod tests {
         }
     }
 
+    /// Whether there is a page saved for the champion, and how the last click
+    /// ended.
     fn line(pages: &mut RunePages, champion: Champion) -> (bool, RuneStatus) {
-        let line = pages.line(Some(champion), None).unwrap();
-        (line.saved, line.status)
+        let list = pages.list(Some(champion), &Recommended::default()).unwrap();
+        (list.own != OwnPage::Missing, list.status)
     }
 
     async fn finish(pages: &mut RunePages) {
@@ -255,7 +263,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(FILE_NAME);
         let mut pages = RunePages::load(Some(file.clone()));
-        assert_eq!(pages.line(None, None), None);
+        assert_eq!(pages.list(None, &Recommended::default()), None);
         assert_eq!(line(&mut pages, ahri()), (false, RuneStatus::Idle));
 
         pages.save_current(&client, ahri());
@@ -280,6 +288,32 @@ mod tests {
                 "selectedPerkIds": [1, 2, 3], "current": true,
             })
         );
+    }
+
+    #[tokio::test]
+    async fn the_same_page_is_not_saved_twice() {
+        let server = MockServer::start().await;
+        answer(&server, "GET", CURRENT, selected()).await;
+        let client = client_for(&server);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE_NAME);
+        let mut pages = RunePages::load(Some(file.clone()));
+        pages.save_current(&client, ahri());
+        finish(&mut pages).await;
+        assert_eq!(line(&mut pages, ahri()), (true, RuneStatus::Saved));
+        // Would be gone if the file was written again.
+        let text = std::fs::read_to_string(&file).unwrap() + "# a note\n";
+        std::fs::write(&file, &text).unwrap();
+
+        pages.save_current(&client, ahri());
+        finish(&mut pages).await;
+        assert_eq!(line(&mut pages, ahri()), (true, RuneStatus::AlreadySaved));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+
+        // It is a new page for another champion.
+        pages.save_current(&client, jinx());
+        finish(&mut pages).await;
+        assert_eq!(line(&mut pages, jinx()), (true, RuneStatus::Saved));
     }
 
     #[tokio::test]

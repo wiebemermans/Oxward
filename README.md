@@ -26,10 +26,9 @@ Early prototype. Oxward is a small window that:
 - shows a live panel during the game, made for a second screen: both teams
   with level, K/D/A, CS, items and what those cost in the shop, and the rank
   and mastery of everyone the game shows by name
-- saves your rune page for a champion and puts it back into the client, with a
-  button in champ select
-- shows the rune pages League recommends for your champion and role, with a
-  button to import each one, and suggests one when most of them agree
+- lists rune pages in champ select: those League recommends for your champion and
+  role, with a suggestion when most of them agree, and the one you saved
+  yourself. Each goes into the client with one click
 - only looks up players the game shows by name; hidden players stay
   `(hidden)`
 - sits in the tray: closing the window hides it, and it pops up (without

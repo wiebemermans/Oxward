@@ -1,85 +1,205 @@
-//! The rune pages in champ select: a line to save the page that is selected in
-//! the client and to put the saved one back, and under it the pages that
-//! League recommends.
+//! The rune pages in champ select, as one list: those League recommends, and
+//! under them the one you saved, with the button to save one.
 
 use std::fmt::Write as _;
 
 use eframe::egui::text::LayoutJob;
-use eframe::egui::{self, Align, FontSelection, Layout, RichText, Ui};
+use eframe::egui::{self, Align, Color32, FontSelection, Layout, Response, RichText, Ui};
 
 use crate::format;
-use crate::model::{Command, RecommendedPage, RuneFailure, RuneLine, RuneStatus, Suggested};
+use crate::model::{
+    Champion, Command, OwnPage, Position, RecommendedPage, RuneFailure, RuneList, RuneNames,
+    RuneStatus, Suggested,
+};
 use crate::style;
 
 /// How many pages League nearly always recommends. Their place is kept free
-/// while the client hasn't answered, so that the list under them doesn't jump
+/// while the client hasn't answered, so that what is under them doesn't jump
 /// with every champion you hover.
 const USUAL_PAGES: usize = 3;
 
-/// `Runes for Ahri`, with the buttons for them on the right, a line under it
-/// when something went wrong, and then the recommended pages.
-pub fn show(ui: &mut Ui, runes: &RuneLine) -> Option<Command> {
-    let colors = style::colors(ui);
-    let RuneLine {
+/// The list, with a line under it when something went wrong.
+pub fn show(ui: &mut Ui, runes: &RuneList) -> Option<Command> {
+    let RuneList {
         champion,
-        saved,
         recommended,
+        own,
         status,
     } = runes;
-    let name = &champion.name;
-    let mut command = None;
+    let pages = recommended.as_deref();
+    let busy = *status == RuneStatus::Busy;
+    title(ui, &champion.name, *status, pages);
+    // All rows are drawn, whatever was clicked.
+    let import = recommended_rows(ui, &champion.name, pages, busy);
+    let own = own_row(ui, champion, own, pages.unwrap_or_default(), busy);
+    if let RuneStatus::Failed(why) = status {
+        let colors = style::colors(ui);
+        ui.label(RichText::new(failure(*why)).color(colors.loss).small());
+    }
+    import.or(own)
+}
+
+/// `Runes for Ahri`, or how the last click ended. On the right whose the pages
+/// under it are, if there are any.
+fn title(ui: &mut Ui, champion: &str, status: RuneStatus, pages: Option<&[RecommendedPage]>) {
+    let done = |text: &str| {
+        let text = format!("{text} for {champion}");
+        RichText::new(text).color(style::colors(ui).win)
+    };
+    let text = match status {
+        RuneStatus::Saved => done("Saved"),
+        RuneStatus::AlreadySaved => done("Already saved"),
+        RuneStatus::Imported => done("Imported"),
+        RuneStatus::Idle | RuneStatus::Busy | RuneStatus::Failed(_) => {
+            RichText::new(format!("Runes for {champion}")).weak()
+        }
+    };
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_enabled_ui(*status != RuneStatus::Busy, |ui| {
-                // Named differently once there is a page to lose.
-                let (save, hint) = if *saved {
-                    (
-                        "Replace saved",
-                        format!(
-                            "Save the page selected in the client for {name}, \
-                             in place of the one saved before"
-                        ),
-                    )
-                } else {
-                    (
-                        "Save current",
-                        format!("Save the page selected in the client for {name}"),
-                    )
-                };
-                if ui.button(save).on_hover_text(hint).clicked() {
-                    command = Some(Command::SaveRunes(champion.id));
-                }
-                if *saved
-                    && ui
-                        .button("Import")
-                        .on_hover_text(import_hint("the saved page"))
-                        .clicked()
-                {
-                    command = Some(Command::ImportRunes(champion.id));
-                }
-            });
-            let text = match status {
-                RuneStatus::Saved => RichText::new(format!("Saved for {name}")).color(colors.win),
-                RuneStatus::Imported => {
-                    RichText::new(format!("Imported for {name}")).color(colors.win)
-                }
-                RuneStatus::Idle | RuneStatus::Busy | RuneStatus::Failed(_) => {
-                    RichText::new(format!("Runes for {name}")).weak()
-                }
-            };
+            if pages.is_none_or(|pages| !pages.is_empty()) {
+                ui.label(RichText::new("Recommended by League").weak().small());
+            }
             // What is left of the line, for a long name in a narrow window.
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.add(egui::Label::new(text).truncate());
             });
         });
     });
-    if let RuneStatus::Failed(why) = status {
-        ui.label(RichText::new(failure(*why)).color(colors.loss).small());
+}
+
+/// A row per page, or the empty place for them while `pages` is `None`.
+fn recommended_rows(
+    ui: &mut Ui,
+    champion: &str,
+    pages: Option<&[RecommendedPage]>,
+    busy: bool,
+) -> Option<Command> {
+    let Some(pages) = pages else {
+        // Rows that can't be seen, so this is as high as the real ones.
+        ui.scope(|ui| {
+            ui.set_invisible();
+            for _ in 0..USUAL_PAGES {
+                row(ui, vec![" ".into()], None, |ui| {
+                    button(ui, "Import", String::new(), busy)
+                });
+            }
+        });
+        return None;
+    };
+    let colors = style::colors(ui);
+    let mut command = None;
+    for page in pages {
+        let others = pages
+            .iter()
+            .filter(|other| other.id != page.id && other.role == page.role)
+            .map(|other| &other.names);
+        let text = named(&page.names, &about(&page.names, page.role.as_ref(), others));
+        let clicked = row(ui, text, Some(all_runes(&page.names)), |ui| {
+            let import = button(ui, "Import", import_hint("this page"), busy);
+            if page.yours {
+                let hint = format!("The page you saved for {champion}.");
+                mark(ui, &import, "Yours", colors.win, hint);
+            }
+            if let Some(why) = page.suggested {
+                let hint = reason(page, why, pages);
+                mark(ui, &import, "Suggested", colors.accent, hint);
+            }
+            import.clicked()
+        });
+        if clicked {
+            command = Some(Command::ImportRecommended(page.id));
+        }
     }
-    // Drawn whatever was clicked above.
-    let busy = *status == RuneStatus::Busy;
-    let import = recommended_pages(ui, recommended.as_deref(), busy);
-    command.or(import)
+    command
+}
+
+/// The page you saved, which is always the last row, also when there is none:
+/// that shows what the button to save one is for.
+fn own_row(
+    ui: &mut Ui,
+    champion: &Champion,
+    own: &OwnPage,
+    recommended: &[RecommendedPage],
+    busy: bool,
+) -> Option<Command> {
+    let grey = |text: &str| RichText::new(text).weak();
+    let (text, hover) = match own {
+        OwnPage::Missing => (vec![grey("Your page: none yet")], None),
+        OwnPage::Recommended => (vec![grey("Your page: marked above")], None),
+        OwnPage::Unnamed => (vec![grey("Your page: saved")], None),
+        OwnPage::Other(names) => {
+            let others = recommended.iter().map(|page| &page.names);
+            let mut text = vec![grey("Your page: ")];
+            text.extend(named(names, &about(names, None, others)));
+            (text, Some(all_runes(names)))
+        }
+    };
+    let hint = format!("Save the page selected in the client for {}", champion.name);
+    // Named differently once there is a page to lose.
+    let (save, hint) = if *own == OwnPage::Missing {
+        ("Save current", hint)
+    } else {
+        (
+            "Replace",
+            format!("{hint}, in place of the one saved before"),
+        )
+    };
+    row(ui, text, hover, |ui| {
+        let has_own_button = matches!(own, OwnPage::Other(_) | OwnPage::Unnamed);
+        let import =
+            has_own_button && button(ui, "Import", import_hint("the saved page"), busy).clicked();
+        let save = button(ui, save, hint, busy).clicked();
+        if import {
+            Some(Command::ImportRunes(champion.id))
+        } else {
+            save.then_some(Command::SaveRunes(champion.id))
+        }
+    })
+}
+
+/// One row of the list: `text` on the left, with `hover` as its hover text, and
+/// from the right edge what `right` adds.
+fn row<R>(
+    ui: &mut Ui,
+    text: Vec<RichText>,
+    hover: Option<String>,
+    right: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    // One text, so that it wraps as one in a narrow window.
+    let mut job = LayoutJob::default();
+    for part in text {
+        part.append_to(&mut job, ui.style(), FontSelection::Default, Align::Center);
+    }
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+            let right = right(ui);
+            ui.with_layout(Layout::left_to_right(Align::TOP), |ui| {
+                let label = ui.add(egui::Label::new(job).wrap());
+                if let Some(hover) = hover {
+                    label.on_hover_text(hover);
+                }
+            });
+            right
+        })
+        .inner
+    })
+    .inner
+}
+
+fn button(ui: &mut Ui, text: &str, hint: String, busy: bool) -> Response {
+    ui.add_enabled(!busy, egui::Button::new(text).small())
+        .on_hover_text(hint)
+}
+
+/// A word about a page, in front of `button`.
+fn mark(ui: &mut Ui, button: &Response, text: &str, color: Color32, hint: String) {
+    // Halfway the button: small letters at the top of the row look out of line
+    // with the rest of it.
+    let size = egui::vec2(ui.available_width(), button.rect.height());
+    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+        ui.label(RichText::new(text).color(color).small())
+            .on_hover_text(hint);
+    });
 }
 
 fn import_hint(page: &str) -> String {
@@ -87,96 +207,6 @@ fn import_hint(page: &str) -> String {
         "Put {page} into the client and select it. It takes the place of \
          Oxward's earlier page; your own pages stay as they are."
     )
-}
-
-/// A row per page, or the empty place for them while `pages` is `None`.
-fn recommended_pages(
-    ui: &mut Ui,
-    pages: Option<&[RecommendedPage]>,
-    busy: bool,
-) -> Option<Command> {
-    if pages.is_some_and(<[_]>::is_empty) {
-        return None;
-    }
-    ui.label(RichText::new("Recommended by League").weak().small());
-    let Some(pages) = pages else {
-        // Rows that can't be seen, so this is as high as the real ones.
-        ui.scope(|ui| {
-            ui.set_invisible();
-            for _ in 0..USUAL_PAGES {
-                page_row(ui, Row::default(), busy);
-            }
-        });
-        return None;
-    };
-    let mut command = None;
-    for page in pages {
-        let row = Row {
-            keystone: page.keystone(),
-            about: about(page, pages),
-            runes: all_runes(page),
-            suggested: page.suggested.map(|why| reason(page, why, pages)),
-        };
-        if page_row(ui, row, busy) {
-            command = Some(Command::ImportRecommended(page.id));
-        }
-    }
-    command
-}
-
-/// The texts on the row of a page.
-#[derive(Default)]
-struct Row<'a> {
-    keystone: &'a str,
-    /// What comes after the keystone.
-    about: String,
-    /// Everything on the page, as hover text.
-    runes: String,
-    /// Why this is the page to suggest, if it is, as hover text.
-    suggested: Option<String>,
-}
-
-/// Draws the row, with a button to import the page. Says whether that was
-/// clicked.
-fn page_row(ui: &mut Ui, row: Row, busy: bool) -> bool {
-    let Row {
-        keystone,
-        about,
-        runes,
-        suggested,
-    } = row;
-    // One text, so that it wraps as one in a narrow window.
-    let mut text = LayoutJob::default();
-    for part in [
-        RichText::new(format!("{keystone} ")),
-        RichText::new(format!("· {about}")).weak(),
-    ] {
-        part.append_to(&mut text, ui.style(), FontSelection::Default, Align::Center);
-    }
-    ui.horizontal(|ui| {
-        ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
-            let button = ui
-                .add_enabled(!busy, egui::Button::new("Import").small())
-                .on_hover_text(import_hint("this page"));
-            if let Some(why) = suggested {
-                let mark = RichText::new("Suggested")
-                    .color(style::colors(ui).accent)
-                    .small();
-                // Halfway the button: small letters at the top of the row
-                // look out of line with the rest of it.
-                let size = egui::vec2(ui.available_width(), button.rect.height());
-                ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(mark).on_hover_text(why);
-                });
-            }
-            ui.with_layout(Layout::left_to_right(Align::TOP), |ui| {
-                ui.add(egui::Label::new(text).wrap()).on_hover_text(runes);
-            });
-            button.clicked()
-        })
-        .inner
-    })
-    .inner
 }
 
 /// `2 of League's 3 pages use Electrocute.`
@@ -191,48 +221,67 @@ fn reason(page: &RecommendedPage, why: Suggested, pages: &[RecommendedPage]) -> 
         "{} of League's {} pages{counted} use {}.",
         why.pages,
         why.of,
-        page.keystone()
+        page.names.keystone()
     )
 }
 
-/// Every rune and stat shard on the page.
-fn names(page: &RecommendedPage) -> impl Iterator<Item = &str> {
-    page.runes().chain(page.shards.iter().map(String::as_str))
+/// The keystone, and in grey what else there is to say.
+fn named(names: &RuneNames, about: &str) -> Vec<RichText> {
+    vec![
+        RichText::new(format!("{} ", names.keystone())),
+        RichText::new(format!("· {about}")).weak(),
+    ]
 }
 
-/// `Domination + Sorcery`, then `(mid)` when that isn't your role, and `with
-/// Cosmic Insight` when that is how it differs from another of `pages`: two can
-/// have the same keystone and trees.
-fn about(page: &RecommendedPage, pages: &[RecommendedPage]) -> String {
-    let mut about = format!("{} + {}", page.main.name, page.second.name);
-    if let Some(role) = &page.role {
+/// `Domination + Sorcery`, then `(mid)` for a `role`, and `with Cosmic Insight`
+/// when that is how the page differs from one of `others`: two can have the
+/// same keystone and trees.
+fn about<'a>(
+    names: &RuneNames,
+    role: Option<&Position>,
+    others: impl Iterator<Item = &'a RuneNames>,
+) -> String {
+    let mut about = format!("{} + {}", names.main.name, names.second.name);
+    if let Some(role) = role {
         let _ = write!(about, " ({})", format::position(role).to_lowercase());
     }
-    let looks_like = |other: &&RecommendedPage| {
-        other.id != page.id
-            && other.role == page.role
-            && other.keystone() == page.keystone()
-            && other.main.name == page.main.name
-            && other.second.name == page.second.name
+    let looks_the_same = |other: &&RuneNames| {
+        other.keystone() == names.keystone()
+            && other.main.name == names.main.name
+            && other.second.name == names.second.name
     };
-    let alike: Vec<_> = pages.iter().filter(looks_like).collect();
-    let own: Vec<&str> = names(page)
-        .filter(|name| alike.iter().any(|other| !names(other).any(|n| n == *name)))
-        .collect();
-    if !own.is_empty() {
-        let _ = write!(about, " with {}", own.join(", "));
+    let mut different: Vec<&str> = Vec::new();
+    for other in others.filter(looks_the_same) {
+        let runes = names
+            .runes()
+            .filter(|rune| !other.runes().any(|r| r == *rune));
+        // The same shard can be on a page twice, so for those the place counts.
+        let shards = names.shards.iter().enumerate();
+        let shards = shards
+            .filter(|(place, shard)| other.shards.get(*place) != Some(*shard))
+            .map(|(_, shard)| shard.as_str());
+        for name in runes.chain(shards) {
+            if !different.contains(&name) {
+                different.push(name);
+            }
+        }
+    }
+    if let Some((first, rest)) = different.split_first() {
+        let _ = write!(about, " with {first}");
+        if !rest.is_empty() {
+            let _ = write!(about, " and {} more", rest.len());
+        }
     }
     about
 }
 
 /// Everything on the page, a line per tree and one for the stat shards.
-fn all_runes(page: &RecommendedPage) -> String {
-    let RecommendedPage {
+fn all_runes(names: &RuneNames) -> String {
+    let RuneNames {
         main,
         second,
         shards,
-        ..
-    } = page;
+    } = names;
     format!(
         "{}: {}\n{}: {}\nShards: {}",
         main.name,
@@ -261,7 +310,7 @@ fn failure(why: RuneFailure) -> &'static str {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use crate::model::{Ally, ChampSelect, Champion, Position, RuneTree, Snapshot, Timer};
+    use crate::model::{Ally, ChampSelect, RuneTree, Snapshot, Timer};
     use crate::settings::Theme;
     use crate::testing;
     use crate::textures::Textures;
@@ -288,19 +337,64 @@ mod tests {
         }
     }
 
-    fn with_runes(name: &str, saved: bool, status: RuneStatus) -> Snapshot {
-        Snapshot {
-            runes: Some(RuneLine {
-                champion: Champion {
-                    id: 103,
-                    name: name.to_owned(),
-                },
-                saved,
-                recommended: Some(vec![]),
-                status,
-            }),
-            ..champ_select()
+    fn tree(name: &str, runes: &[&str]) -> RuneTree {
+        RuneTree {
+            name: name.to_owned(),
+            runes: runes.iter().map(|&rune| rune.to_owned()).collect(),
         }
+    }
+
+    fn names(keystone: &str) -> RuneNames {
+        RuneNames {
+            main: tree("Domination", &[keystone, "Cheap Shot", "Grisly Mementos"]),
+            second: tree("Sorcery", &["Manaflow Band", "Scorch"]),
+            shards: tree("", &["Adaptive Force", "Adaptive Force", "Health"]).runes,
+        }
+    }
+
+    fn page(id: u64, keystone: &str) -> RecommendedPage {
+        RecommendedPage {
+            id,
+            role: None,
+            suggested: None,
+            yours: false,
+            names: names(keystone),
+        }
+    }
+
+    /// The list for Ahri, with something under it.
+    fn with(own: OwnPage, recommended: Option<Vec<RecommendedPage>>) -> Snapshot {
+        let mut snapshot = champ_select();
+        snapshot.runes = Some(RuneList {
+            champion: Champion {
+                id: 103,
+                name: "Ahri".to_owned(),
+            },
+            recommended,
+            own,
+            status: RuneStatus::Idle,
+        });
+        snapshot.champ_select.as_mut().unwrap().allies = vec![Ally::default()];
+        snapshot
+    }
+
+    fn with_status(mut snapshot: Snapshot, status: RuneStatus) -> Snapshot {
+        snapshot.runes.as_mut().unwrap().status = status;
+        snapshot
+    }
+
+    fn own(keystone: &str) -> OwnPage {
+        OwnPage::Other(names(keystone))
+    }
+
+    /// Every text on screen, in the default window.
+    fn texts(snapshot: &Snapshot) -> Vec<String> {
+        let drawn = testing::draw(snapshot, [560.0, 720.0], 1.0);
+        drawn.texts.into_iter().map(|t| t.text).collect()
+    }
+
+    fn count(texts: &[String], text: &str) -> usize {
+        texts.iter().filter(|t| *t == text).count()
     }
 
     /// What clicking on the text `on` asks the app shell to do.
@@ -387,113 +481,166 @@ mod tests {
     }
 
     #[test]
-    fn the_rune_buttons_ask_for_the_champion_they_name() {
-        let first = with_runes("Ahri", false, RuneStatus::Idle);
-        assert_eq!(click(&first, "Save current"), Some(Command::SaveRunes(103)));
-        assert_eq!(click(&first, "Runes for Ahri"), None);
+    fn your_row_is_always_there_with_the_buttons_it_needs() {
+        let pages = vec![page(7, "Electrocute"), page(8, "Dark Harvest")];
+        let list = |own, pages: &[RecommendedPage]| with(own, Some(pages.to_vec()));
+        let buttons = |snapshot: &Snapshot| {
+            let texts = texts(snapshot);
+            ["Import", "Replace", "Save current"].map(|button| count(&texts, button))
+        };
 
-        let saved = with_runes("Ahri", true, RuneStatus::Idle);
-        assert_eq!(click(&saved, "Import"), Some(Command::ImportRunes(103)));
-        assert_eq!(
-            click(&saved, "Replace saved"),
-            Some(Command::SaveRunes(103))
-        );
+        let none = list(OwnPage::Missing, &pages);
+        assert_eq!(count(&texts(&none), "Your page: none yet"), 1);
+        assert_eq!(buttons(&none), [2, 0, 1]);
+        assert_eq!(click(&none, "Save current"), Some(Command::SaveRunes(103)));
 
-        // One at a time.
-        let busy = with_runes("Ahri", true, RuneStatus::Busy);
-        assert_eq!(click(&busy, "Import"), None);
-        assert_eq!(click(&busy, "Replace saved"), None);
+        let other = list(own("Hail of Blades"), &pages);
+        let text = "Your page: Hail of Blades · Domination + Sorcery";
+        assert_eq!(count(&texts(&other), text), 1);
+        assert_eq!(buttons(&other), [3, 1, 0]);
+        assert_eq!(click(&other, "Replace"), Some(Command::SaveRunes(103)));
+
+        let unnamed = list(OwnPage::Unnamed, &pages);
+        assert_eq!(count(&texts(&unnamed), "Your page: saved"), 1);
+        assert_eq!(buttons(&unnamed), [3, 1, 0]);
+
+        // On a map that League recommends nothing for, it is the only row.
+        let alone = list(own("Hail of Blades"), &[]);
+        assert_eq!(buttons(&alone), [1, 1, 0]);
+        assert_eq!(count(&texts(&alone), "Recommended by League"), 0);
+        assert_eq!(click(&alone, "Import"), Some(Command::ImportRunes(103)));
     }
 
     #[test]
-    fn the_rune_line_says_how_the_click_ended() {
-        let shown = |saved, status| -> Vec<String> {
-            let snapshot = with_runes("Ahri", saved, status);
-            let drawn = testing::draw(&snapshot, [560.0, 720.0], 1.0);
-            drawn.texts.into_iter().map(|t| t.text).collect()
-        };
-        let has = |texts: &[String], text: &str| texts.iter().any(|t| t == text);
-
-        let idle = shown(false, RuneStatus::Idle);
-        assert!(
-            has(&idle, "Runes for Ahri") && !has(&idle, "Import"),
-            "{idle:?}"
+    fn a_page_you_saved_that_league_recommends_is_there_once() {
+        let mut pages = vec![page(7, "Electrocute"), page(8, "Dark Harvest")];
+        pages[1].yours = true;
+        pages[1].suggested = Some(Suggested { pages: 2, of: 3 });
+        let snapshot = with(OwnPage::Recommended, Some(pages));
+        let texts = texts(&snapshot);
+        for (text, times) in [
+            ("Dark Harvest · Domination + Sorcery", 1),
+            ("Yours", 1),
+            ("Suggested", 1),
+            ("Your page: marked above", 1),
+            // Its button is that of League's row.
+            ("Import", 2),
+            ("Replace", 1),
+        ] {
+            assert_eq!(count(&texts, text), times, "{text} in {texts:?}");
+        }
+        let shown = hover(&snapshot, "Yours");
+        assert_eq!(
+            count(&shown, "The page you saved for Ahri."),
+            1,
+            "{shown:?}"
         );
-        assert!(has(&shown(true, RuneStatus::Saved), "Saved for Ahri"));
-        assert!(has(&shown(true, RuneStatus::Imported), "Imported for Ahri"));
-        let failed = shown(true, RuneStatus::Failed(RuneFailure::NoRoom));
-        assert!(has(&failed, failure(RuneFailure::NoRoom)), "{failed:?}");
-        assert!(has(&failed, "Import"), "to try again: {failed:?}");
     }
 
-    fn tree(name: &str, runes: &[&str]) -> RuneTree {
-        RuneTree {
-            name: name.to_owned(),
-            runes: runes.iter().map(|&rune| rune.to_owned()).collect(),
+    #[test]
+    fn every_page_has_a_button_of_its_own() {
+        let pages = vec![page(7, "Electrocute"), page(8, "Dark Harvest")];
+        let snapshot = with(own("Hail of Blades"), Some(pages));
+        let on = |nth| click_nth(&snapshot, "Import", nth);
+        assert_eq!(on(0), Some(Command::ImportRecommended(7)));
+        assert_eq!(on(1), Some(Command::ImportRecommended(8)));
+        // Yours comes last.
+        assert_eq!(on(2), Some(Command::ImportRunes(103)));
+        // Nothing happens without a button.
+        for text in [
+            "Runes for Ahri",
+            "Electrocute · Domination + Sorcery",
+            "Your page: Hail of Blades · Domination + Sorcery",
+        ] {
+            assert_eq!(click(&snapshot, text), None, "{text}");
         }
-    }
 
-    fn page(id: u64, keystone: &str) -> RecommendedPage {
-        RecommendedPage {
-            id,
-            role: None,
-            suggested: None,
-            main: tree("Domination", &[keystone, "Cheap Shot", "Grisly Mementos"]),
-            second: tree("Sorcery", &["Manaflow Band", "Scorch"]),
-            shards: tree("", &["Attack Speed", "Adaptive Force", "Health"]).runes,
+        // One at a time.
+        let busy = with_status(snapshot, RuneStatus::Busy);
+        for nth in 0..3 {
+            assert_eq!(click_nth(&busy, "Import", nth), None);
         }
+        assert_eq!(click(&busy, "Replace"), None);
     }
 
-    fn with_recommended(saved: bool, pages: Option<Vec<RecommendedPage>>) -> Snapshot {
-        let mut snapshot = with_runes("Ahri", saved, RuneStatus::Idle);
-        snapshot.runes.as_mut().unwrap().recommended = pages;
-        // Something under the runes.
-        snapshot.champ_select.as_mut().unwrap().allies = vec![Ally::default()];
-        snapshot
+    #[test]
+    fn the_title_says_how_the_click_ended() {
+        let shown = |status| {
+            let pages = Some(vec![page(7, "Electrocute")]);
+            texts(&with_status(with(own("Dark Harvest"), pages), status))
+        };
+        for (status, text) in [
+            (RuneStatus::Idle, "Runes for Ahri"),
+            (RuneStatus::Saved, "Saved for Ahri"),
+            (RuneStatus::AlreadySaved, "Already saved for Ahri"),
+            (RuneStatus::Imported, "Imported for Ahri"),
+        ] {
+            assert_eq!(count(&shown(status), text), 1, "{status:?}");
+        }
+        let failed = shown(RuneStatus::Failed(RuneFailure::NoRoom));
+        assert_eq!(count(&failed, failure(RuneFailure::NoRoom)), 1);
+        // To try again.
+        assert_eq!(count(&failed, "Import"), 2, "{failed:?}");
     }
 
     #[test]
     fn a_page_says_what_sets_it_apart() {
-        let abouts = |pages: &[RecommendedPage]| -> Vec<String> {
-            pages.iter().map(|page| about(page, pages)).collect()
-        };
-        let plain = page(1, "Electrocute");
+        let about_first = |pages: &[&RuneNames]| about(pages[0], None, pages[1..].iter().copied());
+        let plain = names("Electrocute");
         assert_eq!(plain.keystone(), "Electrocute");
         assert_eq!(
-            abouts(&[plain.clone(), page(2, "Dark Harvest")]),
-            ["Domination + Sorcery", "Domination + Sorcery"]
+            about_first(&[&plain, &names("Dark Harvest")]),
+            "Domination + Sorcery"
         );
 
         // Pages that would look the same name the rune that is different.
-        let mut other = page(2, "Electrocute");
+        let mut other = names("Electrocute");
         other.second.runes[1] = "Transcendence".into();
-        assert_eq!(
-            abouts(&[plain.clone(), other, page(3, "Dark Harvest")]),
-            [
-                "Domination + Sorcery with Scorch",
-                "Domination + Sorcery with Transcendence",
-                "Domination + Sorcery",
-            ]
+        let (one, two) = (
+            about_first(&[&plain, &other]),
+            about_first(&[&other, &plain]),
         );
-        // Also when that is only a stat shard.
-        let mut shard = page(2, "Electrocute");
-        shard.shards[2] = "Tenacity".into();
-        assert_eq!(
-            abouts(&[plain.clone(), shard]),
-            [
-                "Domination + Sorcery with Health",
-                "Domination + Sorcery with Tenacity",
-            ]
-        );
+        assert_eq!(one, "Domination + Sorcery with Scorch");
+        assert_eq!(two, "Domination + Sorcery with Transcendence");
 
-        // For another role than yours, which is enough to tell them apart.
+        // Also when that is only a stat shard, or how often one is there.
+        let mut shard = names("Electrocute");
+        shard.shards[0] = "Attack Speed".into();
+        let (one, two) = (
+            about_first(&[&plain, &shard]),
+            about_first(&[&shard, &plain]),
+        );
+        assert_eq!(one, "Domination + Sorcery with Adaptive Force");
+        assert_eq!(two, "Domination + Sorcery with Attack Speed");
+
+        // More would be too long for a row.
+        other.main.runes[1] = "Sudden Impact".into();
+        other.shards[2] = "Tenacity".into();
+        assert_eq!(
+            about_first(&[&other, &plain, &shard]),
+            "Domination + Sorcery with Sudden Impact and 3 more"
+        );
+        let support = about(&plain, Some(&Position::Support), std::iter::empty());
+        assert_eq!(support, "Domination + Sorcery (support)");
+    }
+
+    #[test]
+    fn only_pages_for_the_same_role_have_to_be_told_apart() {
         let mut support = page(2, "Electrocute");
         support.role = Some(Position::Support);
-        support.second.runes[1] = "Transcendence".into();
-        assert_eq!(
-            abouts(&[plain, support]),
-            ["Domination + Sorcery", "Domination + Sorcery (support)"]
-        );
+        support.names.second.runes[1] = "Transcendence".into();
+        let mut yours = names("Electrocute");
+        yours.second.runes[1] = "Absolute Focus".into();
+        let pages = vec![page(1, "Electrocute"), support];
+        let shown = texts(&with(OwnPage::Other(yours), Some(pages)));
+        for text in [
+            "Electrocute · Domination + Sorcery",
+            "Electrocute · Domination + Sorcery (support)",
+            // Yours is next to all of them.
+            "Your page: Electrocute · Domination + Sorcery with Absolute Focus",
+        ] {
+            assert_eq!(count(&shown, text), 1, "{text} in {shown:?}");
+        }
     }
 
     #[test]
@@ -504,7 +651,7 @@ mod tests {
             page(3, "Dark Harvest"),
         ];
         let places = |pages: &[RecommendedPage], text: &str| -> Vec<testing::Place> {
-            let snapshot = with_recommended(false, Some(pages.to_vec()));
+            let snapshot = with(OwnPage::Missing, Some(pages.to_vec()));
             let drawn = testing::draw(&snapshot, [560.0, 720.0], 1.0);
             let texts = drawn.texts.iter().filter(|t| t.text == text);
             texts.map(|t| t.place).collect()
@@ -524,7 +671,8 @@ mod tests {
         );
 
         let why = |pages: &[RecommendedPage], expected: &str| {
-            let shown = hover(&with_recommended(false, Some(pages.to_vec())), "Suggested");
+            let snapshot = with(OwnPage::Missing, Some(pages.to_vec()));
+            let shown = hover(&snapshot, "Suggested");
             assert!(shown.iter().any(|t| t == expected), "{shown:?}");
         };
         why(&pages, "2 of League's 3 pages use Dark Harvest.");
@@ -539,125 +687,123 @@ mod tests {
 
     #[test]
     fn hovering_a_page_lists_all_its_runes() {
-        let pages = vec![page(1, "Electrocute"), page(2, "Dark Harvest")];
-        let runes = all_runes(&pages[1]);
+        let runes = all_runes(&names("Dark Harvest"));
         assert_eq!(
             runes,
             "Domination: Dark Harvest, Cheap Shot, Grisly Mementos\n\
              Sorcery: Manaflow Band, Scorch\n\
-             Shards: Attack Speed, Adaptive Force, Health"
+             Shards: Adaptive Force, Adaptive Force, Health"
         );
-        let snapshot = with_recommended(false, Some(pages));
+        let pages = vec![page(1, "Electrocute"), page(2, "Dark Harvest")];
+        let snapshot = with(own("Hail of Blades"), Some(pages));
         // The line breaks are no letters, so they aren't in what is drawn.
-        let tooltip = runes.replace('\n', "");
-        let shown = hover(&snapshot, "Dark Harvest · Domination + Sorcery");
-        assert!(shown.contains(&tooltip), "{shown:?}");
+        let tooltip = |keystone: &str| all_runes(&names(keystone)).replace('\n', "");
+        for (over, keystone) in [
+            ("Dark Harvest · Domination + Sorcery", "Dark Harvest"),
+            (
+                "Your page: Hail of Blades · Domination + Sorcery",
+                "Hail of Blades",
+            ),
+        ] {
+            let shown = hover(&snapshot, over);
+            assert_eq!(count(&shown, &tooltip(keystone)), 1, "{shown:?}");
+        }
         let shown = hover(&snapshot, "Recommended by League");
-        assert!(!shown.contains(&tooltip), "{shown:?}");
-    }
-
-    #[test]
-    fn every_recommended_page_has_a_button_of_its_own() {
-        let pages = vec![page(7, "Electrocute"), page(8, "Dark Harvest")];
-        let snapshot = with_recommended(true, Some(pages.clone()));
-        let on = |nth| click_nth(&snapshot, "Import", nth);
-        // The saved page stays on top.
-        assert_eq!(on(0), Some(Command::ImportRunes(103)));
-        assert_eq!(on(1), Some(Command::ImportRecommended(7)));
-        assert_eq!(on(2), Some(Command::ImportRecommended(8)));
-        // Nothing happens without that button.
-        let text = "Electrocute · Domination + Sorcery";
-        assert_eq!(click(&snapshot, text), None);
-
-        // One at a time.
-        let mut busy = with_recommended(false, Some(pages));
-        busy.runes.as_mut().unwrap().status = RuneStatus::Busy;
-        assert_eq!(click(&busy, "Import"), None);
+        assert_eq!(count(&shown, &tooltip("Dark Harvest")), 0, "{shown:?}");
     }
 
     /// The list under the pages would otherwise jump for every champion you
     /// hover.
     #[test]
-    fn the_place_of_the_pages_is_kept_until_they_arrive() {
-        let draw = |pages| testing::draw(&with_recommended(false, pages), [560.0, 720.0], 1.0);
+    fn nothing_moves_while_the_pages_arrive_or_when_you_save_one() {
+        let three = ["Electrocute", "Dark Harvest", "Hail of Blades"];
+        let three: Vec<_> = (1..).zip(three).map(|(id, name)| page(id, name)).collect();
+        let draw = |own, pages| testing::draw(&with(own, pages), [560.0, 720.0], 1.0);
         let top = |drawn: &testing::Drawn| {
             let ally = drawn.texts.iter().find(|t| t.text == "(hidden)");
             ally.expect("the ally").place.top
         };
-        let three = ["Electrocute", "Dark Harvest", "Hail of Blades"];
-        let three = (1..).zip(three).map(|(id, name)| page(id, name)).collect();
-
-        let waiting = draw(None);
-        let arrived = draw(Some(three));
-        let nothing = draw(Some(vec![]));
-
-        assert!(
-            (top(&waiting) - top(&arrived)).abs() < 0.5,
-            "{} and {}",
-            top(&waiting),
-            top(&arrived)
-        );
-        assert!(top(&nothing) < top(&waiting) - 30.0);
         let has = |drawn: &testing::Drawn, text| drawn.texts.iter().any(|t| t.text == text);
         let title = "Recommended by League";
+
+        let waiting = draw(OwnPage::Missing, None);
         assert!(has(&waiting, title) && !has(&waiting, "Import"));
-        assert!(has(&arrived, title) && has(&arrived, "Import"));
+        assert!(has(&waiting, "Save current"));
+        for own in [
+            OwnPage::Missing,
+            OwnPage::Recommended,
+            OwnPage::Unnamed,
+            own("Fleet Footwork"),
+        ] {
+            let arrived = draw(own.clone(), Some(three.clone()));
+            assert!(has(&arrived, title) && has(&arrived, "Import"));
+            let moved = (top(&waiting) - top(&arrived)).abs();
+            assert!(moved < 0.5, "{own:?}: {moved}");
+        }
+
+        let nothing = draw(OwnPage::Missing, Some(vec![]));
+        assert!(top(&nothing) < top(&waiting) - 30.0);
         assert!(!has(&nothing, title) && !has(&nothing, "Import"));
     }
 
     #[test]
-    fn recommended_pages_fit_whatever_the_width() {
-        // The longest there are: look-alikes, for another role, one of them
-        // suggested.
-        let long = |id, rune: &str| RecommendedPage {
-            id,
-            role: Some(Position::Support),
-            suggested: (id == 1).then_some(Suggested { pages: 2, of: 3 }),
+    fn the_list_fits_whatever_the_width() {
+        // The longest there are: look-alikes for another role, one of them
+        // suggested and yours.
+        let long = |rune: &str| RuneNames {
             main: tree("Resolve", &["Grasp of the Undying", "Shield Bash"]),
             second: tree("Inspiration", &[rune, "Biscuit Delivery"]),
             shards: vec![],
         };
+        let look_alike = |id, rune: &str| RecommendedPage {
+            id,
+            role: Some(Position::Support),
+            suggested: (id == 1).then_some(Suggested { pages: 2, of: 3 }),
+            yours: id == 1,
+            names: long(rune),
+        };
         let pages = vec![
-            long(1, "Jack Of All Trades"),
-            long(2, "Approach Velocity"),
+            look_alike(1, "Jack Of All Trades"),
+            look_alike(2, "Approach Velocity"),
             page(3, "Electrocute"),
         ];
-        let snapshot = with_recommended(true, Some(pages));
+        let yours = OwnPage::Other(long("Magical Footwear"));
+        let snapshot = with(yours, Some(pages));
         // The narrowest window, the default one and something in between.
         for width in [320.0, 436.0, 560.0] {
             let drawn = testing::draw(&snapshot, [width, 720.0], 1.0);
             let wrong = drawn.misplaced();
             assert!(wrong.is_empty(), "{width}: {wrong:?}");
-            let texts: Vec<&str> = drawn.texts.iter().map(|t| t.text.as_str()).collect();
-            // On two lines if need be, but never cut off: the end says what is
-            // different.
-            for end in ["with Jack Of All Trades", "with Approach Velocity"] {
+            let texts: Vec<String> = drawn.texts.into_iter().map(|t| t.text).collect();
+            // On more lines if need be, but never cut off: the end says what
+            // is different.
+            for end in [
+                "with Jack Of All Trades",
+                "with Approach Velocity",
+                "with Magical Footwear",
+            ] {
                 assert!(texts.iter().any(|t| t.ends_with(end)), "{width}: {texts:?}");
             }
-            let count = |text: &str| texts.iter().filter(|&&t| t == text).count();
-            assert_eq!((count("Import"), count("Suggested")), (4, 1), "{width}");
+            for (text, times) in [
+                ("Import", 4),
+                ("Replace", 1),
+                ("Suggested", 1),
+                ("Yours", 1),
+            ] {
+                assert_eq!(count(&texts, text), times, "{width}: {text}");
+            }
         }
     }
 
     #[test]
-    fn without_runes_to_act_on_there_are_no_buttons() {
-        let snapshot = champ_select();
-        let drawn = testing::draw(&snapshot, [380.0, 640.0], 1.0);
-        for text in ["Save current", "Import", "Replace saved"] {
-            assert!(!drawn.texts.iter().any(|t| t.text == text), "{text}");
-        }
-    }
-
-    #[test]
-    fn the_rune_line_fits_whatever_the_width_and_the_name() {
-        // The names with the texts beside the buttons, and then the failures,
-        // whose own line has no name in it.
+    fn the_title_fits_whatever_the_width_and_the_name() {
+        // The names with the longest texts, and then the failures, whose own
+        // line has no name in it.
         let mut cases = Vec::new();
         for name in ["Vi", "Nunu & Willump", "A champion with a very long name"] {
             cases.push((name, RuneStatus::Idle));
-            cases.push((name, RuneStatus::Imported));
+            cases.push((name, RuneStatus::AlreadySaved));
         }
-        cases.push(("Ahri", RuneStatus::Saved));
         for why in [
             RuneFailure::NotRead,
             RuneFailure::Unfinished,
@@ -668,16 +814,27 @@ mod tests {
             cases.push(("Ahri", RuneStatus::Failed(why)));
         }
         for (name, status) in cases {
+            let pages = Some(vec![page(1, "Electrocute")]);
+            let mut snapshot = with_status(with(own("Dark Harvest"), pages), status);
+            name.clone_into(&mut snapshot.runes.as_mut().unwrap().champion.name);
             // The narrowest window and the default one.
             for width in [320.0, 560.0] {
-                let drawn = testing::draw(&with_runes(name, true, status), [width, 640.0], 1.0);
+                let drawn = testing::draw(&snapshot, [width, 640.0], 1.0);
                 let wrong = drawn.misplaced();
                 assert!(wrong.is_empty(), "{name}, {width}, {status:?}: {wrong:?}");
-                // Cutting the name off is fine, the buttons never.
-                for button in ["Import", "Replace saved"] {
-                    assert!(drawn.texts.iter().any(|t| t.text == button), "{button}");
+                // Cutting the name off is fine, the rest never.
+                for text in ["Import", "Replace", "Recommended by League"] {
+                    assert!(drawn.texts.iter().any(|t| t.text == text), "{text}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn without_runes_to_act_on_there_are_no_buttons() {
+        let texts = texts(&champ_select());
+        for text in ["Save current", "Import", "Replace", "Recommended by League"] {
+            assert_eq!(count(&texts, text), 0, "{text}");
         }
     }
 }

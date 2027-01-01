@@ -14,7 +14,7 @@ use oxward_riot::players::{FORM_GAMES, PlayerInfo, RiotId};
 use oxward_ui::model::{
     Ally, ChampSelect, Champion, ChampionStats, Client, Enemy, Game, GamePlayer, Icon, Item,
     Lookup, Mastery, Phase, Picture, PlayerStats, Position, Rank, RankedQueue, RiotStatus,
-    RuneLine, Side, Snapshot, Source, Team, Timer,
+    RuneList, Side, Snapshot, Source, Team, Timer,
 };
 use serde_json::Value;
 use tracing::debug;
@@ -81,8 +81,8 @@ pub struct State {
     /// What each item costs, and which ones are boots. Empty until the
     /// client's item list is in, then kept like the icons.
     shop: Shop,
-    /// The rune buttons. Never in a replay, which has no client to use them on.
-    runes: Option<RuneLine>,
+    /// The rune pages. Never in a replay, which has no client to ask for them.
+    runes: Option<RuneList>,
     source: Source,
     demo: bool,
 }
@@ -126,8 +126,8 @@ impl State {
         self.shop = shop;
     }
 
-    /// The rune buttons for [`my_champion`](Self::my_champion).
-    pub fn set_runes(&mut self, runes: Option<RuneLine>) {
+    /// The rune pages for [`my_champion`](Self::my_champion).
+    pub fn set_runes(&mut self, runes: Option<RuneList>) {
         self.runes = runes;
     }
 
@@ -308,13 +308,13 @@ impl State {
     }
 
     /// What to ask League's recommended rune pages for. `None` without a
-    /// champion, and on a map League has none for.
+    /// champion.
     pub fn recommended_ask(&self) -> Option<Ask> {
         let has_pages = |map: &i64| perks::RECOMMENDED_MAPS.contains(map);
         Some(Ask {
-            map: self.flow.map().filter(has_pages)?,
             champion: self.my_champion()?,
             role: self.my_row()?.assigned_position.clone(),
+            map: self.flow.map().filter(has_pages),
         })
     }
 
@@ -898,15 +898,15 @@ mod tests {
             })
         };
         state.champ_select(pick(103, "utility"));
-        assert_eq!(state.recommended_ask(), ask("utility", 11));
+        assert_eq!(state.recommended_ask(), ask("utility", Some(11)));
         state.champ_select(pick(103, ""));
         on(&mut state, 12);
-        assert_eq!(state.recommended_ask(), ask("", 12));
+        assert_eq!(state.recommended_ask(), ask("", Some(12)));
         // Arena, and a client that doesn't say: League would answer with the
         // pages for the Rift.
         for map in [30, 0] {
             on(&mut state, map);
-            assert_eq!(state.recommended_ask(), None, "{map}");
+            assert_eq!(state.recommended_ask(), ask("", None), "{map}");
         }
         on(&mut state, 11);
         state.end_champ_select();
@@ -1813,7 +1813,8 @@ mod tests {
                 }
             }
             // The same from the first hover until champ select is over.
-            assert_eq!(asks, [None, Some((56, "jungle".to_owned(), 11)), None]);
+            let asked = Some((56, "jungle".to_owned(), Some(11)));
+            assert_eq!(asks, [None, asked, None]);
         }
 
         /// Every state of a recorded game from its first player list on, with
