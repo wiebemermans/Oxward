@@ -34,8 +34,8 @@ games of one player, with four ways to count the gold:
 | Only when the lead last changed sides | In 4 games minute 4 or earlier, and in one the very last fight, although most of a 6k lead was lost minutes before |
 | `tanh(lead / 6000)`: a big lead counts for less | Never a moment when the winner was more than 2.9k ahead, and in one game the comeback from 6.4k behind |
 
-So start with the last one. Whether a player would name the same moments still
-has to be seen, and ten games say little about the 6000.
+So start with the last one. The player was shown four of its moments and, from
+memory, found them right. Ten games still say little about the 6000.
 
 ### A win-probability model
 
