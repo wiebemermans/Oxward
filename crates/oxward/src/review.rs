@@ -2,7 +2,10 @@
 
 use std::time::Duration;
 
-use oxward_ui::model::{Champion, Moment, Numbers, Objective, Rank, Review, Turn, TurningPoint};
+use oxward_ui::model::{
+    Champion, Chart, Frame, Mark, Marked, Moment, Numbers, Objective, Rank, Review, Tally, Turn,
+    TurningPoint,
+};
 
 use crate::played::{Happened, Has, Played, RankAfter, What};
 use crate::turning_point::turning_point;
@@ -13,6 +16,12 @@ const SUMMONERS_RIFT: i64 = 11;
 /// When to compare you with your lane opponent, besides the end: what sites and
 /// players mostly do.
 const MINUTES: [u32; 2] = [10, 15];
+
+/// Kills that are at most this far apart, in seconds, belong to one fight.
+const SAME_FIGHT: u32 = 15;
+
+/// Fewer kills than this are no fight.
+const FIGHT: usize = 3;
 
 /// `champion` finds the champion with this id.
 pub fn review(played: &Played, champion: impl Fn(i64) -> Option<Champion>) -> Option<Review> {
@@ -43,7 +52,7 @@ pub fn review(played: &Played, champion: impl Fn(i64) -> Option<Champion>) -> Op
             .filter(|_| !played.minutes.is_empty())
             .and_then(champion),
         moments,
-        per_minute: !played.minutes.is_empty(),
+        chart: chart(played),
     })
 }
 
@@ -65,22 +74,92 @@ fn turn(played: &Played) -> Option<TurningPoint> {
         });
     };
     let (start, end) = (played.minutes[from].at, played.minutes[to].at);
+    Some(TurningPoint::Found(Turn {
+        from: whole_minutes(start),
+        to: (to + 1 < lead.len()).then(|| whole_minutes(end)),
+        lead: [lead[from], lead[to]],
+        during: tally(&between(&played.events, start, end)),
+    }))
+}
+
+/// What happened after `start`, up to and including `end`.
+fn between(events: &[Happened], start: u32, end: u32) -> Vec<&Happened> {
     let during = |event: &&Happened| event.at > start && event.at <= end;
-    let events: Vec<&Happened> = played.events.iter().filter(during).collect();
+    events.iter().filter(during).collect()
+}
+
+fn tally(events: &[&Happened]) -> Tally {
     let kills = |ours| {
         let kills = events
             .iter()
             .filter(|e| e.what == What::Kill && e.ours == ours);
         u32::try_from(kills.count()).unwrap_or(0)
     };
-    Some(TurningPoint::Found(Turn {
-        from: whole_minutes(start),
-        to: (to + 1 < lead.len()).then(|| whole_minutes(end)),
-        lead: [lead[from], lead[to]],
+    Tally {
         kills: [kills(true), kills(false)],
-        ours: taken(&events, true),
-        theirs: taken(&events, false),
-    }))
+        ours: taken(events, true),
+        theirs: taken(events, false),
+    }
+}
+
+/// `None` without a timeline.
+fn chart(played: &Played) -> Option<Chart> {
+    let mut frames = Vec::new();
+    let mut marks = fights(&played.events);
+    let mut before = 0;
+    for minute in &played.minutes {
+        let events = between(&played.events, before, minute.at);
+        // One mark for everything of one kind that a team took in a minute.
+        for event in &events {
+            let Some(objective) = objective(event.what) else {
+                continue;
+            };
+            let mark = Mark {
+                at: seconds(event.at),
+                ours: event.ours,
+                what: Marked::Took(objective),
+            };
+            let same = |other: &Mark| {
+                other.ours == mark.ours && other.what == mark.what && other.at > seconds(before)
+            };
+            if !marks.iter().any(same) {
+                marks.push(mark);
+            }
+        }
+        frames.push(Frame {
+            at: seconds(minute.at),
+            lead: minute.lead,
+            since: tally(&events),
+        });
+        before = minute.at;
+    }
+    (!frames.is_empty()).then_some(Chart { frames, marks })
+}
+
+/// The fights, each for the team that had more kills in it. An even one is for
+/// neither, so it isn't in here.
+fn fights(events: &[Happened]) -> Vec<Mark> {
+    let mut kills: Vec<&Happened> = events.iter().filter(|e| e.what == What::Kill).collect();
+    kills.sort_by_key(|kill| kill.at);
+    let together = |a: &&Happened, b: &&Happened| b.at - a.at <= SAME_FIGHT;
+    let fights = kills
+        .chunk_by(together)
+        .filter(|fight| fight.len() >= FIGHT);
+    fights
+        .filter_map(|fight| {
+            let ours = fight.iter().filter(|kill| kill.ours).count();
+            let theirs = fight.len() - ours;
+            (ours != theirs).then(|| Mark {
+                at: seconds(fight[0].at),
+                ours: ours > theirs,
+                what: Marked::Fight(u32::try_from(fight.len()).unwrap_or(u32::MAX)),
+            })
+        })
+        .collect()
+}
+
+fn seconds(seconds: u32) -> Duration {
+    Duration::from_secs(seconds.into())
 }
 
 /// What a team took, the most important first, and how many.
@@ -244,9 +323,11 @@ mod tests {
             from: 3,
             to: Some(6),
             lead: [-1_000, 2_500],
-            kills: [3, 1],
-            ours: vec![(Objective::Baron, 1), (Objective::Tower, 2)],
-            theirs: vec![(Objective::Grub, 2)],
+            during: Tally {
+                kills: [3, 1],
+                ours: vec![(Objective::Baron, 1), (Objective::Tower, 2)],
+                theirs: vec![(Objective::Grub, 2)],
+            },
         };
         assert_eq!(review.turning_point, Some(TurningPoint::Found(expected)));
     }
@@ -291,6 +372,79 @@ mod tests {
     }
 
     #[test]
+    fn the_chart_has_what_happened_in_each_minute() {
+        let mut played = played(true, &[0, -5, 10, 20]);
+        played.events = vec![
+            event(50, What::Kill, true),
+            event(60, What::Grub, false),
+            event(61, What::Grub, false),
+            event(70, What::Grub, false),
+            event(75, What::Grub, true),
+            event(130, What::Tower, true),
+            event(145, What::Tower, true),
+            event(146, What::Kill, false),
+        ];
+        let chart = review(&played, champion).unwrap().chart.unwrap();
+        let frames: Vec<_> = chart
+            .frames
+            .iter()
+            .map(|f| (f.at.as_secs(), f.lead))
+            .collect();
+        assert_eq!(frames, [(0, 0), (60, -500), (120, 1_000), (150, 2_000)]);
+        let since = |place: usize| chart.frames[place].since.clone();
+        assert_eq!(since(0), Tally::default());
+        assert_eq!(since(1).kills, [1, 0]);
+        assert_eq!(since(1).theirs, [(Objective::Grub, 1)]);
+        assert_eq!(since(2).theirs, [(Objective::Grub, 2)]);
+        assert_eq!(since(2).ours, [(Objective::Grub, 1)]);
+        assert_eq!(
+            (since(3).kills, since(3).ours),
+            ([0, 1], vec![(Objective::Tower, 2)])
+        );
+
+        // One mark for everything of one kind in one minute.
+        let marks: Vec<_> = chart
+            .marks
+            .iter()
+            .map(|m| (m.at.as_secs(), m.ours))
+            .collect();
+        assert_eq!(marks, [(60, false), (61, false), (75, true), (130, true)]);
+    }
+
+    #[test]
+    fn a_fight_is_three_kills_close_together() {
+        let fights = |kills: &[(u32, bool)]| -> Vec<(u64, bool, u32)> {
+            let kills = kills.iter().map(|&(at, ours)| event(at, What::Kill, ours));
+            let fights = super::fights(&kills.collect::<Vec<_>>());
+            let fights = fights.iter().map(|mark| match mark.what {
+                Marked::Fight(kills) => (mark.at.as_secs(), mark.ours, kills),
+                Marked::Took(_) => panic!("{mark:?}"),
+            });
+            fights.collect()
+        };
+        assert_eq!(fights(&[]), []);
+        assert_eq!(fights(&[(100, true), (110, true)]), []);
+        // Each at most 15 seconds after the one before, in whatever order.
+        let long = [(130, true), (100, true), (115, false)];
+        assert_eq!(fights(&long), [(100, true, 3)]);
+        assert_eq!(fights(&[(100, true), (115, true), (131, true)]), []);
+        // For who had more kills, and an even one for nobody.
+        let theirs = [(10, true), (11, false), (12, false)];
+        assert_eq!(fights(&theirs), [(10, false, 3)]);
+        let even = [(10, true), (11, false), (12, false), (13, true)];
+        assert_eq!(fights(&even), []);
+        let two = [
+            (10, true),
+            (11, true),
+            (12, true),
+            (40, false),
+            (41, false),
+            (42, false),
+        ];
+        assert_eq!(fights(&two), [(10, true, 3), (40, false, 3)]);
+    }
+
+    #[test]
     fn compares_you_at_ten_and_fifteen_minutes_and_at_the_end() {
         let moments = |frames: usize| -> Vec<(Option<u32>, Option<u32>, Option<u32>)> {
             let played = played(true, &vec![0; frames]);
@@ -330,7 +484,7 @@ mod tests {
             ..played(true, &TURNED)
         };
         let review = review(&bare, champion).unwrap();
-        assert!(!review.per_minute);
+        assert_eq!(review.chart, None);
         // Oxward knows who it was, but has no numbers to put next to yours.
         assert_eq!((bare.opponent, review.opponent), (Some(28), None));
         let end = Moment {
@@ -358,7 +512,7 @@ mod tests {
             ..played(false, &TURNED)
         };
         let shown = review(&ranked, champion).unwrap();
-        assert!(!shown.won && shown.per_minute);
+        assert!(!shown.won && shown.chart.is_some());
         assert_eq!(shown.champion.name, "Champion 57");
         assert_eq!(shown.opponent.unwrap().name, "Champion 28");
         assert_eq!(shown.length, Duration::from_secs(510));

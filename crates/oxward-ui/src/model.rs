@@ -513,9 +513,9 @@ pub struct Review {
     pub opponent: Option<Champion>,
     /// What you had at some minutes, and last at the end of the game.
     pub moments: Vec<Moment>,
-    /// Whether the client knows what happened per minute. Without that there
+    /// `None` when the client doesn't know what happened per minute. Then there
     /// are only the numbers at the end.
-    pub per_minute: bool,
+    pub chart: Option<Chart>,
 }
 
 /// When a game turned.
@@ -538,11 +538,51 @@ pub struct Turn {
     /// How much gold your team was ahead before and after it. Negative when it
     /// was behind.
     pub lead: [i64; 2],
+    pub during: Tally,
+}
+
+/// What both teams did in some part of a game.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
     /// Your team's kills, and those of the other.
     pub kills: [u32; 2],
     /// What both teams took, the most important first, and how many.
     pub ours: Vec<(Objective, u32)>,
     pub theirs: Vec<(Objective, u32)>,
+}
+
+/// The gold lead of your team over a game, with what happened in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Chart {
+    /// One at the start, one after every minute and one at the end.
+    pub frames: Vec<Frame>,
+    pub marks: Vec<Mark>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Frame {
+    /// Since the start of the game.
+    pub at: Duration,
+    /// How much gold your team is ahead. Negative when it is behind.
+    pub lead: i64,
+    /// What happened since the frame before.
+    pub since: Tally,
+}
+
+/// Something worth a place on the chart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mark {
+    pub at: Duration,
+    /// Whether it was good for your team.
+    pub ours: bool,
+    pub what: Marked,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Marked {
+    Took(Objective),
+    /// A fight that this team won, and how many kills there were in all.
+    Fight(u32),
 }
 
 /// Something big that a team took, the most important first.

@@ -192,21 +192,25 @@ pub fn lead_change([before, after]: [i64; 2]) -> String {
     }
 }
 
+pub fn objective(objective: Objective) -> &'static str {
+    match objective {
+        Objective::Baron => "Baron",
+        Objective::Elder => "elder dragon",
+        Objective::Inhibitor => "inhibitor",
+        Objective::Dragon => "dragon",
+        Objective::Herald => "Herald",
+        Objective::Tower => "tower",
+        Objective::Grub => "grub",
+        Objective::Monster => "big monster",
+    }
+}
+
 /// `dragon, 2 towers`.
 pub fn objectives(taken: &[(Objective, u32)]) -> String {
     let names: Vec<String> = taken
         .iter()
         .map(|(objective, count)| {
-            let name = match objective {
-                Objective::Baron => "Baron",
-                Objective::Elder => "elder dragon",
-                Objective::Inhibitor => "inhibitor",
-                Objective::Dragon => "dragon",
-                Objective::Herald => "Herald",
-                Objective::Tower => "tower",
-                Objective::Grub => "grub",
-                Objective::Monster => "big monster",
-            };
+            let name = self::objective(*objective);
             match count {
                 0 | 1 => name.to_owned(),
                 _ => format!("{count} {name}s"),

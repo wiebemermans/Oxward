@@ -20,6 +20,10 @@ const ROUNDING: f32 = 0.5;
 pub struct Drawn {
     pub texts: Vec<Text>,
     pub icons: Vec<Icon>,
+    /// The round marks, such as a fight on the chart of a game.
+    pub dots: Vec<Dot>,
+    /// Around each line with corners in it, such as the lead on that chart.
+    pub lines: Vec<Place>,
     /// How many icons were copied into the atlas over all the frames.
     pub uploads: usize,
 }
@@ -30,7 +34,8 @@ impl Drawn {
     pub fn misplaced(&self) -> Vec<String> {
         let texts = self.texts.iter().map(|t| (t.text.as_str(), t.place));
         let icons = self.icons.iter().map(|icon| ("an icon", icon.place));
-        let things: Vec<(&str, Place)> = texts.chain(icons).collect();
+        let dots = self.dots.iter().map(|dot| ("a dot", dot.place));
+        let things: Vec<(&str, Place)> = texts.chain(icons).chain(dots).collect();
         let mut found = Vec::new();
         for (i, (a, at)) in things.iter().enumerate() {
             if !at.inside {
@@ -63,6 +68,14 @@ pub struct Icon {
     /// Red, green, blue and alpha that the icon is multiplied with; all 255
     /// for an icon at full strength.
     pub tint: [u8; 4],
+}
+
+/// One dot on screen.
+#[derive(Clone, Debug)]
+pub struct Dot {
+    pub place: Place,
+    /// Red, green, blue and alpha.
+    pub color: [u8; 4],
 }
 
 /// Where something is, in points from the window's top left.
@@ -98,6 +111,16 @@ impl Place {
 /// Draws `snapshot` the way the window does, in a window of `size` points with
 /// `scale` pixels per point, on the dark theme.
 pub fn draw(snapshot: &Snapshot, size: [f32; 2], scale: f32) -> Drawn {
+    draw_with_mouse(snapshot, size, scale, None)
+}
+
+/// [`draw`] with the mouse at some place in the window.
+pub fn draw_with_mouse(
+    snapshot: &Snapshot,
+    size: [f32; 2],
+    scale: f32,
+    mouse: Option<[f32; 2]>,
+) -> Drawn {
     let ctx = egui::Context::default();
     style::apply(&ctx, Theme::Dark);
     let mut textures = Textures::default();
@@ -105,8 +128,10 @@ pub fn draw(snapshot: &Snapshot, size: [f32; 2], scale: f32) -> Drawn {
     let mut drawn = Drawn::default();
     for _ in 0..FRAMES {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
+        let moved = mouse.map(|[x, y]| egui::Event::PointerMoved(egui::pos2(x, y)));
         let mut input = egui::RawInput {
             screen_rect: Some(screen),
+            events: moved.into_iter().collect(),
             ..egui::RawInput::default()
         };
         input
@@ -129,6 +154,8 @@ pub fn draw(snapshot: &Snapshot, size: [f32; 2], scale: f32) -> Drawn {
             .count();
         drawn.texts.clear();
         drawn.icons.clear();
+        drawn.dots.clear();
+        drawn.lines.clear();
         for clipped in &output.shapes {
             collect(&clipped.shape, clipped.clip_rect, &mut drawn);
         }
@@ -137,7 +164,7 @@ pub fn draw(snapshot: &Snapshot, size: [f32; 2], scale: f32) -> Drawn {
     drawn
 }
 
-/// Adds the text and the icons in `shape` to `drawn`.
+/// Adds what there is to see in `shape` to `drawn`.
 pub(crate) fn collect(shape: &Shape, clip: egui::Rect, drawn: &mut Drawn) {
     match shape {
         Shape::Vec(shapes) => {
@@ -150,6 +177,15 @@ pub(crate) fn collect(shape: &Shape, clip: egui::Rect, drawn: &mut Drawn) {
             place: Place::new(shape.rect, clip),
             tint: shape.fill.to_array(),
         }),
+        Shape::Circle(circle) => drawn.dots.push(Dot {
+            place: Place::new(circle.visual_bounding_rect(), clip),
+            color: circle.fill.to_array(),
+        }),
+        Shape::Path(path) if !path.closed => {
+            drawn
+                .lines
+                .push(Place::new(path.visual_bounding_rect(), clip));
+        }
         Shape::Text(shape) => {
             let galley = &shape.galley;
             let text: String = galley

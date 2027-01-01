@@ -1,11 +1,12 @@
-//! The look back at a game that is over: when it turned, and you next to your
-//! lane opponent.
+//! The look back at a game that is over: when it turned, the gold lead (see
+//! [`chart`]), and you next to your lane opponent.
 
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{self, Align, Color32, FontSelection, RichText, Ui};
 
+use crate::chart;
 use crate::format;
-use crate::model::{Missing, Moment, Numbers, Review, Turn, TurningPoint};
+use crate::model::{Missing, Moment, Numbers, Review, Tally, Turn, TurningPoint};
 use crate::place::{Block, number, number_color, text};
 use crate::player;
 use crate::style;
@@ -29,12 +30,17 @@ const DIFFERENCE_WIDTH: f32 = 46.0;
 const ROW: f32 = 20.0;
 const HEAD: f32 = 16.0;
 
+/// What is above and below the chart in a game with everything, so that the
+/// chart can have the rest of the window.
+const BESIDE_THE_CHART: f32 = 190.0;
+
 pub fn show(ui: &mut Ui, review: &Review, missing: Option<Missing>, pictures: &mut Pictures) {
     if let Some(missing) = missing {
         note(ui, format::missing(missing, true));
     }
     header(ui, review, pictures);
     ui.separator();
+    let room = ui.available_height() - BESIDE_THE_CHART;
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -42,7 +48,14 @@ pub fn show(ui: &mut Ui, review: &Review, missing: Option<Missing>, pictures: &m
                 turned(ui, turning_point);
                 ui.separator();
             }
-            if !review.per_minute {
+            if let Some(chart) = &review.chart {
+                let turn = match &review.turning_point {
+                    Some(TurningPoint::Found(turn)) => Some(turn),
+                    _ => None,
+                };
+                chart::show(ui, chart, turn, room);
+                ui.separator();
+            } else {
                 player::weak_line(ui, "No minute-by-minute data for this game.");
                 ui.add_space(4.0);
             }
@@ -145,8 +158,13 @@ fn when(turn: &Turn) -> String {
 
 /// `Kills 5-1. Yours: dragon, tower. Theirs: 2 grubs.`
 fn happened(turn: &Turn) -> String {
-    let mut text = format!("Kills {}-{}.", turn.kills[0], turn.kills[1]);
-    for (whose, taken) in [("Yours", &turn.ours), ("Theirs", &turn.theirs)] {
+    let Tally {
+        kills: [ours, theirs],
+        ours: yours,
+        theirs: others,
+    } = &turn.during;
+    let mut text = format!("Kills {ours}-{theirs}.");
+    for (whose, taken) in [("Yours", yours), ("Theirs", others)] {
         if !taken.is_empty() {
             text = format!("{text} {whose}: {}.", format::objectives(taken));
         }
@@ -243,7 +261,8 @@ mod tests {
     use std::time::Duration;
 
     use crate::model::{
-        self, Champion, Client, Game, GamePlayer, Objective, Phase, Rank, Side, Snapshot, Team,
+        self, Champion, Chart, Client, Frame, Game, GamePlayer, Mark, Marked, Objective, Phase,
+        Rank, Side, Snapshot, Team,
     };
     use crate::testing::{Drawn, draw};
 
@@ -269,6 +288,57 @@ mod tests {
         })
     }
 
+    /// The lead of a real game, in hundreds.
+    const LEAD: [i64; 25] = [
+        0, 0, 1, -3, 2, -6, -11, -10, -9, -12, -13, -7, -13, 4, 18, 19, 24, 28, 39, 57, 64, 60, 74,
+        109, 109,
+    ];
+
+    /// A chart of this many minutes and a few seconds, with this lead spread
+    /// over it, and something going on in every minute.
+    fn chart(length: u32, lead: &[i64]) -> Chart {
+        let all = [
+            Objective::Dragon,
+            Objective::Tower,
+            Objective::Grub,
+            Objective::Inhibitor,
+            Objective::Baron,
+            Objective::Herald,
+            Objective::Elder,
+        ];
+        let at = |minute: u32| Duration::from_secs(u64::from(minute) * 60);
+        let took = |minute: u32| all[minute as usize % all.len()];
+        let mark = |minute: u32, ours, what| Mark {
+            at: at(minute) + Duration::from_secs(30),
+            ours,
+            what,
+        };
+        let big = lead.iter().any(|lead| *lead > 1_000);
+        let mut frames: Vec<Frame> = (0..=length + 1)
+            .map(|minute| Frame {
+                at: at(minute),
+                lead: lead[minute as usize % lead.len()] * if big { 1 } else { 100 },
+                since: Tally {
+                    kills: [4, 1],
+                    ours: vec![(took(minute), 1)],
+                    theirs: vec![(took(minute + 1), 2)],
+                },
+            })
+            .collect();
+        frames.last_mut().unwrap().at = at(length) + Duration::from_secs(15);
+        let marks = (1..length).flat_map(|minute| {
+            [
+                mark(minute, true, Marked::Took(took(minute))),
+                mark(minute, false, Marked::Took(took(minute + 1))),
+                mark(minute, minute % 2 == 0, Marked::Fight(3 + minute % 4)),
+            ]
+        });
+        Chart {
+            frames,
+            marks: marks.collect(),
+        }
+    }
+
     /// A ranked game that turned at minute 12.
     fn review() -> Review {
         let moment = |minute, you, them| Moment { minute, you, them };
@@ -291,9 +361,11 @@ mod tests {
                 from: 12,
                 to: Some(15),
                 lead: [-1_289, 1_879],
-                kills: [5, 1],
-                ours: vec![(Objective::Dragon, 1), (Objective::Tower, 1)],
-                theirs: vec![],
+                during: Tally {
+                    kills: [5, 1],
+                    ours: vec![(Objective::Dragon, 1), (Objective::Tower, 1)],
+                    theirs: vec![],
+                },
             })),
             opponent: Some(champion(28, "Evelynn")),
             moments: vec![
@@ -313,7 +385,7 @@ mod tests {
                     numbers(9_333, 10_700, 159),
                 ),
             ],
-            per_minute: true,
+            chart: Some(chart(23, &LEAD)),
         }
     }
 
@@ -350,9 +422,11 @@ mod tests {
                 from: 59,
                 to: None,
                 lead: [14_200, -12_900],
-                kills: [12, 18],
-                ours: many(2),
-                theirs: many(3),
+                during: Tally {
+                    kills: [12, 18],
+                    ours: many(2),
+                    theirs: many(3),
+                },
             })),
             opponent: Some(champion(136, "Aurelion Sol")),
             moments: vec![
@@ -360,7 +434,7 @@ mod tests {
                 moment(Some(15), small, big),
                 moment(None, big, small),
             ],
-            per_minute: true,
+            chart: Some(chart(62, &[0, 14_200, -12_900])),
         }
     }
 
@@ -554,6 +628,8 @@ mod tests {
         }
         // Over before the fifteenth minute.
         alone.moments[1].you = None;
+        // It has numbers with a sign as well.
+        alone.chart = None;
         let shown = shown(&snapshot(alone));
         assert!(shown.contains(&"You".to_owned()));
         let dashes = shown.iter().filter(|text| *text == "–").count();
@@ -579,7 +655,7 @@ mod tests {
                 }),
                 them: None,
             }],
-            per_minute: false,
+            chart: None,
             ..review()
         };
         let snapshot = snapshot(bare);
