@@ -204,5 +204,7 @@ mod tests {
         assert_eq!(shown(2), (175, "0-0  -dragon +horde".to_owned()));
         let buildings = "0-0  +tower_building -inhibitor_building";
         assert_eq!(shown(3), (275, buildings.to_owned()));
+        // The same kill, as the other team sees it.
+        assert_eq!(happened(&timeline.frames[1], &game, 200), "0-1");
     }
 }
