@@ -26,50 +26,13 @@ Every phase keeps two promises:
 - **Phase 1:** solid base (reconnects, pinned certificate, recorder, CI)
 - **Phase 2:** Riot API (rank, mastery, form, win rate over 15 games)
 - **Phase 3:** native window, tray and settings
+- **Phase 4:** live game panel, for a second screen. What stays out of it: enemy
+  cooldown timers, jungle timers, anything the game doesn't show you
 
 - [ ] Left from phase 1: a full day of normal play (queue, dodge, games, client
       restarts) without a crash or a stale view
 
-## Phase 4: Live game panel (now)
-
-From the game's own
-[Live Client Data API](https://developer.riotgames.com/docs/lol#game-client-api)
-(`https://127.0.0.1:2999`).
-
-- [x] Client for the API (`live`), and the recorder records it
-- [x] Ground work: champion aliases, item icons, all icons on one texture
-- [x] Record a normal game
-- [x] Record a game with "Hide other players' names" on
-      ([what it showed](recording.md#what-the-recordings-showed))
-- [x] Review the recordings and commit them as fixtures
-- [x] The running game in `State`, polled from the API; `--terminal` prints it
-- [x] Panel: players with rank, mastery and form, level, score, items and what
-      those cost, only as far as the in-game scoreboard shows them
-- [x] Compare with Tab in a real game: the API gave nothing about an enemy that
-      Tab didn't show, but its CS is wrong
-      ([details](recording.md#the-api-next-to-the-tab-scoreboard))
-- [x] Check that the client's champ select shows the names Oxward shows, with
-      "Hide other players' names" on
-- [x] Switches automatically when the game phase is `InProgress`
-- [x] Bug: bans didn't show in a draft champ select
-- [x] Review the code of the live panel before merging `phase-4`
-- [x] Check the panel in a real game: a ranked flex game on 2026-12-26 with all
-      ten ranks, the same as Tab except for the CS
-      ([details](recording.md#the-api-next-to-the-tab-scoreboard)), at
-      [38 MB](measurements.md#with-the-live-panel)
-- [x] What that game showed: a solo rank for who has no flex rank, and a wider and
-      calmer panel, with recent games only in champ select
-- [x] Play a game on top lane: your own jungler's CS is right, so only the enemy
-      jungler's still has a `+`
-      ([details](recording.md#the-api-next-to-the-tab-scoreboard))
-- [x] See the calmer panel in a real game: it reads well
-
-**Not allowed:** enemy cooldown timers, jungle timers, anything the game doesn't
-show you.
-
-## Phase 5: Builds, runes and item sets
-
-Doesn't depend on phase 4.
+## Phase 5: Builds, runes and item sets (now)
 
 - [ ] Decide where builds come from: a script that samples matches each patch
       (the favourite, see [riot-api.md](riot-api.md#storing-matches)), or
@@ -77,14 +40,14 @@ Doesn't depend on phase 4.
 - [x] Save the selected rune page per champion and import it again, with two
       buttons in champ select
 - [x] Try those buttons in a real champ select
-- [ ] Suggest runes for your champion and role in champ select, with the same
-      Import button. Matters most to new players. Less urgent than it was, as
-      League now recommends runes itself, so it has to add something to that:
-      a few common pages side by side, with how many games each was played in.
-      Needs the build data above; first check whether the client's own
-      recommendations can be read, which would need no data at all
-- [ ] Import an item set (`/lol-item-sets/...`)
-- [ ] Champion and item data from Data Dragon, cached per patch
+- [x] Show the pages League itself recommends for your champion and role in
+      champ select, with the same Import button. Matters most to new players
+- [x] Try those in a real champ select
+- [ ] Show how many games each of those pages was played in. League doesn't say,
+      so that is what Oxward can add to it. Needs the build data above
+- [ ] Import an item set (`/lol-item-sets/...`). Needs the build data above too:
+      League already keeps your own sets per champion, so saving those again
+      adds nothing
 
 **Not allowed:** Augment and Arena item win rates. Choosing for the player:
 show several options, and import only after a click.

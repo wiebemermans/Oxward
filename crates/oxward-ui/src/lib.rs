@@ -13,6 +13,7 @@ mod icon;
 pub mod model;
 mod player;
 mod resize_watch;
+mod runes;
 mod screens;
 pub mod settings;
 mod style;

@@ -98,6 +98,28 @@ frame goes to the graphics card in 5 pieces instead of 43.
 with 600 player lists took some 45 MB more than a normal one, which looks like a
 leak in the panel but isn't.
 
+## With the recommended rune pages
+
+Release build, 2027-01-01, the default window on a 100 % screen and a fake client
+without icons, hovering another champion every 70 ms:
+
+| Champ select | Memory after 360 champions | CPU per champion |
+| --- | --- | --- |
+| On a map without recommended pages | 30.8 MB | 5 ms |
+| With them | 31.8 MB | 7 ms |
+
+Both start at 22 MB and level off after some 270 champions: that is the upload
+buffer from above filling up. The two requests per champion are 0.4 ms of the CPU
+time.
+
+The first version took 22 ms per champion. It published a snapshot for the new
+champion and another one for its pages a few milliseconds later, so the window drew
+twice in a row; the second time the driver probably waits for the screen. Now the
+backend gives the client 50 ms to answer first.
+
+The CPU time comes from `QueryProcessCycleTime`. What Windows normally reports goes
+in steps of 16 ms, too coarse for this.
+
 ## How to measure
 
 ```powershell

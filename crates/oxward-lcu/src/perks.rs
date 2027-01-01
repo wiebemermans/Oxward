@@ -1,5 +1,5 @@
-//! Rune pages: reading the selected one, and putting Oxward's page into the
-//! client.
+//! Rune pages: reading the selected one, those League recommends, and putting
+//! Oxward's page into the client.
 //!
 //! Oxward keeps at most one page of its own and never touches another. The
 //! name is the contract: a page whose name starts with [`OWN_PREFIX`] is
@@ -18,6 +18,11 @@ pub const OWN_PREFIX: &str = "Oxward: ";
 const PAGES_PATH: &str = "/lol-perks/v1/pages";
 const CURRENT_PATH: &str = "/lol-perks/v1/currentpage";
 const INVENTORY_PATH: &str = "/lol-perks/v1/inventory";
+const STYLES_PATH: &str = "/lol-perks/v1/styles";
+
+/// The maps League has recommended pages for: Summoner's Rift and the Howling
+/// Abyss. For any other map it answers with those of the Rift.
+pub const RECOMMENDED_MAPS: [i64; 2] = [11, 12];
 
 /// What is on a rune page, apart from its name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -145,6 +150,65 @@ where
     Ok(Option::deserialize(deserializer)?.unwrap_or_default())
 }
 
+/// A page that League recommends for a champion.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RecommendedPage {
+    /// The role it is for, such as `UTILITY`, which isn't always the one asked
+    /// for; `NONE` on the Howling Abyss.
+    #[serde(deserialize_with = "or_default")]
+    pub position: String,
+    #[serde(deserialize_with = "or_default")]
+    pub primary_perk_style_id: i64,
+    #[serde(deserialize_with = "or_default")]
+    pub secondary_perk_style_id: i64,
+    /// The runes and the stat shards, in the order of [`Runes::perks`].
+    #[serde(deserialize_with = "or_default")]
+    pub perks: Vec<Perk>,
+}
+
+impl RecommendedPage {
+    /// The runes on this page; `None` when something is missing.
+    pub fn runes(&self) -> Option<Runes> {
+        Runes::new(
+            self.primary_perk_style_id,
+            self.secondary_perk_style_id,
+            self.perks.iter().map(|perk| perk.id).collect(),
+        )
+    }
+}
+
+/// A rune or a stat shard.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Perk {
+    #[serde(deserialize_with = "or_default")]
+    pub id: i64,
+    #[serde(deserialize_with = "or_default")]
+    pub name: String,
+    /// The tree it belongs to. Says nothing for a stat shard.
+    #[serde(deserialize_with = "or_default")]
+    pub style_id: i64,
+    #[serde(deserialize_with = "or_default")]
+    slot_type: String,
+}
+
+impl Perk {
+    pub fn is_shard(&self) -> bool {
+        self.slot_type == "kStatMod"
+    }
+}
+
+/// A tree of runes, such as Domination.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Style {
+    #[serde(deserialize_with = "or_default")]
+    pub id: i64,
+    #[serde(deserialize_with = "or_default")]
+    pub name: String,
+}
+
 /// What [`import`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Imported {
@@ -170,6 +234,40 @@ pub async fn pages(client: &LcuClient) -> Result<Vec<Page>> {
 /// The page that is selected in the client, also in champ select.
 pub async fn current(client: &LcuClient) -> Result<Page> {
     client.get(CURRENT_PATH).await
+}
+
+/// The trees of runes.
+pub async fn styles(client: &LcuClient) -> Result<Vec<Style>> {
+    client.get(STYLES_PATH).await
+}
+
+/// The pages League recommends for `champion`: mostly three, sometimes fewer
+/// or none, and now and then the same one twice.
+///
+/// `position` is what champ select calls the role: `utility`, or empty
+/// without one. When the champion isn't played there, League answers with the
+/// pages for its main role, so look at [`RecommendedPage::position`]. `map` is
+/// one of [`RECOMMENDED_MAPS`].
+pub async fn recommended(
+    client: &LcuClient,
+    champion: i64,
+    position: &str,
+    map: i64,
+) -> Result<Vec<RecommendedPage>> {
+    // In capitals, or League takes it for a role it doesn't know and answers
+    // with the main role, without a word. An empty one is a 400.
+    let position = match position.to_ascii_uppercase().as_str() {
+        "TOP" => "TOP",
+        "JUNGLE" => "JUNGLE",
+        "MIDDLE" => "MIDDLE",
+        "BOTTOM" => "BOTTOM",
+        "UTILITY" => "UTILITY",
+        _ => "NONE",
+    };
+    let path = format!(
+        "/lol-perks/v1/recommended-pages/champion/{champion}/position/{position}/map/{map}"
+    );
+    client.get(&path).await
 }
 
 /// Puts `page` into the client in place of Oxward's earlier page, or as a new

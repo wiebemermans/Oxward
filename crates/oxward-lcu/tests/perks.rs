@@ -2,7 +2,7 @@
 //! wrong page can't be undone, so every test compares the complete list of
 //! requests: that also shows what was not sent.
 
-use oxward_lcu::perks::{self, Imported, NewPage, Page, Runes};
+use oxward_lcu::perks::{self, Imported, NewPage, Page, RecommendedPage, Runes};
 use oxward_lcu::{Credentials, Error, LcuClient};
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
@@ -452,6 +452,119 @@ async fn the_selected_page_gives_its_runes() {
 
     assert_eq!(page.runes(), Some(runes()));
     assert_requests(&server, &[("GET", CURRENT)]).await;
+}
+
+const RECOMMENDED: &str = "/lol-perks/v1/recommended-pages/champion/1/position";
+
+/// A recommended page in the client's shape, with fields Oxward doesn't use.
+fn recommended_page() -> Value {
+    let perk = |id: i64, name: &str, style: i64, slot: &str| {
+        json!({"id": id, "name": name, "styleId": style, "slotType": slot,
+               "iconPath": "/x.png", "longDesc": "..."})
+    };
+    json!({
+        "position": "UTILITY", "isDefaultPosition": false,
+        "primaryPerkStyleId": 8000, "secondaryPerkStyleId": 8100,
+        "keystone": perk(1, "First", 8000, "kKeyStone"),
+        "perks": [
+            perk(1, "First", 8000, "kKeyStone"),
+            perk(2, "Second", 8100, "kMixedRegularSplashable"),
+            perk(3, "Third", 8400, "kStatMod"),
+        ],
+        "recommendationId": "2026-11-30.1", "summonerSpellIds": [4, 14],
+    })
+}
+
+/// League only knows roles in capitals. Anything else gets the pages of the
+/// champion's main role, without an error.
+#[tokio::test]
+async fn recommended_pages_are_asked_for_with_the_role_in_capitals() {
+    for (position, asked) in [
+        ("top", "TOP"),
+        ("jungle", "JUNGLE"),
+        ("middle", "MIDDLE"),
+        ("bottom", "BOTTOM"),
+        ("utility", "UTILITY"),
+        ("UTILITY", "UTILITY"),
+        // No roles, as in ARAM, and one this version doesn't know.
+        ("", "NONE"),
+        ("none", "NONE"),
+        ("../pages", "NONE"),
+    ] {
+        let server = MockServer::start().await;
+        let at = format!("{RECOMMENDED}/{asked}/map/11");
+        reply(&server, "GET", &at, ok(json!([recommended_page()]))).await;
+
+        let pages = perks::recommended(&client_for(&server), 1, position, 11).await;
+
+        assert_eq!(pages.unwrap().len(), 1, "{position:?}");
+        assert_requests(&server, &[("GET", &at)]).await;
+    }
+}
+
+#[tokio::test]
+async fn a_recommended_page_gives_its_runes_in_order() {
+    let server = MockServer::start().await;
+    let at = format!("{RECOMMENDED}/UTILITY/map/11");
+    reply(&server, "GET", &at, ok(json!([recommended_page()]))).await;
+
+    let pages = perks::recommended(&client_for(&server), 1, "utility", 11).await;
+
+    let page = &pages.unwrap()[0];
+    assert_eq!(page.position, "UTILITY");
+    assert_eq!(page.runes(), Some(runes()));
+    let perks: Vec<_> = page
+        .perks
+        .iter()
+        .map(|p| (p.name.as_str(), p.style_id, p.is_shard()))
+        .collect();
+    assert_eq!(
+        perks,
+        [
+            ("First", 8000, false),
+            ("Second", 8100, false),
+            ("Third", 8400, true)
+        ]
+    );
+}
+
+#[test]
+fn a_recommended_page_with_something_missing_has_no_runes() {
+    for field in ["primaryPerkStyleId", "secondaryPerkStyleId", "perks"] {
+        let mut page = recommended_page();
+        page[field] = Value::Null;
+        let page: RecommendedPage = serde_json::from_value(page).unwrap();
+        assert_eq!(page.runes(), None, "{field}");
+    }
+    let mut page = recommended_page();
+    page["perks"][1] = json!({"id": null, "name": null, "styleId": null, "slotType": null});
+    let page: RecommendedPage = serde_json::from_value(page).unwrap();
+    assert_eq!(page.runes(), None);
+    assert_eq!(
+        serde_json::from_value::<RecommendedPage>(json!({}))
+            .unwrap()
+            .runes(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn the_trees_have_a_name() {
+    let server = MockServer::start().await;
+    let trees = json!([
+        {"id": 8100, "name": "Domination", "slots": [{"perks": [1]}], "idName": "domination"},
+        {"id": null, "name": null},
+        {},
+    ]);
+    reply(&server, "GET", "/lol-perks/v1/styles", ok(trees)).await;
+
+    let styles = perks::styles(&client_for(&server)).await.unwrap();
+
+    assert_eq!(
+        (styles[0].id, styles[0].name.as_str()),
+        (8100, "Domination")
+    );
+    assert_eq!(styles.len(), 3);
 }
 
 #[test]

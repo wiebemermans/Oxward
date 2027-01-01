@@ -3,46 +3,64 @@
 //! ```text
 //! cargo run -p oxward-lcu --example rune_page -- list
 //! cargo run -p oxward-lcu --example rune_page -- current
+//! cargo run -p oxward-lcu --example rune_page -- recommended 103 middle 11
 //! cargo run -p oxward-lcu --example rune_page -- test
 //! cargo run -p oxward-lcu --example rune_page -- remove
 //! ```
 //!
-//! `list` shows the pages, `current` the runes on the selected one, `test` puts "Oxward: test" in the client with the
-//! client's own default runes, and `remove` takes Oxward's page away again.
+//! `list` shows the pages, `current` the runes on the selected one,
+//! `recommended` the pages League recommends for a champion (its id), a role
+//! and a map (11 for the Rift, 12 for ARAM), `test` puts "Oxward: test" in the
+//! client with the client's own default runes, and `remove` takes Oxward's page
+//! away again. Only `test` and `remove` change anything.
+//!
 //! `list` and `current` print the names of your pages; don't paste them in an
 //! issue.
 
 use std::process::ExitCode;
 
-use oxward_lcu::perks::{self, Imported, NewPage, Page, Runes};
+use oxward_lcu::perks::{self, Imported, NewPage, Page, RecommendedPage, Runes};
 use oxward_lcu::{Credentials, Error, LcuClient};
 use serde::Deserialize;
 
 const STYLES_PATH: &str = "/lol-perks/v1/styles";
 
-const USAGE: &str = "usage: rune_page <list|current|test|remove>
+const USAGE: &str = "usage: rune_page <list|current|recommended|test|remove>
   list    show the rune pages
   current show the selected page and its runes
+  recommended <champion id> <role> <map id>
+          show the pages League recommends, such as for 103 middle 11
   test    add the page \"Oxward: test\", in place of Oxward's earlier one
   remove  delete Oxward's own page";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Command {
     List,
     Current,
+    Recommended {
+        champion: i64,
+        role: String,
+        map: i64,
+    },
     Test,
     Remove,
 }
 
-fn parse(mut args: impl Iterator<Item = String>) -> Option<Command> {
-    let command = match args.next()?.as_str() {
-        "list" => Command::List,
-        "current" => Command::Current,
-        "test" => Command::Test,
-        "remove" => Command::Remove,
+fn parse(args: impl Iterator<Item = String>) -> Option<Command> {
+    let args: Vec<String> = args.collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    Some(match args[..] {
+        ["list"] => Command::List,
+        ["current"] => Command::Current,
+        ["recommended", champion, role, map] => Command::Recommended {
+            champion: champion.parse().ok()?,
+            role: role.to_owned(),
+            map: map.parse().ok()?,
+        },
+        ["test"] => Command::Test,
+        ["remove"] => Command::Remove,
         _ => return None,
-    };
-    args.next().is_none().then_some(command)
+    })
 }
 
 /// A rune style, as far as a test page needs it.
@@ -78,6 +96,15 @@ fn line(page: &Page) -> String {
     format!("{} ({editable}{owner})", page.name)
 }
 
+fn recommended_line(page: &RecommendedPage) -> String {
+    let names: Vec<&str> = page.perks.iter().map(|p| p.name.as_str()).collect();
+    let note = match page.runes() {
+        Some(_) => "",
+        None => " (not complete, so Oxward leaves it out)",
+    };
+    format!("{}: {}{note}", page.position, names.join(", "))
+}
+
 async fn run(command: Command) -> Result<ExitCode, Error> {
     let client = LcuClient::new(Credentials::discover()?)?;
     match command {
@@ -96,6 +123,19 @@ async fn run(command: Command) -> Result<ExitCode, Error> {
             match page.runes() {
                 Some(runes) => println!("{runes:?}"),
                 None => println!("The page isn't finished, so Oxward can't save it."),
+            }
+        }
+        Command::Recommended {
+            champion,
+            role,
+            map,
+        } => {
+            let pages = perks::recommended(&client, champion, &role, map).await?;
+            if pages.is_empty() {
+                println!("League recommends nothing here.");
+            }
+            for page in &pages {
+                println!("{}", recommended_line(page));
             }
         }
         Command::Test => {
@@ -164,6 +204,15 @@ mod tests {
         assert_eq!(parsed(&[]), None);
         assert_eq!(parsed(&["delete"]), None);
         assert_eq!(parsed(&["remove", "all"]), None);
+
+        let ahri = Command::Recommended {
+            champion: 103,
+            role: "middle".to_owned(),
+            map: 11,
+        };
+        assert_eq!(parsed(&["recommended", "103", "middle", "11"]), Some(ahri));
+        assert_eq!(parsed(&["recommended", "Ahri", "middle", "11"]), None);
+        assert_eq!(parsed(&["recommended", "103"]), None);
     }
 
     fn page_from(styles: Value) -> Option<Value> {
@@ -195,6 +244,22 @@ mod tests {
                 "selectedPerkIds": [5, 6],
                 "current": true,
             }))
+        );
+    }
+
+    #[test]
+    fn a_recommended_page_that_is_not_complete_says_so() {
+        let page = |sub: i64| -> RecommendedPage {
+            serde_json::from_value(json!({
+                "position": "MIDDLE", "primaryPerkStyleId": 1, "secondaryPerkStyleId": sub,
+                "perks": [{"id": 1, "name": "One"}, {"id": 2, "name": "Two"}],
+            }))
+            .unwrap()
+        };
+        assert_eq!(recommended_line(&page(2)), "MIDDLE: One, Two");
+        assert_eq!(
+            recommended_line(&page(0)),
+            "MIDDLE: One, Two (not complete, so Oxward leaves it out)"
         );
     }
 

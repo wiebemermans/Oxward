@@ -1,5 +1,6 @@
-//! The two rune buttons of champ select: saving the client's selected page for
-//! a champion, and putting the saved one back into the client.
+//! The rune buttons of champ select: saving the client's selected page for a
+//! champion, and putting the saved one, or one that League recommends, into the
+//! client.
 //!
 //! The requests run in a task of their own, one at a time, so a slow client
 //! never holds up the backend.
@@ -9,8 +10,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use oxward_lcu::LcuClient;
-use oxward_lcu::perks::{self, Imported, NewPage, Page};
-use oxward_ui::model::{Champion, RuneFailure, RuneLine, RuneStatus};
+use oxward_lcu::perks::{self, Imported, NewPage, Page, Runes};
+use oxward_ui::model::{Champion, RecommendedPage, RuneFailure, RuneLine, RuneStatus};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
@@ -51,7 +52,7 @@ impl RunePages {
     /// Saves the page that is selected in the client for `champion`. Ignored
     /// while an earlier click is being carried out.
     ///
-    /// Needs a running tokio runtime, as does [`import`](Self::import).
+    /// Needs a running tokio runtime, as do the imports.
     pub fn save_current(&mut self, client: &LcuClient, champion: Champion) {
         let client = client.clone();
         self.start(champion, async move {
@@ -61,10 +62,15 @@ impl RunePages {
 
     /// Puts the page saved for `champion` into the client, selected. Ignored
     /// without one, and while an earlier click is being carried out.
-    pub fn import(&mut self, client: &LcuClient, champion: Champion) {
-        let Some(runes) = self.book.get(champion.id) else {
-            return;
-        };
+    pub fn import_saved(&mut self, client: &LcuClient, champion: Champion) {
+        if let Some(runes) = self.book.get(champion.id) {
+            self.import(client, champion, runes);
+        }
+    }
+
+    /// Puts a page with these runes for `champion` into the client, selected.
+    /// Ignored while an earlier click is being carried out.
+    pub fn import(&mut self, client: &LcuClient, champion: Champion, runes: Runes) {
         let page = NewPage::new(&champion.name, runes);
         let client = client.clone();
         self.start(champion, async move {
@@ -128,9 +134,14 @@ impl RunePages {
         }
     }
 
-    /// What to show for the champion the player has now. `None` for no champion.
-    /// How a click ended is only shown until the player has another one.
-    pub fn line(&mut self, champion: Option<Champion>) -> Option<RuneLine> {
+    /// What to show for the champion the player has now, with the pages that
+    /// are `recommended` for it. `None` for no champion. How a click ended is
+    /// only shown until the player has another one.
+    pub fn line(
+        &mut self,
+        champion: Option<Champion>,
+        recommended: Option<Vec<RecommendedPage>>,
+    ) -> Option<RuneLine> {
         let shown = champion.as_ref().map(|c| c.id);
         self.last = self.last.take().filter(|(id, _)| Some(*id) == shown);
         let champion = champion?;
@@ -142,6 +153,7 @@ impl RunePages {
         Some(RuneLine {
             saved: self.book.get(champion.id).is_some(),
             champion,
+            recommended,
             status,
         })
     }
@@ -150,7 +162,7 @@ impl RunePages {
 fn imported(result: Result<Imported>) -> RuneStatus {
     match result {
         Ok(Imported::Created | Imported::Replaced) => {
-            info!("Put a saved rune page into the client.");
+            info!("Put a rune page into the client.");
             RuneStatus::Imported
         }
         Ok(Imported::NoRoom) => RuneStatus::Failed(RuneFailure::NoRoom),
@@ -161,7 +173,8 @@ fn imported(result: Result<Imported>) -> RuneStatus {
     }
 }
 
-async fn in_time<T>(request: impl Future<Output = oxward_lcu::Result<T>>) -> Result<T> {
+/// The client's answer, or an error when it takes too long.
+pub(crate) async fn in_time<T>(request: impl Future<Output = oxward_lcu::Result<T>>) -> Result<T> {
     let reply = tokio::time::timeout(TIMEOUT, request).await;
     Ok(reply.context("the client didn't answer in time")??)
 }
@@ -220,7 +233,7 @@ mod tests {
     }
 
     fn line(pages: &mut RunePages, champion: Champion) -> (bool, RuneStatus) {
-        let line = pages.line(Some(champion)).unwrap();
+        let line = pages.line(Some(champion), None).unwrap();
         (line.saved, line.status)
     }
 
@@ -242,7 +255,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(FILE_NAME);
         let mut pages = RunePages::load(Some(file.clone()));
-        assert_eq!(pages.line(None), None);
+        assert_eq!(pages.line(None, None), None);
         assert_eq!(line(&mut pages, ahri()), (false, RuneStatus::Idle));
 
         pages.save_current(&client, ahri());
@@ -255,7 +268,7 @@ mod tests {
 
         // Also after a restart.
         let mut pages = RunePages::load(Some(file));
-        pages.import(&client, ahri());
+        pages.import_saved(&client, ahri());
         finish(&mut pages).await;
         assert_eq!(line(&mut pages, ahri()), (true, RuneStatus::Imported));
         let requests = server.received_requests().await.unwrap();
@@ -277,7 +290,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut pages = RunePages::load(Some(dir.path().join(FILE_NAME)));
 
-        pages.import(&client, ahri());
+        pages.import_saved(&client, ahri());
         assert_eq!(line(&mut pages, ahri()), (false, RuneStatus::Idle));
 
         pages.save_current(&client, ahri());
@@ -340,7 +353,7 @@ mod tests {
             pages.save_current(&client, ahri());
             finish(&mut pages).await;
 
-            pages.import(&client, ahri());
+            pages.import_saved(&client, ahri());
             finish(&mut pages).await;
             // The saved page is still there to try again with.
             assert_eq!(line(&mut pages, ahri()), (true, RuneStatus::Failed(why)));
