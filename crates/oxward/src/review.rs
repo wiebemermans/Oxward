@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use oxward_ui::model::{Champion, Moment, Numbers, Objective, Rank, Review, Turn, TurningPoint};
 
-use crate::played::{Happened, Has, Played, What};
+use crate::played::{Happened, Has, Played, RankAfter, What};
 use crate::turning_point::turning_point;
 
 /// The only map the turning point was tried on.
@@ -27,7 +27,7 @@ pub fn review(played: &Played, champion: impl Fn(i64) -> Option<Champion>) -> Op
         length: Duration::from_secs(played.seconds.into()),
         queue: (played.queue > 0).then_some(played.queue),
         score: [played.kills, played.deaths, played.assists],
-        rank: played.rank.as_ref().map(|after| {
+        rank: played.rank.as_ref().filter(|r| has_rank(r)).map(|after| {
             let rank = Rank::Ranked {
                 tier: after.tier.clone(),
                 division: after.division.clone(),
@@ -37,10 +37,19 @@ pub fn review(played: &Played, champion: impl Fn(i64) -> Option<Champion>) -> Op
             (rank, after.change)
         }),
         turning_point: turn(played),
-        opponent: played.opponent.and_then(champion),
+        // Without a timeline there is nothing to compare you with.
+        opponent: played
+            .opponent
+            .filter(|_| !played.minutes.is_empty())
+            .and_then(champion),
         moments,
         per_minute: !played.minutes.is_empty(),
     })
+}
+
+/// False as long as you are playing your first ranked games of a season.
+fn has_rank(after: &RankAfter) -> bool {
+    !after.tier.is_empty() && !after.tier.eq_ignore_ascii_case("NONE")
 }
 
 /// `None` on a map where the rule wasn't tried, and without a timeline.
@@ -154,7 +163,7 @@ fn whole_minutes(seconds: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::played::{Minute, Part, RankAfter};
+    use crate::played::{Minute, Part};
 
     fn champion(id: i64) -> Option<Champion> {
         (id > 0).then(|| Champion {
@@ -318,11 +327,12 @@ mod tests {
     fn a_game_without_a_timeline_has_only_its_end() {
         let bare = Played {
             minutes: Vec::new(),
-            opponent: None,
             ..played(true, &TURNED)
         };
         let review = review(&bare, champion).unwrap();
         assert!(!review.per_minute);
+        // Oxward knows who it was, but has no numbers to put next to yours.
+        assert_eq!((bare.opponent, review.opponent), (Some(28), None));
         let end = Moment {
             minute: None,
             you: Some(Numbers {
@@ -356,6 +366,11 @@ mod tests {
         let (rank, change) = shown.rank.unwrap();
         assert_eq!(oxward_ui::format::rank(&rank), "Gold II 84 LP");
         assert_eq!(change, -18);
+        for tier in ["", "NONE"] {
+            let mut first_games = ranked.clone();
+            first_games.rank.as_mut().unwrap().tier = tier.into();
+            assert_eq!(review(&first_games, champion).unwrap().rank, None);
+        }
         // A line from the file without a champion is nothing to show.
         assert_eq!(review(&Played::default(), champion), None);
     }
