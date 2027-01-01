@@ -163,7 +163,7 @@ async fn run_with(
                 }
                 history::Arrived::GaveUp(id) => state.following().gave_up(id),
                 history::Arrived::Number(id, number) => state.following().number(id, number),
-                history::Arrived::Older(played) => save(&mut games, &played),
+                history::Arrived::Older(played) => save(&mut games, &mut state, *played),
             },
             () = runes.finished() => {}
             () = recommended.arrived() => {}
@@ -189,7 +189,11 @@ async fn run_with(
             },
         }
         for played in state.following().take_finished() {
-            save(&mut games, &played);
+            save(&mut games, &mut state, played);
+        }
+        if let Some(account) = state.needs_last_game().cloned() {
+            let last = games.last(&account);
+            state.set_last_game(account, last);
         }
         // Repeating a request is free, so these don't need to know what
         // changed.
@@ -224,9 +228,9 @@ fn want_games(history: &History, client: Option<&LcuClient>, state: &mut State, 
 }
 
 /// A failure costs this one game, at most until the client starts again: then
-/// its list may still have it.
-fn save(games: &mut GameBook, played: &Played) {
-    match games.add(played) {
+/// its list may still have it. It is shown all the same.
+fn save(games: &mut GameBook, state: &mut State, played: Played) {
+    match games.add(&played) {
         Ok(true) => info!(
             "Saved a game. {} in all.",
             games.starts(&played.account).len()
@@ -234,6 +238,7 @@ fn save(games: &mut GameBook, played: &Played) {
         Ok(false) => debug!("that game was saved already"),
         Err(e) => warn!("{e:#}"),
     }
+    state.game_saved(played);
 }
 
 /// The next command from the window. Waits forever once the window's

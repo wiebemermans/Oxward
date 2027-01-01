@@ -29,6 +29,7 @@ mod phase_log;
 mod played;
 mod recommended;
 mod replay;
+mod review;
 mod riot;
 mod rune_book;
 mod rune_pages;
@@ -37,6 +38,7 @@ mod single_instance;
 mod state;
 mod suggest;
 mod terminal;
+mod turning_point;
 
 use std::path::Path;
 use std::process::ExitCode;

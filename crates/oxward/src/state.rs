@@ -2,6 +2,7 @@
 //! never see this directly: they get a [`Snapshot`], built here, which is
 //! the one place that decides what may be shown about a player.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,16 +16,17 @@ use oxward_riot::league::{FLEX_QUEUE_ID, LeagueEntry, RANKED_FLEX};
 use oxward_riot::players::{FORM_GAMES, PlayerInfo, RiotId};
 use oxward_ui::model::{
     Ally, ChampSelect, Champion, ChampionStats, Client, Enemy, Game, GamePlayer, Icon, Item,
-    Lookup, Mastery, Phase, Picture, PlayerStats, Position, Rank, RankedQueue, RiotStatus,
+    Lookup, Mastery, Missing, Phase, Picture, PlayerStats, Position, Rank, RankedQueue, RiotStatus,
     RuneList, Side, Snapshot, Source, Team, Timer,
 };
 use serde_json::Value;
 use tracing::debug;
 
-use crate::following::Following;
+use crate::following::{Following, Latest};
 use crate::icons::Shop;
-use crate::played::Account;
+use crate::played::{Account, Played};
 use crate::recommended::Ask;
+use crate::review::review;
 use crate::riot::Wanted;
 
 pub const GAMEFLOW_PHASE_PATH: &str = "/lol-gameflow/v1/gameflow-phase";
@@ -88,6 +90,9 @@ pub struct State {
     game: Option<RunningGame>,
     /// The games to save once they are over.
     following: Following,
+    /// The last game that was saved, of the account beside it.
+    last_game: Option<Played>,
+    last_game_of: Option<Account>,
     /// Riot API data for the players on screen; `None` when the lookup
     /// failed.
     players: HashMap<RiotId, Option<PlayerInfo>>,
@@ -118,6 +123,8 @@ impl State {
             session: None,
             game: None,
             following: Following::default(),
+            last_game: None,
+            last_game_of: None,
             players: HashMap::new(),
             riot: RiotStatus::default(),
             icons: Arc::default(),
@@ -177,6 +184,8 @@ impl State {
         self.phase = None;
         self.stage = Stage::default();
         self.following.disconnected();
+        self.last_game = None;
+        self.last_game_of = None;
         self.flow = gameflow::Session::default();
         self.game = None;
         self.end_champ_select();
@@ -204,6 +213,58 @@ impl State {
     /// The games that Oxward saw being played and that aren't saved yet.
     pub fn following(&mut self) -> &mut Following {
         &mut self.following
+    }
+
+    /// The account to find the last saved game of, once somebody signed in.
+    pub fn needs_last_game(&self) -> Option<&Account> {
+        let account = self.account.as_ref();
+        account.filter(|account| self.last_game_of.as_ref() != Some(account))
+    }
+
+    /// The last saved game of this account, if there is one.
+    pub fn set_last_game(&mut self, account: Account, game: Option<Played>) {
+        self.last_game = game;
+        self.last_game_of = Some(account);
+    }
+
+    /// A game was saved. It can be older than the last one.
+    pub fn game_saved(&mut self, game: Played) {
+        let newer = self
+            .last_game
+            .as_ref()
+            .is_none_or(|last| last.start <= game.start);
+        if newer && self.last_game_of.as_ref() == Some(&game.account) {
+            self.last_game = Some(game);
+        }
+    }
+
+    /// The game to look back at, and why it isn't the one that just ended.
+    ///
+    /// After a game only that one: its screens are on. Later, until the next
+    /// champ select, the last one there is.
+    fn look_back(&self) -> (Option<Cow<'_, Played>>, Option<Missing>) {
+        let after_a_game = self.stage == Stage::PostGame;
+        let waiting = matches!(
+            self.phase,
+            Some(Phase::Idle | Phase::Lobby | Phase::Matchmaking | Phase::ReadyCheck)
+        );
+        if !self.connected || self.session.is_some() || !(after_a_game || waiting) {
+            return (None, None);
+        }
+        let last = self.last_game.as_ref().map(Cow::Borrowed);
+        match self.following.latest(after_a_game) {
+            Latest::In(played) => (Some(Cow::Owned(*played)), None),
+            // A recording has no client to wait for.
+            Latest::Missing(_) if self.source != Source::Live => (None, None),
+            Latest::Missing(missing) if after_a_game => (None, Some(missing)),
+            Latest::Missing(missing) => {
+                let missing = last.is_some().then_some(missing);
+                (last, missing)
+            }
+            Latest::Saved(start) if after_a_game => (last.filter(|g| g.start == start), None),
+            Latest::Nothing if after_a_game => (None, None),
+            Latest::Saved(_) | Latest::Nothing => (last, None),
+        }
     }
 
     pub fn handle(&mut self, event: &LcuEvent) {
@@ -470,7 +531,8 @@ impl State {
 
     /// The icons the screen shows, in the order to fetch them, each once. In
     /// champ select the allies' (hovered or locked) first, then the locked
-    /// enemies, then the bans. In a game the champions, then the items.
+    /// enemies, then the bans. In a game the champions, then the items. Of a game
+    /// that is over, your champion.
     pub fn wanted_icons(&self) -> Vec<Picture> {
         let mut pictures = Vec::new();
         // 0 and -1 mean "nothing", the same test as `champion` below.
@@ -487,6 +549,8 @@ impl State {
             for id in allies.chain(enemies).chain(bans.copied()) {
                 add(id, Picture::Champion);
             }
+        } else if let Some(played) = self.look_back().0 {
+            add(played.champion, Picture::Champion);
         } else if let Some(game) = &self.game {
             for player in self.in_screen_order(game) {
                 add(self.champion_id(player), Picture::Champion);
@@ -553,6 +617,8 @@ impl State {
     }
 
     pub fn snapshot(&self) -> Snapshot {
+        let (played, missing) = self.look_back();
+        let review = played.and_then(|played| review(&played, |id| self.champion(id)));
         Snapshot {
             client: if self.connected {
                 Client::Connected(self.phase.clone())
@@ -567,10 +633,10 @@ impl State {
             game: self
                 .game
                 .as_ref()
-                .filter(|_| self.session.is_none())
+                .filter(|_| self.session.is_none() && review.is_none())
                 .map(|game| self.game_snapshot(game)),
-            review: None,
-            missing: None,
+            review,
+            missing,
             runes: self.runes.clone(),
             source: self.source.clone(),
             demo: self.demo,
@@ -2274,6 +2340,198 @@ mod tests {
             state.set_phase("Lobby");
             arrive(&mut state);
             assert_eq!(state.following().take_finished()[0].champion, 57);
+        }
+
+        /// The game of the samples as it was saved.
+        fn saved(start: i64) -> Played {
+            let game = samples::game();
+            let you = crate::played::find_you(&game, 100, 57).unwrap();
+            Played {
+                start,
+                ..Played::new(
+                    account(),
+                    &game,
+                    Some(&samples::timeline()),
+                    you,
+                    None,
+                    None,
+                )
+            }
+        }
+
+        /// What is on screen, in short.
+        fn on_screen(state: &State) -> String {
+            let snapshot = state.snapshot();
+            let parts = [
+                snapshot.champ_select.is_some(),
+                snapshot.game.is_some(),
+                snapshot.review.is_some(),
+            ];
+            assert!(
+                parts.iter().filter(|shown| **shown).count() <= 1,
+                "{parts:?}"
+            );
+            let what = ["champ select", "game", "review"];
+            let shown = parts.iter().position(|shown| *shown);
+            let shown = shown.map_or("nothing", |place| what[place]);
+            match snapshot.missing {
+                Some(missing) => format!("{shown}, {missing:?}"),
+                None => shown.to_owned(),
+            }
+        }
+
+        #[test]
+        fn the_last_game_stays_until_the_next_champ_select() {
+            let mut state = state();
+            assert_eq!(state.needs_last_game(), Some(&account()));
+            state.set_last_game(account(), Some(saved(5)));
+            assert_eq!(state.needs_last_game(), None);
+            for phase in ["None", "Lobby", "Matchmaking", "ReadyCheck"] {
+                state.set_phase(phase);
+                assert_eq!(on_screen(&state), "review", "{phase}");
+                assert_eq!(state.wanted_icons(), [Picture::Champion(57)], "{phase}");
+            }
+            state.set_phase("ChampSelect");
+            assert_eq!(on_screen(&state), "nothing", "its data isn't in yet");
+            state.champ_select(session(57));
+            assert_eq!(on_screen(&state), "champ select");
+            state.end_champ_select();
+            // Nor while the next game loads, or in a mode without a scoreboard.
+            for phase in ["GameStart", "InProgress", "Reconnect", "TerminatedInError"] {
+                state.set_phase(phase);
+                assert_eq!(on_screen(&state), "nothing", "{phase}");
+            }
+            state.disconnected();
+            assert_eq!(on_screen(&state), "nothing");
+        }
+
+        #[test]
+        fn nobody_sees_the_games_of_another_account() {
+            let mut state = state();
+            state.set_last_game(account(), Some(saved(5)));
+            state.set_phase("Lobby");
+            state.disconnected();
+            state.connected();
+            let other = Account::of("puuid-9").unwrap();
+            state.signed_in(RiotId::new("Player9", "TAG9"), Some(other.clone()));
+            state.set_phase("Lobby");
+            assert_eq!(on_screen(&state), "nothing");
+            assert_eq!(state.needs_last_game(), Some(&other));
+            state.set_last_game(other, None);
+            // A game of the first one that comes in late.
+            state.game_saved(saved(9));
+            assert_eq!(on_screen(&state), "nothing");
+        }
+
+        /// A ranked game that just ended, with an older one saved.
+        fn just_ended() -> State {
+            let mut state = state();
+            state.set_last_game(account(), Some(saved(5)));
+            state.gameflow(flow(440, "CLASSIC", false));
+            state.set_phase("InProgress");
+            let row = json!({
+                "riotId": "Player2#TAG2", "riotIdGameName": "Player2", "riotIdTagLine": "TAG2",
+                "summonerName": "Player2#TAG2", "team": "ORDER", "championName": "Maokai",
+                "rawChampionName": "game_character_displayname_Maokai",
+            });
+            let list = json!([row]).to_string();
+            state.handle(&event(live::PLAYER_LIST_PATH, &list));
+            assert_eq!(on_screen(&state), "game");
+            state.set_phase("WaitingForStats");
+            state
+        }
+
+        #[test]
+        fn after_a_game_the_look_back_takes_the_place_of_the_scoreboard() {
+            let mut state = just_ended();
+            assert_eq!(on_screen(&state), "game, Waiting");
+            arrive(&mut state);
+            assert_eq!(on_screen(&state), "review");
+            assert_eq!(state.snapshot().review.unwrap().rank, None);
+            state.handle(&event(ranked::LP_CHANGE_PATH, samples::LP));
+            assert!(state.snapshot().review.unwrap().rank.is_some());
+            state.handle(&event(end_of_game::STATS_PATH, samples::LANES));
+            for played in state.following().take_finished() {
+                state.game_saved(played);
+            }
+            for phase in ["PreEndOfGame", "EndOfGame", "Lobby", "None"] {
+                state.set_phase(phase);
+                assert_eq!(on_screen(&state), "review", "{phase}");
+                assert!(state.snapshot().review.unwrap().rank.is_some());
+            }
+        }
+
+        #[test]
+        fn says_so_when_an_older_game_is_shown() {
+            let mut state = just_ended();
+            state.set_phase("Lobby");
+            assert_eq!(on_screen(&state), "review, Waiting");
+            state.following().gave_up(GameId::new(GAME));
+            assert_eq!(on_screen(&state), "review, NotGiven");
+            let mut state = just_ended();
+            state.following().gave_up(GameId::new(GAME));
+            assert_eq!(on_screen(&state), "game, NotGiven");
+            // Without an older one there is only the phase.
+            let mut state = just_ended();
+            state.set_last_game(account(), None);
+            state.set_phase("Lobby");
+            assert_eq!(on_screen(&state), "nothing");
+            // It comes in the end.
+            arrive(&mut state);
+            assert_eq!(on_screen(&state), "review");
+        }
+
+        #[test]
+        fn a_game_that_does_not_count_shows_what_it_did_before() {
+            // A remake: the scoreboard, and then the game before.
+            let mut state = just_ended();
+            let remake = samples::with(
+                samples::GAME,
+                &[("/endOfGameResult", json!("Abort_Unexpected"))],
+            );
+            let remake = Box::new(serde_json::from_value(remake).unwrap());
+            let id = GameId::new(GAME);
+            state
+                .following()
+                .arrived(id, remake, Some(samples::timeline()), true);
+            assert_eq!(on_screen(&state), "game");
+            state.set_phase("Lobby");
+            assert!(state.following().take_finished().is_empty());
+            assert_eq!(on_screen(&state), "review");
+
+            // A custom game, and one of a mode that Oxward doesn't follow.
+            for (mode, custom) in [("CLASSIC", true), ("TFT", false), ("CHERRY", false)] {
+                let mut state = super::looking_back::state();
+                state.set_last_game(account(), Some(saved(5)));
+                state.gameflow(flow(1, mode, custom));
+                for phase in ["InProgress", "WaitingForStats", "EndOfGame"] {
+                    state.set_phase(phase);
+                    assert_eq!(on_screen(&state), "nothing", "{mode}, {phase}");
+                }
+                state.set_phase("Lobby");
+                assert_eq!(on_screen(&state), "review", "{mode}");
+            }
+        }
+
+        #[test]
+        fn a_recording_waits_for_nothing() {
+            let mut state = just_ended();
+            state.set_source(Source::Replay {
+                name: "a.jsonl".into(),
+                finished: false,
+            });
+            assert_eq!(on_screen(&state), "game");
+        }
+
+        #[test]
+        fn an_older_game_that_is_saved_later_does_not_take_over() {
+            let mut state = state();
+            state.set_last_game(account(), None);
+            state.set_phase("Lobby");
+            for (start, shown) in [(5, 5), (3, 5), (9, 9)] {
+                state.game_saved(saved(start));
+                assert_eq!(state.last_game.as_ref().unwrap().start, shown);
+            }
         }
 
         /// The ids that a recording makes Oxward follow, and whether they are

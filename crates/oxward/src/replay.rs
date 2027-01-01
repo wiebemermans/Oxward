@@ -161,7 +161,7 @@ mod tests {
     use std::path::Path;
 
     use oxward_lcu::champ_select::ChampionSummary;
-    use oxward_ui::model::{Game, Lookup};
+    use oxward_ui::model::{Game, Lookup, TurningPoint};
     use oxward_ui::testing;
     use tokio::sync::mpsc;
 
@@ -379,6 +379,40 @@ mod tests {
             }
             assert!(last.is_some(), "{recording} has a game");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_game_with_demo_data_ends_on_a_look_back() {
+        let options = |demo| ReplayOptions {
+            champions: champions_in_the_game(),
+            ..options(recording("normal.jsonl"), demo)
+        };
+        let snapshots = play_with(options(true)).await;
+        let last = snapshots.last().unwrap();
+        assert!(last.game.is_none() && last.missing.is_none());
+        let review = last.review.as_ref().expect("a look back");
+        assert!(review.won && review.opponent.is_some());
+        let Some(TurningPoint::Found(turn)) = &review.turning_point else {
+            panic!("{:?}", review.turning_point);
+        };
+        assert_eq!((turn.from, turn.to, turn.kills), (12, Some(15), [4, 1]));
+        assert!(last.icons.contains_key(&review.champion.picture()));
+        // The scoreboard was there until the end of the game.
+        assert!(snapshots.iter().any(|s| s.game.is_some()));
+
+        for size in [[560.0, 720.0], [320.0, 2000.0]] {
+            let drawn = testing::draw(last, size, 1.0);
+            assert_eq!(drawn.misplaced(), [""; 0], "{size:?}");
+            let texts: Vec<&str> = drawn.texts.iter().map(|t| t.text.as_str()).collect();
+            assert!(texts.contains(&"Turning point: 12 to 15 min"), "{texts:?}");
+            let named = |text: &&&str| text.contains("Player") || text.contains("TAG");
+            assert_eq!(texts.iter().find(named), None);
+        }
+
+        // Without demo data the scoreboard stays: nothing is made up.
+        let snapshots = play_with(options(false)).await;
+        let last = snapshots.last().unwrap();
+        assert!(last.game.is_some() && last.review.is_none() && last.missing.is_none());
     }
 
     #[tokio::test(start_paused = true)]
