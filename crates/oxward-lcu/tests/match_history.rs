@@ -95,6 +95,7 @@ async fn a_game_has_everyone_and_how_they_did() {
     );
     assert_eq!(stats.runes(), [8369, 8304, 8313, 8347, 8126, 8106]);
 
+    // On either key.
     let junglers = game.participants.iter().filter(|p| p.has_smite());
     let junglers: Vec<i64> = junglers.map(|p| p.champion_id).collect();
     assert_eq!(junglers, [57, 28]);
