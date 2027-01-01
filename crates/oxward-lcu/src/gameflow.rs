@@ -31,6 +31,7 @@ struct Queue {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct Map {
+    id: i64,
     game_mode: String,
 }
 
@@ -50,6 +51,12 @@ impl Session {
             mode => mode,
         }
     }
+
+    /// The map, such as 11 (Summoner's Rift) or 12 (Howling Abyss). `None`
+    /// when the client doesn't say.
+    pub fn map(&self) -> Option<i64> {
+        (self.map.id > 0).then_some(self.map.id)
+    }
 }
 
 #[cfg(test)]
@@ -61,12 +68,13 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_queue_and_the_mode() {
+    fn reads_the_queue_the_mode_and_the_map() {
         let aram = session(
             r#"{"phase": "InProgress", "map": {"gameMode": "KIWI", "id": 12},
                 "gameData": {"queue": {"id": 2400, "gameMode": "KIWI", "type": "KIWI"}}}"#,
         );
         assert_eq!((aram.queue(), aram.mode()), (Some(2400), "KIWI"));
+        assert_eq!(aram.map(), Some(12));
 
         let no_queue = session(
             r#"{"map": {"gameMode": "CLASSIC"}, "gameData": {"queue": {"id": -1, "gameMode": ""}}}"#,
@@ -75,6 +83,9 @@ mod tests {
 
         let empty = session("{}");
         assert_eq!((empty.queue(), empty.mode()), (None, ""));
+        assert_eq!(empty.map(), None);
+        // A lobby without a game mode yet.
+        assert_eq!(session(r#"{"map": {"id": 0}}"#).map(), None);
     }
 
     #[test]
