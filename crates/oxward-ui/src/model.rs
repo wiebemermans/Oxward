@@ -15,6 +15,10 @@ pub struct Snapshot {
     pub champ_select: Option<ChampSelect>,
     /// The game being played, or just played. Only while champ select isn't on.
     pub game: Option<Game>,
+    /// The last game that is over. Never together with one of the two above.
+    pub review: Option<Review>,
+    /// Why [`review`](Self::review) isn't about the game that just ended.
+    pub missing: Option<Missing>,
     /// The rune buttons. Only in a live champ select, once you show a champion.
     pub runes: Option<RuneList>,
     /// Where the data comes from.
@@ -486,6 +490,101 @@ impl fmt::Debug for GamePlayer {
             .field("item_value_missing", &self.item_value_missing)
             .finish()
     }
+}
+
+/// A look back at a game that is over. Nobody in it has a name: the client's
+/// match history doesn't say who hid theirs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Review {
+    /// Yours.
+    pub champion: Champion,
+    pub won: bool,
+    pub length: Duration,
+    pub queue: Option<i64>,
+    /// Your kills, deaths and assists.
+    pub score: [u32; 3],
+    /// Your rank after the game, and the LP it gave or cost. Only of a ranked
+    /// game that Oxward saw end.
+    pub rank: Option<(Rank, i64)>,
+    /// `None` where Oxward doesn't look for one: only on Summoner's Rift is it
+    /// known to work.
+    pub turning_point: Option<TurningPoint>,
+    /// Your lane opponent, if Oxward knows who that was.
+    pub opponent: Option<Champion>,
+    /// What you had at some minutes, and last at the end of the game.
+    pub moments: Vec<Moment>,
+    /// Whether the client knows what happened per minute. Without that there
+    /// are only the numbers at the end.
+    pub per_minute: bool,
+}
+
+/// When a game turned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TurningPoint {
+    Found(Turn),
+    /// No moment stands out. The biggest lead of your team and of the other.
+    NotClear {
+        ours: i64,
+        theirs: i64,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Turn {
+    /// The minutes between which it was.
+    pub from: u32,
+    /// `None` for the end of the game.
+    pub to: Option<u32>,
+    /// How much gold your team was ahead before and after it. Negative when it
+    /// was behind.
+    pub lead: [i64; 2],
+    /// Your team's kills, and those of the other.
+    pub kills: [u32; 2],
+    /// What both teams took, the most important first, and how many.
+    pub ours: Vec<(Objective, u32)>,
+    pub theirs: Vec<(Objective, u32)>,
+}
+
+/// Something big that a team took, the most important first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Objective {
+    Baron,
+    Elder,
+    Inhibitor,
+    Dragon,
+    Herald,
+    Tower,
+    Grub,
+    /// A big monster that this version doesn't know.
+    Monster,
+}
+
+/// You and your lane opponent at some moment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Moment {
+    /// `None` for the end of the game.
+    pub minute: Option<u32>,
+    /// `None` when the game was over by then.
+    pub you: Option<Numbers>,
+    pub them: Option<Numbers>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Numbers {
+    pub gold: u32,
+    /// `None` when only the end of the game is known: that comes without XP.
+    pub xp: Option<u32>,
+    /// Minions and monsters.
+    pub creep_score: u32,
+}
+
+/// Why there is no look back at the game that just ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Missing {
+    /// The client hasn't got it yet.
+    Waiting,
+    /// The client didn't give it, after many tries.
+    NotGiven,
 }
 
 /// One item a player carries.

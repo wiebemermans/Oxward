@@ -569,6 +569,8 @@ impl State {
                 .as_ref()
                 .filter(|_| self.session.is_none())
                 .map(|game| self.game_snapshot(game)),
+            review: None,
+            missing: None,
             runes: self.runes.clone(),
             source: self.source.clone(),
             demo: self.demo,

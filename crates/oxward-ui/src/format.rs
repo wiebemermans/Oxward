@@ -1,8 +1,11 @@
 //! Wording shared by the window and the terminal view.
 
 use std::fmt::Write as _;
+use std::time::Duration;
 
-use crate::model::{ChampionStats, Mastery, Phase, Position, Rank, RankedQueue};
+use crate::model::{
+    ChampionStats, Mastery, Missing, Objective, Phase, Position, Rank, RankedQueue,
+};
 
 /// `in a lobby`, `in queue`, `champ select`, ... for "Phase: ...".
 pub fn phase(phase: &Phase) -> &str {
@@ -161,6 +164,95 @@ pub fn gold_lead(lead: i64) -> String {
     format!("{sign}{}", gold(lead.unsigned_abs()))
 }
 
+/// A lead that is smaller than this is no lead.
+const EVEN: u64 = 500;
+
+/// How big a lead is, whoever has it: `1.3k`, `900`. To the nearest hundred: less
+/// says nothing about a whole team.
+pub fn lead(lead: i64) -> String {
+    gold((lead.unsigned_abs() + 50) / 100 * 100)
+}
+
+/// How the gold went from one lead to another, as your team sees it:
+/// `From 1.3k gold behind to 1.9k ahead.`
+pub fn lead_change([before, after]: [i64; 2]) -> String {
+    let side = |lead: i64| {
+        (lead.unsigned_abs() >= EVEN).then_some(if lead > 0 { "ahead" } else { "behind" })
+    };
+    match (side(before), side(after)) {
+        (Some(from), Some(to)) if from == to => {
+            format!("From {} to {} gold {to}.", lead(before), lead(after))
+        }
+        (Some(from), Some(to)) => {
+            format!("From {} gold {from} to {} {to}.", lead(before), lead(after))
+        }
+        (None, Some(to)) => format!("From even to {} gold {to}.", lead(after)),
+        (Some(from), None) => format!("From {} gold {from} to even.", lead(before)),
+        (None, None) => "Even all along.".to_owned(),
+    }
+}
+
+/// `dragon, 2 towers`.
+pub fn objectives(taken: &[(Objective, u32)]) -> String {
+    let names: Vec<String> = taken
+        .iter()
+        .map(|(objective, count)| {
+            let name = match objective {
+                Objective::Baron => "Baron",
+                Objective::Elder => "elder dragon",
+                Objective::Inhibitor => "inhibitor",
+                Objective::Dragon => "dragon",
+                Objective::Herald => "Herald",
+                Objective::Tower => "tower",
+                Objective::Grub => "grub",
+                Objective::Monster => "big monster",
+            };
+            match count {
+                0 | 1 => name.to_owned(),
+                _ => format!("{count} {name}s"),
+            }
+        })
+        .collect();
+    names.join(", ")
+}
+
+/// `23:15`, or `1:02:10` for a very long game.
+pub fn length(length: Duration) -> String {
+    let seconds = length.as_secs();
+    let (minutes, rest) = (seconds / 60, seconds % 60);
+    if minutes < 60 {
+        format!("{minutes}:{rest:02}")
+    } else {
+        format!("{}:{:02}:{rest:02}", minutes / 60, minutes % 60)
+    }
+}
+
+/// `+21 LP`, `-18 LP`.
+pub fn lp_change(change: i64) -> String {
+    format!("{} LP", difference(change))
+}
+
+/// `+9`, `-12`, or `0`.
+pub fn difference(difference: i64) -> String {
+    if difference == 0 {
+        "0".to_owned()
+    } else {
+        format!("{difference:+}")
+    }
+}
+
+/// Where the game that just ended is. `instead` says that an older one is shown.
+pub fn missing(missing: Missing, instead: bool) -> &'static str {
+    match (missing, instead) {
+        (Missing::Waiting, false) => "Fetching this game from the client",
+        (Missing::NotGiven, false) => "The client didn't give this game",
+        (Missing::Waiting, true) => "Your last game is still on its way. This is the one before.",
+        (Missing::NotGiven, true) => {
+            "The client didn't give your last game. This is the one before."
+        }
+    }
+}
+
 /// `Ranked Flex`, `ARAM`, ... for the queues Oxward knows; `None` for the
 /// rest, which then go without a name.
 pub fn queue(id: i64) -> Option<&'static str> {
@@ -247,6 +339,43 @@ mod tests {
         assert_eq!(gold_lead(-850), "-850");
         assert_eq!(gold_lead(-12_345), "-12.3k");
         assert_eq!(gold_lead(0), "0");
+    }
+
+    #[test]
+    fn describes_how_the_gold_went() {
+        for (lead, expected) in [
+            ([-1_289, 1_879], "From 1.3k gold behind to 1.9k ahead."),
+            ([849, -2_400], "From 800 gold ahead to 2.4k behind."),
+            ([-952, 2_540], "From 1.0k gold behind to 2.5k ahead."),
+            ([1_500, 4_800], "From 1.5k to 4.8k gold ahead."),
+            ([5_100, 1_200], "From 5.1k to 1.2k gold ahead."),
+            ([-1_200, -4_400], "From 1.2k to 4.4k gold behind."),
+            ([-4_000, -900], "From 4.0k to 900 gold behind."),
+            ([499, 2_300], "From even to 2.3k gold ahead."),
+            ([-2_900, -499], "From 2.9k gold behind to even."),
+        ] {
+            assert_eq!(lead_change(lead), expected);
+        }
+    }
+
+    #[test]
+    fn describes_what_was_taken() {
+        use Objective::{Baron, Dragon, Grub, Tower};
+        assert_eq!(objectives(&[]), "");
+        assert_eq!(objectives(&[(Dragon, 1)]), "dragon");
+        let all = [(Baron, 1), (Tower, 2), (Grub, 3)];
+        assert_eq!(objectives(&all), "Baron, 2 towers, 3 grubs");
+    }
+
+    #[test]
+    fn describes_a_finished_game() {
+        let of = |seconds| length(Duration::from_secs(seconds));
+        assert_eq!(of(1_395), "23:15");
+        assert_eq!(of(65), "1:05");
+        assert_eq!(of(3_729), "1:02:09");
+        assert_eq!(lp_change(21), "+21 LP");
+        assert_eq!(lp_change(-18), "-18 LP");
+        assert_eq!(lp_change(0), "0 LP");
     }
 
     #[test]
