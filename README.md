@@ -140,8 +140,11 @@ budget and the open decisions.
 - [x] Riot API: rank, mastery and recent form of the players in your game
 - [x] Native window (egui) instead of the terminal, with a tray icon
 - [x] Live game panel from the Live Client Data API
-- [ ] Optional overlay as a separate transparent window (no injection)
 - [x] Rune import through the client
+- [ ] A look back at the game you just played, with its turning point
+- [ ] An overview of your own games when Oxward opens
+- [ ] Optional overlay as a separate transparent window (no injection)
+- [ ] A first release
 - [ ] Item set import through the client
 - [ ] Build and tier statistics from a small match collector server
 
