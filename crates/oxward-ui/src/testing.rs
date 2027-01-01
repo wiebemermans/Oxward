@@ -138,7 +138,7 @@ pub fn draw(snapshot: &Snapshot, size: [f32; 2], scale: f32) -> Drawn {
 }
 
 /// Adds the text and the icons in `shape` to `drawn`.
-fn collect(shape: &Shape, clip: egui::Rect, drawn: &mut Drawn) {
+pub(crate) fn collect(shape: &Shape, clip: egui::Rect, drawn: &mut Drawn) {
     match shape {
         Shape::Vec(shapes) => {
             for shape in shapes {

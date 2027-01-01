@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use oxward_lcu::champ_select::{self, Champions, Player, Session};
-use oxward_lcu::{LcuEvent, gameflow, live};
+use oxward_lcu::{LcuEvent, gameflow, live, perks};
 use oxward_riot::league::{FLEX_QUEUE_ID, LeagueEntry, RANKED_FLEX};
 use oxward_riot::players::{FORM_GAMES, PlayerInfo, RiotId};
 use oxward_ui::model::{
@@ -20,6 +20,7 @@ use serde_json::Value;
 use tracing::debug;
 
 use crate::icons::Shop;
+use crate::recommended::Ask;
 use crate::riot::Wanted;
 
 pub const GAMEFLOW_PHASE_PATH: &str = "/lol-gameflow/v1/gameflow-phase";
@@ -296,12 +297,25 @@ impl State {
     /// The champion the signed-in player has locked in champ select, or else
     /// hovers.
     pub fn my_champion(&self) -> Option<Champion> {
+        self.champion(self.my_row()?.shown_champion().0)
+    }
+
+    /// The signed-in player in champ select.
+    fn my_row(&self) -> Option<&Player> {
         let (session, _) = self.session.as_ref()?;
-        let me = session
-            .my_team
-            .iter()
-            .find(|p| p.cell_id == session.local_player_cell_id)?;
-        self.champion(me.shown_champion().0)
+        let mut team = session.my_team.iter();
+        team.find(|p| p.cell_id == session.local_player_cell_id)
+    }
+
+    /// What to ask League's recommended rune pages for. `None` without a
+    /// champion, and on a map League has none for.
+    pub fn recommended_ask(&self) -> Option<Ask> {
+        let has_pages = |map: &i64| perks::RECOMMENDED_MAPS.contains(map);
+        Some(Ask {
+            map: self.flow.map().filter(has_pages)?,
+            champion: self.my_champion()?,
+            role: self.my_row()?.assigned_position.clone(),
+        })
     }
 
     fn is_wanted(&self, id: &RiotId) -> bool {
@@ -743,8 +757,9 @@ fn phase_from_client(phase: &str) -> Phase {
     }
 }
 
-/// Champ select says `top` and `` for none, the game `TOP` and `NONE`.
-fn position_from_client(position: &str) -> Position {
+/// Champ select says `top` and `` for none, the game and the recommended rune
+/// pages `TOP` and `NONE`.
+pub(crate) fn position_from_client(position: &str) -> Position {
     match position.to_ascii_lowercase().as_str() {
         "" | "none" => Position::None,
         "top" => Position::Top,
@@ -849,6 +864,53 @@ mod tests {
         assert_eq!(state.my_champion().unwrap().name, "Ahri");
         state.end_champ_select();
         assert_eq!(state.my_champion(), None);
+    }
+
+    #[test]
+    fn recommended_runes_are_for_your_champion_role_and_map() {
+        let mut state = State::new(Champions::from_pairs([(103, "Ahri".to_owned())]));
+        let on = |state: &mut State, map: i64| {
+            state.gameflow(serde_json::from_value(json!({"map": {"id": map}})).unwrap());
+        };
+        let pick = |champion: i64, role: &str| {
+            let session = json!({
+                "localPlayerCellId": 4,
+                "myTeam": [
+                    {"cellId": 3, "championId": 222, "assignedPosition": "bottom"},
+                    {"cellId": 4, "championPickIntent": champion, "assignedPosition": role},
+                ],
+            });
+            serde_json::from_value::<Session>(session).unwrap()
+        };
+        on(&mut state, 11);
+        assert_eq!(state.recommended_ask(), None, "no champ select");
+        state.champ_select(pick(0, "utility"));
+        assert_eq!(state.recommended_ask(), None, "no champion");
+
+        let ask = |role: &str, map| {
+            Some(Ask {
+                champion: Champion {
+                    id: 103,
+                    name: "Ahri".to_owned(),
+                },
+                role: role.to_owned(),
+                map,
+            })
+        };
+        state.champ_select(pick(103, "utility"));
+        assert_eq!(state.recommended_ask(), ask("utility", 11));
+        state.champ_select(pick(103, ""));
+        on(&mut state, 12);
+        assert_eq!(state.recommended_ask(), ask("", 12));
+        // Arena, and a client that doesn't say: League would answer with the
+        // pages for the Rift.
+        for map in [30, 0] {
+            on(&mut state, map);
+            assert_eq!(state.recommended_ask(), None, "{map}");
+        }
+        on(&mut state, 11);
+        state.end_champ_select();
+        assert_eq!(state.recommended_ask(), None, "champ select is over");
     }
 
     #[test]

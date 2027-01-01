@@ -22,6 +22,7 @@ mod live;
 mod logging;
 mod paths;
 mod phase_log;
+mod recommended;
 mod replay;
 mod riot;
 mod rune_book;

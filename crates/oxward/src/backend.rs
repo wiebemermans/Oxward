@@ -23,6 +23,7 @@ use crate::config::Config;
 use crate::icons::{Arrived, Icons};
 use crate::live::Live;
 use crate::paths;
+use crate::recommended::Recommended;
 use crate::riot::{Riot, Update};
 use crate::rune_book;
 use crate::rune_pages::RunePages;
@@ -31,6 +32,9 @@ use crate::state::{GAMEFLOW_PHASE_PATH, State};
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// The client writes its lockfile before its API is ready to answer.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long the client gets to say what it recommends before the window shows
+/// your new champion without it. It takes some 10 ms.
+const RECOMMENDED_WAIT: Duration = Duration::from_millis(50);
 
 /// Reacts to the connection manager, the Riot lookups and the window's
 /// `commands` until the connection manager stops, handing `publish` a
@@ -67,6 +71,7 @@ async fn run_with(
     let mut state = State::new(Champions::default());
     let mut riot = Riot::from_config(config);
     let mut icons = Icons::start();
+    let mut recommended = Recommended::default();
     // Which client the champion names were loaded from. Names only change
     // with a patch, so a reconnect to the same client keeps them.
     let mut loaded_for: Option<Credentials> = None;
@@ -120,6 +125,7 @@ async fn run_with(
             },
             players = game.next() => state.game_players(players),
             () = runes.finished() => {}
+            () = recommended.arrived() => {}
             command = next_command(&mut commands) => match command {
                 Command::ReloadKey => {
                     riot.reload(&Config::load(), lcu.as_ref()).await;
@@ -131,7 +137,12 @@ async fn run_with(
                 }
                 Command::ImportRunes(id) => {
                     if let (Some(client), Some(champion)) = (&lcu, state.champion(id)) {
-                        runes.import(client, champion);
+                        runes.import_saved(client, champion);
+                    }
+                }
+                Command::ImportRecommended(id) => {
+                    if let (Some(client), Some((champion, page))) = (&lcu, recommended.get(id)) {
+                        runes.import(client, champion, page);
                     }
                 }
             },
@@ -142,7 +153,12 @@ async fn run_with(
         riot.want(state.wanted());
         icons.want(lcu.as_ref(), state.wanted_icons());
         state.set_riot(riot.status());
-        state.set_runes(runes.line(state.my_champion()));
+        if recommended.want(lcu.as_ref(), state.recommended_ask()) {
+            // Two snapshots right after each other would make the window draw
+            // twice, and wait for the screen in between.
+            let _ = tokio::time::timeout(RECOMMENDED_WAIT, recommended.arrived()).await;
+        }
+        state.set_runes(runes.line(state.my_champion(), recommended.shown()));
         publish(state.snapshot());
     }
 }
@@ -584,6 +600,141 @@ mod tests {
         let page: Value = serde_json::from_slice(&posted.unwrap().body).unwrap();
         assert_eq!(page["selectedPerkIds"], json!([1, 2, 3]));
         assert_eq!(page["current"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn shows_and_imports_the_runes_league_recommends() {
+        const PAGES: &str = "/lol-perks/v1/pages";
+        let lcu = MockServer::start().await;
+        let answer = async |verb: &str, at: &str, body: Value| {
+            Mock::given(method(verb))
+                .and(path(at))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(&lcu)
+                .await;
+        };
+        let names = "/lol-game-data/assets/v1/champion-summary.json";
+        answer("GET", names, json!([])).await;
+        let trees = json!([{"id": 8100, "name": "Domination"}, {"id": 8200, "name": "Sorcery"}]);
+        answer("GET", "/lol-perks/v1/styles", trees).await;
+        // The client is slow for champion 1.
+        for (champion, keystone, delay) in [(103, 1, 0), (222, 5, 0), (1, 7, 300)] {
+            let at = format!(
+                "/lol-perks/v1/recommended-pages/champion/{champion}/position/UTILITY/map/11"
+            );
+            let page = json!({
+                "position": "UTILITY", "primaryPerkStyleId": 8100, "secondaryPerkStyleId": 8200,
+                "perks": [
+                    {"id": keystone, "name": format!("Rune {keystone}"), "styleId": 8100},
+                    {"id": 2, "name": "Rune 2", "styleId": 8200},
+                    {"id": 3, "name": "Shard", "styleId": 8400, "slotType": "kStatMod"},
+                ],
+            });
+            let reply = ResponseTemplate::new(200).set_body_json(json!([page]));
+            Mock::given(path(at))
+                .respond_with(reply.set_delay(Duration::from_millis(delay)))
+                .mount(&lcu)
+                .await;
+        }
+        answer("GET", PAGES, json!([])).await;
+        let inventory = json!({"canAddCustomPage": true});
+        answer("GET", "/lol-perks/v1/inventory", inventory).await;
+        answer("POST", PAGES, json!({})).await;
+        let port = lcu.address().port();
+        let lockfile = format!("LeagueClient:1:{port}:pw:http");
+        let lcu_client = LcuClient::new(Credentials::parse(&lockfile).unwrap()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (command_sender, commands) = unbounded_channel();
+        let (events, received) = tokio::sync::mpsc::channel(8);
+        let (snapshots, mut published) = unbounded_channel();
+        let config = Config::parse("");
+        let publish = |snapshot| {
+            let _ = snapshots.send(snapshot);
+        };
+        let backend = run_with(
+            &config,
+            commands,
+            dir.path(),
+            received,
+            Live::start(),
+            RunePages::load(None),
+            publish,
+        );
+        /// The champion on the rune line, and the page under it once the
+        /// client has answered.
+        fn on_screen(snapshot: &Snapshot) -> Option<(i64, Option<(u64, String)>)> {
+            let line = snapshot.runes.as_ref()?;
+            let page = line.recommended.as_ref().and_then(|pages| pages.first());
+            let page = page.map(|page| (page.id, page.main.runes[0].clone()));
+            Some((line.champion.id, page))
+        }
+        let client = async {
+            events
+                .send(ConnectionEvent::Connected(lcu_client))
+                .await
+                .unwrap();
+            let push = async |uri: &str, data: Value| {
+                let event = LcuEvent {
+                    uri: uri.to_owned(),
+                    event_type: "Update".to_owned(),
+                    data,
+                };
+                events.send(ConnectionEvent::Event(event)).await.unwrap();
+            };
+            let pick = |champion: i64| {
+                json!({
+                    "localPlayerCellId": 1,
+                    "myTeam": [{"cellId": 1, "championId": champion, "assignedPosition": "utility"}],
+                })
+            };
+            push(gameflow::SESSION_PATH, json!({"map": {"id": 11}})).await;
+            push(champ_select::SESSION_PATH, pick(222)).await;
+            let jinx = Some((222, Some((0, "Rune 5".to_owned()))));
+            until(&mut published, |s| on_screen(s) == jinx).await;
+            // The window doesn't wait for a slow client.
+            push(champ_select::SESSION_PATH, pick(1)).await;
+            until(&mut published, |s| on_screen(s) == Some((1, None))).await;
+            let annie = Some((1, Some((1, "Rune 7".to_owned()))));
+            until(&mut published, |s| on_screen(s) == annie).await;
+            push(champ_select::SESSION_PATH, pick(103)).await;
+            // No snapshot has one champion with the pages of another.
+            let ahri = Some((103, Some((2, "Rune 1".to_owned()))));
+            until(&mut published, |s| {
+                let shown = on_screen(s);
+                assert!(
+                    shown == annie || shown == Some((103, None)) || shown == ahri,
+                    "{shown:?}"
+                );
+                shown == ahri
+            })
+            .await;
+
+            // A click on the button of a page that is gone does nothing.
+            command_sender.send(Command::ImportRecommended(1)).unwrap();
+            command_sender.send(Command::ImportRecommended(2)).unwrap();
+            until(&mut published, |s| {
+                s.runes.as_ref().map(|r| r.status) == Some(RuneStatus::Imported)
+            })
+            .await;
+        };
+        tokio::select! {
+            () = backend => panic!("the backend ended"),
+            done = tokio::time::timeout(Duration::from_secs(20), client) => {
+                done.expect("the backend didn't get that far");
+            }
+        }
+        let requests = lcu.received_requests().await.unwrap();
+        let posted: Vec<Value> = requests
+            .iter()
+            .filter(|r| r.method.as_str() == "POST")
+            .map(|r| serde_json::from_slice(&r.body).unwrap())
+            .collect();
+        // No names are loaded, so the page has the champion's number.
+        let page = json!({
+            "name": "Oxward: #103", "primaryStyleId": 8100, "subStyleId": 8200,
+            "selectedPerkIds": [1, 2, 3], "current": true,
+        });
+        assert_eq!(posted, [page]);
     }
 
     fn failing() -> std::future::Ready<oxward_lcu::Result<()>> {

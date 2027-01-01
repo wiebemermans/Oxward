@@ -512,7 +512,10 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
 
-    use crate::model::{ChampSelect, ChampionStats, Icon, Mastery, Picture, Rank, Timer};
+    use crate::model::{
+        ChampSelect, ChampionStats, Icon, Mastery, Picture, Rank, RecommendedPage, RuneStatus,
+        RuneTree, Timer,
+    };
     use crate::testing;
     use crate::textures::Textures;
 
@@ -633,6 +636,74 @@ mod tests {
         };
         assert_eq!(color("Champion 2"), color("hovering"));
         assert_ne!(color("Champion 1"), color("Champion 2"));
+    }
+
+    /// As full as champ select gets: everything known about everyone, all bans
+    /// and the recommended runes.
+    #[test]
+    fn a_full_champ_select_fits_in_the_default_window() {
+        let mut snapshot = with_clock(Duration::from_secs(20), Instant::now());
+        let select = snapshot.champ_select.as_mut().unwrap();
+        select.queue = Some(420);
+        select.my_bans = (1..=5).map(champion).collect();
+        select.their_bans = (6..=10).map(champion).collect();
+        select.allies = (11..=15)
+            .map(|id| Ally {
+                position: Position::Top,
+                champion: Some(champion(id)),
+                riot_id: Some("Alice#EUW1".into()),
+                lookup: Lookup::Done(PlayerStats {
+                    rank: Some(Rank::Unranked),
+                    mastery: Some(Mastery {
+                        level: 7,
+                        points: 312_000,
+                    }),
+                    recent: Some(vec![true; 5]),
+                    on_champion: Some(ChampionStats {
+                        games: 9,
+                        wins: 5,
+                        kills: 6.0,
+                        deaths: 3.0,
+                        assists: 8.0,
+                        out_of: 15,
+                    }),
+                }),
+                ..Ally::default()
+            })
+            .collect();
+        select.enemies = (16..=20)
+            .map(|id| Enemy {
+                position: Position::None,
+                champion: Some(champion(id)),
+            })
+            .collect();
+        let tree = |name: &str| RuneTree {
+            name: name.to_owned(),
+            runes: vec![format!("A rune of {name}")],
+        };
+        let pages = (1..=3).map(|id| RecommendedPage {
+            id,
+            role: None,
+            main: tree(&format!("Tree {id}")),
+            second: tree("Sorcery"),
+            shards: vec![],
+        });
+        snapshot.runes = Some(RuneLine {
+            champion: champion(11),
+            saved: true,
+            recommended: Some(pages.collect()),
+            status: RuneStatus::Idle,
+        });
+        snapshot.icons = Arc::new(icons(&(1..=20).collect::<Vec<_>>()));
+
+        let drawn = testing::draw(&snapshot, [560.0, 720.0], 1.0);
+
+        let wrong = drawn.misplaced();
+        assert!(wrong.is_empty(), "{wrong:?}");
+        // What is scrolled out of view may not be drawn at all. The enemies
+        // come last.
+        assert!(drawn.texts.iter().any(|t| t.text == "Enemies"));
+        assert_eq!(drawn.icons.len(), 20);
     }
 
     /// Every text champ select draws for one ally.

@@ -77,12 +77,11 @@ Doesn't depend on phase 4.
 - [x] Save the selected rune page per champion and import it again, with two
       buttons in champ select
 - [x] Try those buttons in a real champ select
-- [ ] Suggest runes for your champion and role in champ select, with the same
-      Import button. Matters most to new players. Less urgent than it was, as
-      League now recommends runes itself, so it has to add something to that:
-      a few common pages side by side, with how many games each was played in.
-      Needs the build data above; first check whether the client's own
-      recommendations can be read, which would need no data at all
+- [x] Show the pages League itself recommends for your champion and role in
+      champ select, with the same Import button. Matters most to new players
+- [ ] Try those in a real champ select
+- [ ] Show how many games each of those pages was played in. League doesn't say,
+      so that is what Oxward can add to it. Needs the build data above
 - [ ] Import an item set (`/lol-item-sets/...`). Needs the build data above too:
       League already keeps your own sets per champion, so saving those again
       adds nothing

@@ -69,15 +69,42 @@ pub enum Command {
     SaveRunes(i64),
     /// Put the rune page saved for this champion into the client.
     ImportRunes(i64),
+    /// Put the [`RecommendedPage`] with this id into the client.
+    ImportRecommended(u64),
 }
 
-/// The rune page saved for the champion you show in champ select.
+/// The rune pages for the champion you show in champ select.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuneLine {
     pub champion: Champion,
-    /// Whether there is one.
+    /// Whether you saved one.
     pub saved: bool,
+    /// Those League recommends. `None` until the client has answered, empty
+    /// when there are none.
+    pub recommended: Option<Vec<RecommendedPage>>,
     pub status: RuneStatus,
+}
+
+/// A rune page that League recommends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecommendedPage {
+    /// Never used for another page, so a click can't import one that took its
+    /// place on screen at the same moment.
+    pub id: u64,
+    /// The role it is for, when that isn't yours.
+    pub role: Option<Position>,
+    /// The tree with the keystone, which comes first.
+    pub main: RuneTree,
+    pub second: RuneTree,
+    /// The stat shards.
+    pub shards: Vec<String>,
+}
+
+/// What a rune page has of one tree, such as Domination.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuneTree {
+    pub name: String,
+    pub runes: Vec<String>,
 }
 
 /// How far the last click on a rune button is.
