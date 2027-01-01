@@ -31,7 +31,8 @@ Early prototype. Oxward is a small window that:
   yourself. Each goes into the client with one click
 - looks back at your last game: when it turned, the gold lead with the fights and
   objectives on it, and you next to your lane opponent in gold, XP and CS. It saves
-  every game for that in a file on your own PC, without names
+  every game for that in a file on your own PC, without names, and two arrows go
+  to the older ones
 - only looks up players the game shows by name; hidden players stay
   `(hidden)`
 - sits in the tray: closing the window hides it, and it pops up (without
