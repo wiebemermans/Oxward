@@ -64,9 +64,23 @@ impl GameBook {
     /// The game of this account that was played last.
     pub fn last(&self, account: &Account) -> Option<Played> {
         let mine = self.saved.iter().filter(|game| game.account == *account);
-        let last = mine.max_by_key(|game| game.start)?;
-        let game = read_line(self.path.as_deref()?, last.at);
-        game.inspect_err(|e| warn!("could not read the last game: {e:#}"))
+        self.read(mine.max_by_key(|game| game.start)?)
+    }
+
+    /// The game of this account that started then.
+    pub fn game(&self, account: &Account, start: i64) -> Option<Played> {
+        let mut mine = self.saved.iter().filter(|game| game.account == *account);
+        self.read(mine.find(|game| game.start == start)?)
+    }
+
+    fn read(&self, saved: &Saved) -> Option<Played> {
+        let game = read_line(self.path.as_deref()?, saved.at);
+        let game = game.and_then(|game| {
+            // Lines move when somebody changes the file while Oxward runs.
+            let same = game.account == saved.account && game.start == saved.start;
+            same.then_some(game).context("it is another game by now")
+        });
+        game.inspect_err(|e| warn!("could not read a saved game: {e:#}"))
             .ok()
     }
 
@@ -250,6 +264,31 @@ mod tests {
         // Somebody changed the file in the meantime.
         write(&path, b"something else");
         assert_eq!(book.last(&account()), None);
+    }
+
+    #[test]
+    fn finds_any_saved_game_by_its_start() {
+        let (_dir, path) = in_temp_dir();
+        let mut book = GameBook::load(Some(path.clone()));
+        let other = Played {
+            account: Account::of("puuid-9").unwrap(),
+            ..played(20 * MINUTE)
+        };
+        for game in [played(50 * MINUTE), other.clone(), played(10 * MINUTE)] {
+            book.add(&game).unwrap();
+        }
+        for start in [50 * MINUTE, 10 * MINUTE] {
+            assert_eq!(book.game(&account(), start), Some(played(start)));
+        }
+        assert_eq!(book.game(&account(), 20 * MINUTE), None, "not your game");
+        assert_eq!(book.game(&other.account, 20 * MINUTE), Some(other.clone()));
+
+        // Somebody took out your first game, and now that of the other account
+        // is on that line.
+        let text = std::fs::read_to_string(&path).unwrap();
+        let (_, rest) = text.split_once('\n').unwrap();
+        write(&path, rest.as_bytes());
+        assert_eq!(book.game(&account(), 50 * MINUTE), None);
     }
 
     #[test]

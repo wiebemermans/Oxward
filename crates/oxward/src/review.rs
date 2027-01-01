@@ -23,7 +23,8 @@ const SAME_FIGHT: u32 = 15;
 /// Fewer kills than this are no fight.
 const FIGHT: usize = 3;
 
-/// `champion` finds the champion with this id.
+/// `champion` finds the champion with this id. Which of your games it is isn't in
+/// the game itself: the state fills that in.
 pub fn review(played: &Played, champion: impl Fn(i64) -> Option<Champion>) -> Option<Review> {
     let moments = if played.minutes.is_empty() {
         vec![totals(played)]
@@ -31,6 +32,9 @@ pub fn review(played: &Played, champion: impl Fn(i64) -> Option<Champion>) -> Op
         moments(played)
     };
     Some(Review {
+        games_ago: 0,
+        has_older: false,
+        has_newer: false,
         champion: champion(played.champion)?,
         won: played.won,
         length: Duration::from_secs(played.seconds.into()),

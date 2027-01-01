@@ -6,7 +6,7 @@ use eframe::egui::{self, Align, Color32, FontSelection, RichText, Ui};
 
 use crate::chart;
 use crate::format;
-use crate::model::{Missing, Moment, Numbers, Review, Tally, Turn, TurningPoint};
+use crate::model::{Command, Missing, Moment, Numbers, Review, Tally, Turn, TurningPoint};
 use crate::place::{Block, number, number_color, text};
 use crate::player;
 use crate::style;
@@ -30,14 +30,23 @@ const DIFFERENCE_WIDTH: f32 = 46.0;
 const ROW: f32 = 20.0;
 const HEAD: f32 = 16.0;
 
+/// On the buttons to other games. Not the triangles that other programs have:
+/// Windows draws those as blue emoji.
+const OLDER: &str = "←";
+const NEWER: &str = "→";
+
 /// What is above and below the chart in a game with everything, so that the
 /// chart can have the rest of the window.
 const BESIDE_THE_CHART: f32 = 190.0;
 
-pub fn show(ui: &mut Ui, review: &Review, missing: Option<Missing>, pictures: &mut Pictures) {
-    if let Some(missing) = missing {
-        note(ui, format::missing(missing, true));
-    }
+/// Returns what the user clicked.
+pub fn show(
+    ui: &mut Ui,
+    review: &Review,
+    missing: Option<Missing>,
+    pictures: &mut Pictures,
+) -> Option<Command> {
+    let command = which_game(ui, review, missing);
     header(ui, review, pictures);
     ui.separator();
     let room = ui.available_height() - BESIDE_THE_CHART;
@@ -61,6 +70,40 @@ pub fn show(ui: &mut Ui, review: &Review, missing: Option<Missing>, pictures: &m
             }
             comparison(ui, review);
         });
+    command
+}
+
+/// Which of your games this is, with buttons to the others. Nothing when there
+/// are no others.
+fn which_game(ui: &mut Ui, review: &Review, missing: Option<Missing>) -> Option<Command> {
+    let missing = missing.map(|missing| format::missing(missing, true));
+    if !review.has_older && !review.has_newer {
+        if let Some(text) = missing {
+            note(ui, text);
+        }
+        return None;
+    }
+    let text = match missing {
+        // Further back it isn't "the one before" any more.
+        Some(text) if !review.has_newer => text.to_owned(),
+        _ => format::games_ago(review.games_ago),
+    };
+    ui.horizontal(|ui| {
+        let mut button = |arrow: &str, hint: &str, enabled: bool| {
+            let button = ui.add_enabled(enabled, egui::Button::new(arrow).small());
+            button.on_hover_text(hint).clicked()
+        };
+        // Before the text, so that they stay in their places.
+        let older = button(OLDER, "The game before this one", review.has_older);
+        let newer = button(NEWER, "The game after this one", review.has_newer);
+        ui.add(egui::Label::new(RichText::new(text).weak().small()).wrap());
+        if older {
+            Some(Command::OlderGame)
+        } else {
+            newer.then_some(Command::NewerGame)
+        }
+    })
+    .inner
 }
 
 /// Something about the game that just ended, above what is on screen instead.
@@ -264,7 +307,7 @@ mod tests {
         self, Champion, Chart, Client, Frame, Game, GamePlayer, Mark, Marked, Objective, Phase,
         Rank, Side, Snapshot, Team,
     };
-    use crate::testing::{Drawn, draw};
+    use crate::testing::{Drawn, click, draw};
 
     use super::*;
 
@@ -343,6 +386,9 @@ mod tests {
     fn review() -> Review {
         let moment = |minute, you, them| Moment { minute, you, them };
         Review {
+            games_ago: 0,
+            has_older: false,
+            has_newer: false,
             champion: champion(57, "Maokai"),
             won: true,
             length: Duration::from_secs(23 * 60 + 15),
@@ -404,6 +450,9 @@ mod tests {
         let small = numbers(12_100, 14_200, 103);
         let moment = |minute, you, them| Moment { minute, you, them };
         Review {
+            games_ago: 1_234,
+            has_older: true,
+            has_newer: true,
             champion: champion(20, "Nunu & Willump"),
             won: false,
             length: Duration::from_secs(62 * 60 + 9),
@@ -471,8 +520,11 @@ mod tests {
     #[test]
     fn everything_fits_the_default_window() {
         for review in [review(), long_review()] {
-            for scale in SCALES {
-                let mut snapshot = snapshot(review.clone());
+            for (scale, has_newer) in [(1.0, false), (1.0, true), (2.0, false), (2.0, true)] {
+                let mut snapshot = snapshot(Review {
+                    has_newer,
+                    ..review.clone()
+                });
                 snapshot.missing = Some(Missing::Waiting);
                 let drawn = draw(&snapshot, DEFAULT, scale);
                 assert_eq!(drawn.misplaced(), [""; 0], "scale {scale}");
@@ -487,8 +539,16 @@ mod tests {
             for scale in SCALES {
                 for width in (320..=1000).step_by(40) {
                     let size = [width as f32, 2_000.0];
-                    let drawn = draw(&snapshot(review.clone()), size, scale);
-                    assert_eq!(drawn.misplaced(), [""; 0], "{width} at {scale}");
+                    // The last one has the longest text beside the arrows.
+                    for (has_newer, missing) in [(true, None), (false, Some(Missing::NotGiven))] {
+                        let mut snapshot = snapshot(Review {
+                            has_newer,
+                            ..review.clone()
+                        });
+                        snapshot.missing = missing;
+                        let drawn = draw(&snapshot, size, scale);
+                        assert_eq!(drawn.misplaced(), [""; 0], "{width} at {scale}");
+                    }
                 }
             }
         }
@@ -704,6 +764,52 @@ mod tests {
             snapshot.missing = Some(Missing::NotGiven);
             assert_shows(&snapshot, &["The client didn't give this game", also]);
         }
+    }
+
+    #[test]
+    fn the_arrows_go_to_other_games() {
+        let game = |games_ago, has_older, has_newer| {
+            snapshot(Review {
+                games_ago,
+                has_older,
+                has_newer,
+                ..review()
+            })
+        };
+        let (older, newer) = (Some(Command::OlderGame), Some(Command::NewerGame));
+        for (snapshot, text, expected) in [
+            (game(0, true, false), "Your last game", [older, None]),
+            (game(1, true, true), "1 game ago", [older, newer]),
+            (game(12, false, true), "12 games ago", [None, newer]),
+        ] {
+            assert_shows(&snapshot, &[text]);
+            let clicked = [OLDER, NEWER].map(|arrow| click(&snapshot, DEFAULT, arrow));
+            assert_eq!(clicked, expected, "{text}");
+        }
+        // The only game there is: nowhere to go.
+        let shown = shown(&game(0, false, false));
+        for text in [OLDER, NEWER, "Your last game"] {
+            assert!(!shown.contains(&text.to_owned()), "{text} in {shown:?}");
+        }
+    }
+
+    #[test]
+    fn says_which_game_it_is_while_the_last_one_is_on_its_way() {
+        let text = |games_ago, has_newer| {
+            let mut snapshot = snapshot(Review {
+                games_ago,
+                has_older: true,
+                has_newer,
+                ..review()
+            });
+            snapshot.missing = Some(Missing::Waiting);
+            let shown = shown(&snapshot);
+            let arrow = shown.iter().position(|text| text == NEWER).unwrap();
+            shown[arrow + 1].clone()
+        };
+        let waiting = "Your last game is still on its way. This is the one before.";
+        assert_eq!(text(1, false), waiting);
+        assert_eq!(text(2, true), "2 games ago");
     }
 
     #[test]
