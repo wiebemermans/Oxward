@@ -76,7 +76,7 @@ Doesn't depend on phase 4.
       bundled and user-made pages
 - [x] Save the selected rune page per champion and import it again, with two
       buttons in champ select
-- [ ] Try those buttons in a real champ select (so far only with a fake client)
+- [x] Try those buttons in a real champ select
 - [ ] Suggest runes for your champion and role in champ select, with the same
       Import button. Matters most to new players. Less urgent than it was, as
       League now recommends runes itself, so it has to add something to that:
