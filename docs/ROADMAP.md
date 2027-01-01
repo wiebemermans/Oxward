@@ -83,8 +83,9 @@ Doesn't depend on phase 4.
       a few common pages side by side, with how many games each was played in.
       Needs the build data above; first check whether the client's own
       recommendations can be read, which would need no data at all
-- [ ] Import an item set (`/lol-item-sets/...`)
-- [ ] Champion and item data from Data Dragon, cached per patch
+- [ ] Import an item set (`/lol-item-sets/...`). Needs the build data above too:
+      League already keeps your own sets per champion, so saving those again
+      adds nothing
 
 **Not allowed:** Augment and Arena item win rates. Choosing for the player:
 show several options, and import only after a click.
