@@ -48,7 +48,7 @@ Every phase keeps two promises:
 - [x] Try that in a real champ select
 - [x] One list: the page you saved under League's, marked instead of shown twice
       when it is one of those, and no saving of the same page again
-- [ ] Try that list in a real champ select
+- [x] Try that list in a real champ select
 - [ ] A smarter suggestion, based on what you play. Champ select already loads
       your last 15 games (with a Riot key), but not the runes in them. The rule is
       one function, in `suggest.rs`
