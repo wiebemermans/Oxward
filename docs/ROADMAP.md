@@ -75,13 +75,15 @@ May need `unsafe` for Win32 window styles: one small module that allows it.
 ## Phase 7: Release
 
 - [ ] Personal key: applied on 2026-12-23, waiting for Riot
-- [ ] Website on our own domain, with a download or video, terms and a privacy
-      policy. A production key [needs it](riot-api.md#keys)
-- [ ] Screenshot of the window for the Oxward page on the personal site: demo
-      champ select (`--replay crates/oxward-lcu/tests/fixtures/aram_mayhem.jsonl
-      --demo`), without real names and without champion icons (Riot's artwork)
-- [ ] Production key. **Apply as soon as the website is up:**
-      [approval can take over a year](riot-api.md#keys)
+- [x] [A page](https://wiebemermans.be/projects/oxward/) on our own domain, with
+      terms and a privacy policy. Riot verified the site on 2026-12-31
+- [ ] A download or video on that page. A production key
+      [needs it](riot-api.md#keys)
+- [ ] Screenshot of the window for that page: demo champ select (`--replay
+      crates/oxward-lcu/tests/fixtures/aram_mayhem.jsonl --demo`), without real
+      names and without champion icons (Riot's artwork)
+- [ ] Production key. **Apply as soon as others can use Oxward:** Riot wants a
+      nearly finished app, and [approval can take over a year](riot-api.md#keys)
 - [ ] Proxy server that holds the key
 - [ ] Installer (MSI or similar), optional start with Windows
 - [ ] Auto-update, or at least an update check
