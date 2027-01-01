@@ -8,12 +8,13 @@ use crate::{LcuClient, Result};
 
 const CURRENT_SUMMONER_PATH: &str = "/lol-summoner/v1/current-summoner";
 
-/// The signed-in account's Riot ID.
+/// The signed-in account: its Riot ID and its account code.
 #[derive(Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CurrentSummoner {
     pub game_name: String,
     pub tag_line: String,
+    pub puuid: String,
 }
 
 // Every field says who it is: keep them out of logs.
@@ -41,6 +42,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!((&*me.game_name, &*me.tag_line), ("Alice", "EUW1"));
+        assert_eq!(me.puuid, "p-alice");
         assert_eq!(format!("{me:?}"), "CurrentSummoner(<hidden>)");
     }
 }

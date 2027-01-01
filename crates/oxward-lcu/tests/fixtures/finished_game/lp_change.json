@@ -1,0 +1,22 @@
+{
+  "afkLpPenaltyAmount": 0,
+  "changeReason": "GAME_END",
+  "displayType": "",
+  "division": "II",
+  "gameId": 7000000001,
+  "id": 1,
+  "leaguePointDeltaBreakdown": {},
+  "leaguePoints": 84,
+  "leaguePointsDelta": 21,
+  "losses": 123,
+  "miniseriesProgress": "",
+  "notifyReason": "LEAGUE_POINTS_UPDATE",
+  "provisionalGamesRemaining": 0,
+  "queueType": "RANKED_FLEX_SR",
+  "ratedRating": 0,
+  "ratedTier": "NONE",
+  "tier": "GOLD",
+  "wasAfkOrLeaver": false,
+  "winStreak": 2,
+  "wins": 131
+}

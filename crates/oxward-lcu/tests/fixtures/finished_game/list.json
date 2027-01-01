@@ -1,0 +1,49 @@
+{
+  "accountId": 1002,
+  "games": {
+    "gameBeginDate": "",
+    "gameCount": 2,
+    "gameEndDate": "",
+    "gameIndexBegin": 0,
+    "gameIndexEnd": 1,
+    "games": [
+      {
+        "endOfGameResult": "GameComplete",
+        "gameCreation": 1700000000000,
+        "gameCreationDate": "2023-11-14T22:13:20.000Z",
+        "gameDuration": 195,
+        "gameId": 7000000001,
+        "gameMode": "CLASSIC",
+        "gameModeMutators": [],
+        "gameType": "MATCHED_GAME",
+        "gameVersion": "16.24.846.9498",
+        "mapId": 11,
+        "participantIdentities": [{"participantId": 2, "player": {"accountId": 1002, "currentAccountId": 1002, "currentPlatformId": "EUW1", "gameName": "Player2", "matchHistoryUri": "", "platformId": "EUW1", "profileIcon": 29, "puuid": "puuid-2", "summonerId": 1002, "summonerName": "", "tagLine": "TAG2"}}],
+        "participants": [{"championId": 57, "highestAchievedSeasonTier": "", "participantId": 2, "spell1Id": 4, "spell2Id": 11, "stats": {"participantId": 2, "win": true, "kills": 1, "deaths": 3, "assists": 9, "champLevel": 14, "goldEarned": 9750, "goldSpent": 9000, "totalMinionsKilled": 14, "neutralMinionsKilled": 154, "visionScore": 29, "perkPrimaryStyle": 8300, "perkSubStyle": 8100, "perk0": 8369, "perk1": 8304, "perk2": 8313, "perk3": 8347, "perk4": 8126, "perk5": 8106, "perk0Var1": 12, "item0": 3068, "totalDamageDealtToChampions": 12000, "playerAugment1": 0, "gameEndedInEarlySurrender": false, "gameEndedInSurrender": true}, "teamId": 100, "timeline": {"lane": "JUNGLE", "role": "NONE", "participantId": 2}}],
+        "platformId": "EUW1",
+        "queueId": 440,
+        "seasonId": 13,
+        "teams": [{"teamId": 100, "win": "Win", "dragonKills": 1}, {"teamId": 200, "win": "Fail", "dragonKills": 0}]
+      },
+      {
+        "endOfGameResult": "GameComplete",
+        "gameCreation": 1699990000000,
+        "gameCreationDate": "2023-11-14T22:13:20.000Z",
+        "gameDuration": 195,
+        "gameId": 7000000000,
+        "gameMode": "KIWI",
+        "gameModeMutators": [],
+        "gameType": "MATCHED_GAME",
+        "gameVersion": "16.24.846.9498",
+        "mapId": 12,
+        "participantIdentities": [{"participantId": 2, "player": {"accountId": 1002, "currentAccountId": 1002, "currentPlatformId": "EUW1", "gameName": "Player2", "matchHistoryUri": "", "platformId": "EUW1", "profileIcon": 29, "puuid": "puuid-2", "summonerId": 1002, "summonerName": "", "tagLine": "TAG2"}}],
+        "participants": [{"championId": 57, "highestAchievedSeasonTier": "", "participantId": 2, "spell1Id": 4, "spell2Id": 11, "stats": {"participantId": 2, "win": true, "kills": 1, "deaths": 3, "assists": 9, "champLevel": 14, "goldEarned": 9750, "goldSpent": 9000, "totalMinionsKilled": 14, "neutralMinionsKilled": 154, "visionScore": 29, "perkPrimaryStyle": 8300, "perkSubStyle": 8100, "perk0": 8369, "perk1": 8304, "perk2": 8313, "perk3": 8347, "perk4": 8126, "perk5": 8106, "perk0Var1": 12, "item0": 3068, "totalDamageDealtToChampions": 12000, "playerAugment1": 0, "gameEndedInEarlySurrender": false, "gameEndedInSurrender": true}, "teamId": 100, "timeline": {"lane": "JUNGLE", "role": "NONE", "participantId": 2}}],
+        "platformId": "EUW1",
+        "queueId": 2400,
+        "seasonId": 13,
+        "teams": [{"teamId": 100, "win": "Win", "dragonKills": 1}, {"teamId": 200, "win": "Fail", "dragonKills": 0}]
+      }
+    ]
+  },
+  "platformId": "EUW1"
+}

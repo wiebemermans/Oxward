@@ -1,0 +1,73 @@
+{
+  "gameId": 7000000001,
+  "gameLength": 195,
+  "gameMode": "CLASSIC",
+  "gameType": "MATCHED_GAME",
+  "invalid": false,
+  "localPlayer": {
+    "botPlayer": false,
+    "championId": 57,
+    "championName": "Champion",
+    "detectedTeamPosition": "JUNGLE",
+    "gameId": 7000000001,
+    "isLocalPlayer": true,
+    "items": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "leaver": false,
+    "level": 14,
+    "puuid": "puuid-2",
+    "riotIdGameName": "Player2",
+    "riotIdTagLine": "TAG2",
+    "selectedPosition": "",
+    "stats": {
+      "CHAMPIONS_KILLED": 2
+    },
+    "summonerId": 1002,
+    "summonerName": "Player2",
+    "teamId": 100
+  },
+  "mucJwtDto": {
+    "channelClaim": "",
+    "domain": "",
+    "jwt": "chat-token",
+    "targetRegion": ""
+  },
+  "multiUserChatId": "chat-1",
+  "multiUserChatPassword": "chat-password",
+  "queueType": "RANKED_FLEX_SR",
+  "ranked": true,
+  "reportGameId": 7000000001,
+  "teams": [
+    {
+      "teamId": 100,
+      "isPlayerTeam": true,
+      "isWinningTeam": true,
+      "players": [
+        {"botPlayer": false, "championId": 23, "championName": "Champion", "detectedTeamPosition": "TOP", "gameId": 7000000001, "isLocalPlayer": false, "items": [0, 0, 0, 0, 0, 0, 0], "leaver": false, "level": 14, "puuid": "puuid-1", "riotIdGameName": "Player1", "riotIdTagLine": "TAG1", "selectedPosition": "", "stats": {"CHAMPIONS_KILLED": 2}, "summonerId": 1001, "summonerName": "Player1", "teamId": 100},
+        {"botPlayer": false, "championId": 57, "championName": "Champion", "detectedTeamPosition": "JUNGLE", "gameId": 7000000001, "isLocalPlayer": true, "items": [0, 0, 0, 0, 0, 0, 0], "leaver": false, "level": 14, "puuid": "puuid-2", "riotIdGameName": "Player2", "riotIdTagLine": "TAG2", "selectedPosition": "", "stats": {"CHAMPIONS_KILLED": 2}, "summonerId": 1002, "summonerName": "Player2", "teamId": 100},
+        {"botPlayer": false, "championId": 103, "championName": "Champion", "detectedTeamPosition": "MIDDLE", "gameId": 7000000001, "isLocalPlayer": false, "items": [0, 0, 0, 0, 0, 0, 0], "leaver": false, "level": 14, "puuid": "puuid-3", "riotIdGameName": "Player3", "riotIdTagLine": "TAG3", "selectedPosition": "", "stats": {"CHAMPIONS_KILLED": 2}, "summonerId": 1003, "summonerName": "Player3", "teamId": 100},
+        {"botPlayer": false, "championId": 51, "championName": "Champion", "detectedTeamPosition": "BOTTOM", "gameId": 7000000001, "isLocalPlayer": false, "items": [0, 0, 0, 0, 0, 0, 0], "leaver": false, "level": 14, "puuid": "puuid-4", "riotIdGameName": "Player4", "riotIdTagLine": "TAG4", "selectedPosition": "", "stats": {"CHAMPIONS_KILLED": 2}, "summonerId": 1004, "summonerName": "Player4", "teamId": 100},
+        {"botPlayer": false, "championId": 111, "championName": "Champion", "detectedTeamPosition": "UTILITY", "gameId": 7000000001, "isLocalPlayer": false, "items": [0, 0, 0, 0, 0, 0, 0], "leaver": false, "level": 14, "puuid": "puuid-5", "riotIdGameName": "Player5", "riotIdTagLine": "TAG5", "selectedPosition": "", "stats": {"CHAMPIONS_KILLED": 2}, "summonerId": 1005, "summonerName": "Player5", "teamId": 100}
+      ]
+    },
+    {
+      "teamId": 200,
+      "isPlayerTeam": false,
+      "isWinningTeam": false,
+      "players": [
+        {"botPlayer": false, "championId": 8, "championName": "Champion", "detectedTeamPosition": "TOP", "gameId": 7000000001, "isLocalPlayer": false, "items": [0, 0, 0, 0, 0, 0, 0], "leaver": false, "level": 14, "puuid": "puuid-6", "riotIdGameName": "Player6", "riotIdTagLine": "TAG6", "selectedPosition": "", "stats": {"CHAMPIONS_KILLED": 2}, "summonerId": 1006, "summonerName": "Player6", "teamId": 200},
+        {"botPlayer": false, "championId": 28, "championName": "Champion", "detectedTeamPosition": "JUNGLE", "gameId": 7000000001, "isLocalPlayer": false, "items": [0, 0, 0, 0, 0, 0, 0], "leaver": false, "level": 14, "puuid": "puuid-7", "riotIdGameName": "Player7", "riotIdTagLine": "TAG7", "selectedPosition": "", "stats": {"CHAMPIONS_KILLED": 2}, "summonerId": 1007, "summonerName": "Player7", "teamId": 200},
+        {"botPlayer": false, "championId": 711, "championName": "Champion", "detectedTeamPosition": "MIDDLE", "gameId": 7000000001, "isLocalPlayer": false, "items": [0, 0, 0, 0, 0, 0, 0], "leaver": false, "level": 14, "puuid": "puuid-8", "riotIdGameName": "Player8", "riotIdTagLine": "TAG8", "selectedPosition": "", "stats": {"CHAMPIONS_KILLED": 2}, "summonerId": 1008, "summonerName": "Player8", "teamId": 200},
+        {"botPlayer": false, "championId": 27, "championName": "Champion", "detectedTeamPosition": "BOTTOM", "gameId": 7000000001, "isLocalPlayer": false, "items": [0, 0, 0, 0, 0, 0, 0], "leaver": false, "level": 14, "puuid": "puuid-9", "riotIdGameName": "Player9", "riotIdTagLine": "TAG9", "selectedPosition": "", "stats": {"CHAMPIONS_KILLED": 2}, "summonerId": 1009, "summonerName": "Player9", "teamId": 200},
+        {"botPlayer": false, "championId": 114, "championName": "Champion", "detectedTeamPosition": "UTILITY", "gameId": 7000000001, "isLocalPlayer": false, "items": [0, 0, 0, 0, 0, 0, 0], "leaver": false, "level": 14, "puuid": "puuid-10", "riotIdGameName": "Player10", "riotIdTagLine": "TAG10", "selectedPosition": "", "stats": {"CHAMPIONS_KILLED": 2}, "summonerId": 1010, "summonerName": "Player10", "teamId": 200}
+      ]
+    }
+  ]
+}
