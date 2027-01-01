@@ -47,6 +47,7 @@ Read these in `docs/` only when a task needs them:
 - **Hidden players:** names and lookups go only through the gates (`Player::riot_id()`, `name_visible()`, `lookup_allowed()`), and `State::snapshot` is the one place that decides what is shown. When in doubt, a player counts as hidden.
 - **Certificates:** trust only Riot's pinned root (`tls.rs`). Never accept invalid certificates.
 - **Secrets:** `Debug`, logs and error messages never show the client password, the Riot API key, PUUIDs or Riot IDs. A key never ships inside a distributed app.
+- **What Oxward saves:** the file with your games never gets names, PUUIDs or game ids. The privacy page on the website says what is saved, so change that first when something new is.
 - **The repo is public:** never commit a live API reply. Recordings come from the recorder, which replaces identities; extend its rules rather than editing a recording by hand, and check a new one for the player's own values before committing.
 - **Demo data** (`--demo`) only works with `--replay`, so fake ranks never sit next to real names.
 - **Riot's data changes without notice:** models keep only the fields Oxward uses, ignore unknown ones and default missing ones.

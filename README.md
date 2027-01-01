@@ -29,6 +29,8 @@ Early prototype. Oxward is a small window that:
 - lists rune pages in champ select: those League recommends for your champion and
   role, with a suggestion when most of them agree, and the one you saved
   yourself. Each goes into the client with one click
+- saves every game you play in a file on your own PC, without names, for a look
+  back at them that is being built
 - only looks up players the game shows by name; hidden players stay
   `(hidden)`
 - sits in the tray: closing the window hides it, and it pops up (without
@@ -46,8 +48,8 @@ cargo run --release
 
 Start League before or after; Oxward waits for it. Closing the window hides
 it to the tray; quit from the tray icon's menu. Release builds log to
-`%LOCALAPPDATA%\Oxward\oxward.log`; settings and saved runes live in
-`%APPDATA%\Oxward`.
+`%LOCALAPPDATA%\Oxward\oxward.log`; settings, saved runes and your games
+(`games.jsonl`) live in `%APPDATA%\Oxward`.
 
 The ally lines need a Riot API key. Copy `.env.example` to `.env` and put a
 development key from [developer.riotgames.com](https://developer.riotgames.com) in `RIOT_API_KEY`.

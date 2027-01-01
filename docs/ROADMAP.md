@@ -49,7 +49,7 @@ history.
       minute, and your runes, [without a key](riot-api.md#your-own-games)
 - [x] Read a finished game by its id. The client's list can lag behind, and it has
       the lanes wrong; its post-game screen does better
-- [ ] Save every game for phase 7, and your rank after it. From the first version
+- [x] Save every game for phase 7, and your rank after it. From the first version
       on, because the client keeps only 20 games and no history of your LP. No
       names, no account codes and no game ids. The privacy page has to say so first
 - [ ] The view: the turning point, and you next to your lane opponent in gold, XP
