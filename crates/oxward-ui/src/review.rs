@@ -185,8 +185,7 @@ fn turned(ui: &mut Ui, turning_point: &TurningPoint) {
         }
         TurningPoint::NotClear { ours, theirs } => {
             title(ui, "No clear turning point".to_owned());
-            let (ours, theirs) = (format::lead(*ours), format::lead(*theirs));
-            ui.label(format!("Biggest lead: yours {ours}, theirs {theirs}."));
+            ui.label(format::biggest_leads(*ours, *theirs));
         }
     }
 }
@@ -618,7 +617,7 @@ mod tests {
         };
         let parts = [
             "No clear turning point",
-            "Biggest lead: yours 10.1k, theirs 300.",
+            "Biggest lead: yours 10.1k, theirs none.",
         ];
         assert_shows(&snapshot(steady), &parts);
         // On another map there is nothing to say about it.
