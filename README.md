@@ -29,9 +29,9 @@ Early prototype. Oxward is a small window that:
 - lists rune pages in champ select: those League recommends for your champion and
   role, with a suggestion when most of them agree, and the one you saved
   yourself. Each goes into the client with one click
-- looks back at your last game: when it turned, and you next to your lane opponent
-  in gold, XP and CS. It saves every game for that in a file on your own PC, without
-  names
+- looks back at your last game: when it turned, the gold lead with the fights and
+  objectives on it, and you next to your lane opponent in gold, XP and CS. It saves
+  every game for that in a file on your own PC, without names
 - only looks up players the game shows by name; hidden players stay
   `(hidden)`
 - sits in the tray: closing the window hides it, and it pops up (without
@@ -101,6 +101,9 @@ Measured with `scripts/measure.ps1` (release build, Windows 11, 10–60 s runs):
 | 2026-12-26 | 0.1.0 (live panel) | Replayed champ select, demo data and icons | 29.4 MB | 94.3 MB | 0.04 % |
 | 2026-12-26 | 0.1.0 (live panel) | Replayed game with the live panel, demo data and icons | 41 MB (peak 42.2 MB) | 107.1 MB | 0.02 % |
 | 2026-12-26 | 0.1.0 (live panel) | A real ranked game of 26 minutes | 37.6 MB (peak 39.9 MB) | 113.6 MB | 0.02 % |
+| 2027-01-01 | 0.1.0 (look back) | League closed, waiting | 21.4 MB | 76.3 MB | 0.01 % |
+| 2027-01-01 | 0.1.0 (look back) | The look back, demo data | 32.9 MB | 88.6 MB | 0.01 % |
+| 2027-01-01 | 0.1.0 (look back) | The look back after a replayed game with the live panel | 38.7 MB | 94.3 MB | 0.03 % |
 
 "Memory (Task Manager)" is the private working set: what Task Manager shows
 in its Memory column. The full working set also counts Windows DLL pages that
@@ -144,7 +147,7 @@ target and the open decisions.
 - [x] Native window (egui) instead of the terminal, with a tray icon
 - [x] Live game panel from the Live Client Data API
 - [x] Rune import through the client
-- [ ] A look back at the game you just played, with its turning point
+- [x] A look back at the game you just played, with its turning point
 - [ ] An overview of your own games when Oxward opens
 - [ ] Optional overlay as a separate transparent window (no injection)
 - [ ] A first release

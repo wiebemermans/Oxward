@@ -84,5 +84,8 @@ better rule also works on old ones.
 - **Free the GPU memory in the tray** (about 18 MB) by closing the window and
   opening a new one on Show. Something must handle the tray icon's messages
   while no window exists.
+- **Draw less while the mouse moves.** Now that takes a whole core, on every screen
+  ([measurements](measurements.md#with-the-look-back)). It only happens with the mouse
+  over Oxward's own window.
 - A second launch brings the running Oxward to the front.
 - Screen reader support (egui's AccessKit), left out for size.
