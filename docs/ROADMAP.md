@@ -41,21 +41,26 @@ neither, so it can still move.
 
 ## Phase 6: After the game (now)
 
-A look back at the game you just played.
+A look back at the game you just played. The client already has a plain gold graph,
+so what Oxward adds is when the game turned, you next to your lane opponent, and a
+history.
 
 - [x] Check what the client's own match history gives: gold, XP and events per
       minute, and your runes, [without a key](riot-api.md#your-own-games)
+- [ ] Read a finished game by its id. The client's list can lag behind, and it has
+      the lanes wrong; its post-game screen does better
+- [ ] Save every game for phase 7, and your rank after it. From the first version
+      on, because the client keeps only 20 games and no history of your LP. No
+      names, no account codes and no game ids. The privacy page has to say so first
+- [ ] The view: the turning point, and you next to your lane opponent in gold, XP
+      and CS. Your last game stays on screen until the next champ select
 - [ ] The gold lead per minute, with the fights and objectives on it
-- [ ] You next to your lane opponent: gold, XP and CS. The match history has the
-      lanes wrong, the client's post-game screen does better
-- [ ] The turning point: the biggest gold swing that was never won back, where
-      gold counts for less the further a team is ahead
-      ([tried on ten games](backlog.md#the-turning-point)). It says when a game
-      turned, not why or through whom
-- [ ] Save a short summary of every game for phase 7, and your rank after it.
-      From the first version on, because the client keeps only 20 games and no
-      history of your LP. Only your own numbers and the champions, nothing that
-      identifies others. The privacy page has to say so first
+- [ ] Arrows to older games, to judge the turning points of more than ten
+
+The turning point is the biggest gold swing that was never won back, where gold
+counts for less the further a team is ahead
+([tried on ten games](backlog.md#the-turning-point)). It says when a game turned,
+not why or through whom.
 
 Players show as their champion, not by name: the match history doesn't say who
 hid theirs.
@@ -113,6 +118,7 @@ only the hotkey needs `unsafe`: one small module that allows it, or a crate.
 - [ ] Auto-update, or at least an update check
 - [ ] Code signing, so SmartScreen doesn't block the download
 - [ ] Crash logs written locally, never sent without asking
+- [ ] A setting to not keep your games
 - [ ] User docs and a changelog
 
 **Done when:** a stranger can install Oxward and use it for a week, and it stays
