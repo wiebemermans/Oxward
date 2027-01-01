@@ -18,8 +18,30 @@ position.
 - Riot allows highlighting important decisions and giving several choices, but
   not taking the decision away. So show statistics and options, never "pick
   this". Only use locked champions, nothing about hidden players.
-- Needs the same data as the builds in phase 5.
+- Needs the build data that is under [Later](ROADMAP.md#later) in the roadmap.
 - Room is tight: a section under the enemies, or its own tab.
+
+## Win-probability model
+
+For the turning point in the post-game view. That starts as a rule: the biggest
+gold swing that was never won back. The rule treats a lead of 3,000 gold the same
+at 12 minutes as at 35, where it means less. A model that has seen many games
+knows the difference.
+
+- **It can be simple.** In a
+  [student project](https://astro-wen.github.io/UCLA_C111_LoL/report.html) on
+  9,879 Diamond games at 10 minutes, logistic regression was right in 72.4% of
+  them and gradient boosting in 71.8%. Riot's own model for
+  [esports broadcasts](https://lolesports.com/en-US/news/dev-diary-win-probability-powered-by-aws-at-worlds)
+  is a heavier one (xgboost).
+- **Oxward stays small.** The training happens in Python, and only the numbers
+  that come out go into the app.
+- **It needs sampled games.** 5,000 timelines take just under 2 hours with a
+  development or personal key, plus the lists to find those games.
+- **What counts as a turning point stays our own rule.** None of these sources
+  has one.
+- Riot's rules don't mention win probability (read on 2027-01-01), so name it
+  when registering the app.
 
 ## Window
 

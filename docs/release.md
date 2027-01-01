@@ -10,6 +10,7 @@ policy pages, so check again before a release.
 | Feature | Own use | Public release |
 | --- | --- | --- |
 | Champ select, live panel, overlay, rune and item set import | nothing | nothing, it is all local |
+| Post-game view and overview | nothing, if [the client's match history](riot-api.md#your-own-games) is enough | the same, or else a production key and a proxy |
 | Rank and mastery, and in champ select form and win rate (over 15 games) | development or personal key | production key and a proxy |
 | Builds and matchups | a script that samples matches | the same script on a server |
 | Season win rates for everyone | not feasible | production key and stored matches |
@@ -39,6 +40,11 @@ important and give multiple choices", but "apps that dictate player decisions"
 aren't approved ([League docs](https://developer.riotgames.com/docs/lol), read on
 2027-01-01). So the other pages stay next to it, nothing is imported without a
 click, and no page is called the best. Mention it when registering the app.
+
+**An overlay.** The only kind among Riot's approved use cases shows static data
+from before the game ([League docs](https://developer.riotgames.com/docs/lol),
+read on 2027-01-01). They don't say whether one may show live numbers, so ask
+before it does, above all about the item lead.
 
 ## Riot's rules on money
 

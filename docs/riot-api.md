@@ -1,8 +1,8 @@
-# Riot API: keys, limits and storing matches
+# Riot API: keys, limits and where matches come from
 
 Checked on 2026-12-22 against Riot's
-[portal docs](https://developer.riotgames.com/docs/portal). Estimates are
-marked as such.
+[portal docs](https://developer.riotgames.com/docs/portal), unless a part says
+otherwise. Estimates are marked as such.
 
 ## Keys
 
@@ -22,15 +22,17 @@ marked as such.
   - after applying, Riot gives a code to put in `riot.txt` in the site's root
     ([steps](https://developer.riotgames.com/how-to-verify-site.html))
 - **A personal key needs no verification**, says the
-  [portal](https://developer.riotgames.com/docs/portal). Riot still showed the
-  `riot.txt` page after we applied, and the app's status is "Unverified".
-  Unknown whether that matters.
+  [portal](https://developer.riotgames.com/docs/portal). Riot still asked for it
+  after we applied, and verified wiebemermans.be on 2026-12-31. `riot.txt` is
+  gone again, as Riot asks; a production key may need a new one.
 - **Open question for Riot**, asked in the application: may Oxward show recent
   results and champion win rate for visible allies? The
   [League policy](https://developer.riotgames.com/docs/lol#game-policy) bars
   information about the current game that the player couldn't know, and the
   general policies bar shaming players over recent performance.
-- **Apply early**, as soon as the website is up. Riot's
+- **Apply as soon as others can use Oxward.** The
+  [FAQ](https://developer.riotgames.com/docs/faqs) says that production keys are
+  for apps that are finished or nearly so (read on 2027-01-01), and Riot's
   [December 2026 update](https://developer.riotgames.com/devrel-update-december-2026.html)
   mentions waits of over 12 months. It also announces changes to the endpoints
   that development and personal keys can use, without details, and a refresh
@@ -65,6 +67,36 @@ The API has no win rate per champion, can't filter matches by champion, and
 has no matchup statistics. All of that has to be counted from matches, at one
 request each.
 
+## Your own games
+
+For the post-game view and the overview. Two places have them:
+
+| | The League client | Riot's web API |
+| --- | --- | --- |
+| Key | none | yes, and a production key for a public release |
+| Your games | `/lol-match-history/v1/products/lol/current-summoner/matches` | match-v5, `by-puuid/{puuid}/ids` |
+| One game | `/lol-match-history/v1/games/{gameId}` | match-v5, `matches/{matchId}` |
+| Per minute | `/lol-match-history/v1/game-timelines/{gameId}` | match-v5, `matches/{matchId}/timeline` |
+| Can change | with any client update, and with [New Dawn](#new-dawn): Riot doesn't support it | Riot supports it, but [has announced changes](#keys) |
+
+**Try the client first:** without a key it works for everyone. Keep the source
+behind one type, so that the web API can take over.
+
+**Not tried yet.** The client's side comes from a
+[community description](https://raw.githubusercontent.com/dysolix/hasagi-types/main/swagger.json)
+of patch 16.21 (read on 2027-01-01). On paper:
+
+- A timeline has gold, XP, level and CS per player in every frame, and events
+  with a time and a place: kills, buildings and monsters.
+- A player's stats in a game have the runes, items, vision score and gold.
+- Every game lists the names and PUUIDs of all ten players, and nothing says who
+  hid theirs. So find your own row and model nothing else of who they are.
+- Neither side seems to have a history of your rank, only the current one.
+
+Riot has players viewing their own match history and stats among its
+[approved use cases](https://developer.riotgames.com/docs/lol) (read on
+2027-01-01).
+
 ## Storing matches
 
 Sites like League of Graphs most likely store every match they fetch. One match
@@ -89,3 +121,20 @@ production key and almost 4 years with a development key. So:
   proxy, and add their new games each time.
 - Stored matches are personal data of EU players, so GDPR applies: keep little
   and delete old data.
+
+## New Dawn
+
+League's big update, which is coming in 2027. What was known on 2027-01-01:
+
+- **The API:** Riot will say what changes
+  [after the full reveal](https://developer.riotgames.com/devrel-update-december-2026.html),
+  and has more to tell in January.
+- **The client** gets rebuilt and becomes part of the game's own engine, and
+  **runes** stay but get simpler. That is what
+  [RiftDaily](https://riftdaily.com/lol-new-dawn/), a news site, writes about
+  Riot's videos. What happens to saved rune pages isn't known.
+- **The client's local API** isn't mentioned in either of them. Champ select and
+  the rune pages depend on it.
+
+So nothing new for runes or an overlay before the reveal. Update this part after
+it.
