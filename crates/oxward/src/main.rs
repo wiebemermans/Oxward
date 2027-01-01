@@ -17,6 +17,7 @@ mod champion_cache;
 mod config;
 mod demo;
 mod files;
+mod hash;
 mod icons;
 mod live;
 mod logging;
