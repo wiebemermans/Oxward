@@ -1,4 +1,4 @@
-use reqwest::Method;
+use reqwest::{Method, StatusCode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -32,6 +32,15 @@ impl LcuClient {
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         let response = self.request(Method::GET, path, None::<&()>).await?;
         parse(response).await
+    }
+
+    /// [`get`](Self::get) for what isn't always there: `None` when the client
+    /// answers 404, `null` or nothing at all.
+    pub async fn find<T: DeserializeOwned>(&self, path: &str) -> Result<Option<T>> {
+        match self.get(path).await {
+            Err(Error::Status { status, .. }) if status == StatusCode::NOT_FOUND => Ok(None),
+            reply => reply,
+        }
     }
 
     /// `GET`s an LCU path and returns the body as it is, for files such as

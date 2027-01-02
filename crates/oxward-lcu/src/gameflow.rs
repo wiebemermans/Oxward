@@ -6,6 +6,8 @@
 
 use serde::Deserialize;
 
+use crate::GameId;
+
 pub const SESSION_PATH: &str = "/lol-gameflow/v1/session";
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -16,8 +18,10 @@ pub struct Session {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default)]
+#[serde(rename_all = "camelCase", default)]
 struct GameData {
+    game_id: GameId,
+    is_custom_game: bool,
     queue: Queue,
 }
 
@@ -36,6 +40,17 @@ struct Map {
 }
 
 impl Session {
+    /// The game going on. Already there near the end of champ select, and still
+    /// there on the post-game screens and sometimes after it, back in the lobby.
+    pub fn game_id(&self) -> Option<GameId> {
+        Some(self.game_data.game_id).filter(|id| id.is_game())
+    }
+
+    /// Whether the players set the game up themselves, as in the practice tool.
+    pub fn is_custom(&self) -> bool {
+        self.game_data.is_custom_game
+    }
+
     /// The queue, such as 420 (ranked solo/duo) or 450 (ARAM). `None` when the
     /// client doesn't say, as in a lobby without a queue (-1).
     pub fn queue(&self) -> Option<i64> {
@@ -86,6 +101,23 @@ mod tests {
         assert_eq!(empty.map(), None);
         // A lobby without a game mode yet.
         assert_eq!(session(r#"{"map": {"id": 0}}"#).map(), None);
+    }
+
+    #[test]
+    fn knows_the_game_and_whether_the_players_made_it() {
+        let drafted = session(r#"{"gameData": {"gameId": 7000000001, "queue": {"id": 400}}}"#);
+        assert_eq!(drafted.game_id(), Some(GameId::new(7_000_000_001)));
+        assert!(!drafted.is_custom());
+        // The id leads to all ten players.
+        assert!(!format!("{drafted:?}").contains("7000000001"));
+
+        // A custom game on the Rift is in the same mode as a drafted one.
+        let custom = session(
+            r#"{"map": {"gameMode": "CLASSIC"}, "gameData": {"gameId": 0, "isCustomGame": true}}"#,
+        );
+        assert!(custom.is_custom());
+        assert_eq!(custom.game_id(), None);
+        assert_eq!(session("{}").game_id(), None);
     }
 
     #[test]

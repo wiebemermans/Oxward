@@ -30,6 +30,10 @@ pub const GAMEFLOW_PHASE: &str = "OnJsonApiEvent_lol-gameflow_v1_gameflow-phase"
 pub const CHAMP_SELECT_SESSION: &str = "OnJsonApiEvent_lol-champ-select_v1_session";
 /// Gameflow session: queue, map and game data for the current game.
 pub const GAMEFLOW_SESSION: &str = "OnJsonApiEvent_lol-gameflow_v1_session";
+/// The post-game screen opens, changes or closes.
+pub const END_OF_GAME_STATS: &str = "OnJsonApiEvent_lol-end-of-game_v1_eog-stats-block";
+/// What a ranked game gave or cost, while the post-game screens are open.
+pub const LP_CHANGE: &str = "OnJsonApiEvent_lol-ranked_v1_current-lp-change-notification";
 
 /// One update from the client.
 #[derive(Clone, PartialEq, Deserialize)]

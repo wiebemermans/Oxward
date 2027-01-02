@@ -47,7 +47,7 @@ history.
 
 - [x] Check what the client's own match history gives: gold, XP and events per
       minute, and your runes, [without a key](riot-api.md#your-own-games)
-- [ ] Read a finished game by its id. The client's list can lag behind, and it has
+- [x] Read a finished game by its id. The client's list can lag behind, and it has
       the lanes wrong; its post-game screen does better
 - [ ] Save every game for phase 7, and your rank after it. From the first version
       on, because the client keeps only 20 games and no history of your LP. No
