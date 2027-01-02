@@ -54,7 +54,7 @@ history.
       names, no account codes and no game ids. The privacy page has to say so first
 - [x] The view: the turning point, and you next to your lane opponent in gold, XP
       and CS. Your last game stays on screen until the next champ select
-- [ ] The gold lead per minute, with the fights and objectives on it
+- [x] The gold lead per minute, with the fights and objectives on it
 - [ ] Arrows to older games, to judge the turning points of more than ten
 
 The turning point is the biggest gold swing that was never won back, where gold

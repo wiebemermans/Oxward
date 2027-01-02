@@ -121,6 +121,24 @@ backend gives the client 50 ms to answer first.
 The CPU time comes from `QueryProcessCycleTime`. What Windows normally reports goes
 in steps of 16 ms, too coarse for this.
 
+## With the look back
+
+Release build, 2027-01-01, the default window on a 100 % screen, demo replays:
+
+| Scenario | Memory |
+| --- | --- |
+| Waiting for the client | 21.4 MB |
+| A game with the live panel | 36.7 MB |
+| The look back, with no live panel before it | 32.9 MB |
+| The look back after a game with the live panel | 38.7 MB |
+
+None of them needs the processor. But **moving the mouse over the window takes a
+whole core**, on every screen and also while waiting for the client, so it isn't the
+chart: egui draws the window again for every movement, and the driver probably waits for the
+screen in between without giving the core back. With 60 made-up movements per second
+that was 7 s of CPU time in 7 s, and with 10 per second 0.1 s per second. The memory of
+the look back goes up by some 2 to 5 MB meanwhile.
+
 ## How to measure
 
 A demo replay of a game ends on the look back. For the live panel, replay a copy that

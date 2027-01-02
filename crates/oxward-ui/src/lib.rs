@@ -7,6 +7,7 @@
 //! leaving out the names of players the game hides, so nothing drawn from a
 //! snapshot can show what the game hides.
 
+mod chart;
 pub mod format;
 mod game;
 mod icon;

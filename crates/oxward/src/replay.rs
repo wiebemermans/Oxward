@@ -395,7 +395,9 @@ mod tests {
         let Some(TurningPoint::Found(turn)) = &review.turning_point else {
             panic!("{:?}", review.turning_point);
         };
-        assert_eq!((turn.from, turn.to, turn.kills), (12, Some(15), [4, 1]));
+        assert_eq!((turn.from, turn.to), (12, Some(15)));
+        assert_eq!(turn.during.kills, [4, 1]);
+        assert!(review.chart.as_ref().unwrap().marks.len() > 20);
         assert!(last.icons.contains_key(&review.champion.picture()));
         // The scoreboard was there until the end of the game.
         assert!(snapshots.iter().any(|s| s.game.is_some()));
