@@ -9,13 +9,10 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use oxward_lcu::champ_select::{self, Champions, Session};
 use oxward_lcu::connection::{self, ConnectionEvent, Options};
-use oxward_lcu::end_of_game::StatsBlock;
 use oxward_lcu::events::{
     CHAMP_SELECT_SESSION, CURRENT_SUMMONER, END_OF_GAME_STATS, GAMEFLOW_PHASE, GAMEFLOW_SESSION,
-    LP_CHANGE,
 };
 use oxward_lcu::lockfile::INSTALL_DIR_ENV;
-use oxward_lcu::ranked::LpChange;
 use oxward_lcu::summoner::CurrentSummoner;
 use oxward_lcu::{Credentials, Error, LcuClient, gameflow};
 use oxward_riot::players::RiotId;
@@ -61,7 +58,6 @@ pub async fn run(
         // in, for as long as it doesn't know.
         CURRENT_SUMMONER,
         END_OF_GAME_STATS,
-        LP_CHANGE,
     ]);
     // The environment variable is already read; this adds `.env`.
     if let Some(dir) = config.get(INSTALL_DIR_ENV) {
@@ -167,6 +163,8 @@ async fn run_with(
                 }
                 history::Arrived::GaveUp(id) => state.following().gave_up(id),
                 history::Arrived::Number(id, number) => state.following().number(id, number),
+                history::Arrived::Lanes(lanes) => state.following().lanes(lanes),
+                history::Arrived::Lp(lp) => state.following().lp(lp),
                 history::Arrived::Older(played) => save(&mut games, &mut state, *played),
             },
             () = runes.finished() => {}
@@ -223,8 +221,9 @@ async fn run_with(
     }
 }
 
-/// Asks for the games that ended, and for those that were played while Oxward
-/// wasn't there: that are not in `saved`, which says when the saved ones started.
+/// Asks for the games that ended with what their post-game screens have, and for
+/// those that were played while Oxward wasn't there: that are not in `saved`,
+/// which says when the saved ones started.
 fn want_games(history: &History, client: Option<&LcuClient>, state: &mut State, saved: Vec<i64>) {
     let account = state.account().cloned();
     let following = state.following();
@@ -232,6 +231,7 @@ fn want_games(history: &History, client: Option<&LcuClient>, state: &mut State, 
     if let Some(account) = &account {
         ask.ended = following.to_ask(account);
         ask.unclear = following.to_identify(account);
+        ask.screens = following.missing_on_screen(account);
         known.starts = saved;
         known.followed = following.ids();
     }
@@ -342,9 +342,6 @@ async fn catch_up(client: &LcuClient, state: &mut State) {
         }
     };
     state.catch_up(flow, &phase);
-    if state.on_post_game_screens() {
-        read_post_game(client, state).await;
-    }
     if phase == "ChampSelect" {
         match client.get::<Session>(champ_select::SESSION_PATH).await {
             Ok(session) => state.champ_select(session),
@@ -353,21 +350,6 @@ async fn catch_up(client: &LcuClient, state: &mut State) {
     } else {
         // Its end is an event too, missed if the connection dropped then.
         state.end_champ_select();
-    }
-}
-
-/// Reads what the client only has while its post-game screens are open.
-async fn read_post_game(client: &LcuClient, state: &mut State) {
-    let (lanes, lp) = tokio::join!(StatsBlock::fetch(client), LpChange::fetch(client));
-    match lanes {
-        Ok(Some(lanes)) => state.following().lanes(lanes),
-        Ok(None) => {}
-        Err(e) => debug!("could not read who played where: {e}"),
-    }
-    match lp {
-        Ok(Some(lp)) => state.following().lp(lp),
-        Ok(None) => {}
-        Err(e) => debug!("could not read what the game gave: {e}"),
     }
 }
 
@@ -989,6 +971,7 @@ mod tests {
                 let pace = Pace {
                     first: Duration::from_millis(5),
                     later: Duration::from_millis(5),
+                    screens: Duration::from_millis(5),
                     ..Pace::default()
                 };
                 let parts = Parts {
@@ -1076,15 +1059,17 @@ mod tests {
                     events.phase("WaitingForStats").await;
                     events.phase("PreEndOfGame").await;
                     events.push(end_of_game::STATS_PATH, samples::LANES).await;
-                    events.push(ranked::LP_CHANGE_PATH, samples::LP).await;
-                    // The match history is the last to have it.
-                    tokio::time::sleep(Duration::from_millis(40)).await;
-                    assert!(client.games().is_empty());
                     client.has_the_game().await;
+                    client.looks_back(0).await;
+                    assert!(client.games().is_empty(), "the LP may still come");
+                    // The client has no event for it: it has to be asked.
+                    client.answers(ranked::LP_CHANGE_PATH, samples::LP).await;
                     let games = client.saves(1).await;
                     assert_eq!((games[0].champion, games[0].opponent), (57, Some(28)));
                     assert_eq!(games[0].rank.as_ref().unwrap().lp, 84);
                     assert_eq!(games[0].minutes.len(), 5);
+                    let screen = client.screen.borrow().clone();
+                    assert!(screen.review.unwrap().rank.is_some());
 
                     events.push(end_of_game::STATS_PATH, "null").await;
                     events.phase("Lobby").await;
@@ -1144,11 +1129,9 @@ mod tests {
                     events.send(client.connection("pw")).await;
                     events.game_starts().await;
                     events.phase("WaitingForStats").await;
-                    events.push(ranked::LP_CHANGE_PATH, samples::LP).await;
                     events.phase("Lobby").await;
                     let games = client.saves(1).await;
                     assert_eq!(games[0].champion, 57);
-                    assert_eq!(games[0].rank.as_ref().unwrap().change, 21);
                 })
                 .await;
         }
@@ -1215,7 +1198,6 @@ mod tests {
                     events.game_starts().await;
                     events.phase("PreEndOfGame").await;
                     events.push(end_of_game::STATS_PATH, samples::LANES).await;
-                    events.push(ranked::LP_CHANGE_PATH, samples::LP).await;
                     events.send(ConnectionEvent::Disconnected).await;
 
                     // Somebody else signs in, on a client that has the game.
@@ -1233,7 +1215,6 @@ mod tests {
                     events.send(client.connection("again")).await;
                     let games = client.saves(1).await;
                     assert_eq!(games[0].account, samples::account());
-                    assert_eq!(games[0].rank.as_ref().unwrap().lp, 84);
                 })
                 .await;
         }

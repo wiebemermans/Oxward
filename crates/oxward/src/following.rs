@@ -14,6 +14,7 @@ use oxward_lcu::ranked::LpChange;
 use oxward_ui::model::Missing;
 use tracing::info;
 
+use crate::history::Screens;
 use crate::played::{self, Account, Played};
 
 /// The most games to remember. They only pile up while the client doesn't give
@@ -115,6 +116,18 @@ impl Followed {
         self.over.is_some() && open
     }
 
+    /// What its post-game screens haven't said yet.
+    fn missing(&self) -> Option<Screens> {
+        let (lanes, lp) = (self.lanes.is_none(), self.ranked && self.lp.is_none());
+        let game = self.id;
+        (lanes || lp).then_some(Screens { game, lanes, lp })
+    }
+
+    /// How many seconds ago Oxward saw that it was over.
+    fn ended_ago(&self) -> u64 {
+        self.over.map_or(0, |over| over.elapsed().as_secs())
+    }
+
     /// Your row in `game`. `None` when Oxward can't tell which one it is.
     fn find_you<'a>(&self, game: &'a Game) -> Option<&'a Participant> {
         if let Number::Is(number) = self.number {
@@ -212,6 +225,8 @@ impl Following {
     /// What the game gave or cost. It may still be that of the game before.
     pub fn lp(&mut self, lp: LpChange) {
         if let Some(game) = self.find(lp.game_id) {
+            let after = game.ended_ago();
+            info!("The client has your rank after the game, {after} s after it ended.");
             game.lp = Some(lp);
         }
     }
@@ -227,7 +242,7 @@ impl Following {
         let Some(followed) = self.find(id).filter(|followed| followed.is_asked()) else {
             return;
         };
-        let after = followed.over.map_or(0, |over| over.elapsed().as_secs());
+        let after = followed.ended_ago();
         let with = if timeline.is_some() {
             "with"
         } else {
@@ -275,6 +290,15 @@ impl Following {
         mine.filter(|game| game.is_asked()).map(|g| g.id).collect()
     }
 
+    /// What to ask the post-game screens that are open, when they are about a
+    /// game of this account.
+    pub fn missing_on_screen(&self, account: &Account) -> Option<Screens> {
+        let mine = self.games.iter();
+        let mut mine = mine.filter(|game| game.account.as_ref() == Some(account));
+        let game = mine.find(|game| Some(game.id) == self.on_screen)?;
+        game.missing().filter(|_| !game.is_done())
+    }
+
     /// The games that still have to be saved from here. Not those that were
     /// handed over already, or that couldn't be: the client's list may bring
     /// those after all.
@@ -317,8 +341,7 @@ impl Following {
         let on_screen = self.on_screen;
         let mut finished = Vec::new();
         for game in &mut self.games {
-            let all_in = game.lanes.is_some() && (game.lp.is_some() || !game.ranked);
-            let ready = all_in || on_screen != Some(game.id);
+            let ready = game.missing().is_none() || on_screen != Some(game.id);
             if !ready || !matches!(game.reply, Reply::In { complete: true, .. }) {
                 continue;
             }
@@ -473,6 +496,32 @@ mod tests {
         );
         following.playing(other(), true, Some(&account()));
         assert_eq!(following.take_finished().len(), 1);
+    }
+
+    #[test]
+    fn the_screens_are_asked_for_what_they_have_not_said() {
+        let missing = |following: &Following, account: &Account| {
+            let missing = following.missing_on_screen(account)?;
+            assert_eq!(missing.game, id());
+            Some((missing.lanes, missing.lp))
+        };
+        let mut following = after_a_game();
+        assert_eq!(missing(&following, &account()), Some((true, true)));
+        let somebody = Account::of("puuid-9").unwrap();
+        assert_eq!(missing(&following, &somebody), None);
+        following.lanes(lanes());
+        assert_eq!(missing(&following, &account()), Some((false, true)));
+        following.lp(lp());
+        assert_eq!(missing(&following, &account()), None);
+
+        // Only as long as they are open.
+        let mut following = after_a_game();
+        following.elsewhere();
+        assert_eq!(missing(&following, &account()), None);
+        // A game that isn't ranked gives no LP.
+        let mut following = Following::default();
+        following.post_game(Some((id(), false)), Some(&account()));
+        assert_eq!(missing(&following, &account()), Some((true, false)));
     }
 
     #[test]

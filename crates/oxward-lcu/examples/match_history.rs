@@ -8,11 +8,12 @@
 //! Without a number it lists your latest games, newest first. With one it shows
 //! that game minute by minute: the gold and XP of both teams, the kills (yours
 //! first), and the buildings and big monsters that went down, with a `+` if your
-//! team did it. It only reads, and champions and runes go by their number. It
-//! says nothing about who the other players are.
+//! team did it. It only reads, and runes go by their number. It says nothing
+//! about who the other players are.
 
 use std::process::ExitCode;
 
+use oxward_lcu::champ_select::Champions;
 use oxward_lcu::match_history::{
     self, BUILDING_KILL, CHAMPION_KILL, Frame, Game, MONSTER_KILL, Participant,
 };
@@ -79,21 +80,35 @@ fn happened(frame: &Frame, game: &Game, team: i64) -> String {
     format!("{mine}-{theirs} {rest}").trim_end().to_owned()
 }
 
-/// `2027-01-01 18:06, queue 440, 23 min, champion 57, won, 1/3/9`, in UTC.
-fn line(game: &Game, me: &Participant) -> String {
+/// `2027-01-01 18:06, queue 440 CLASSIC, 23 min, Maokai, won, 1/3/9`, in UTC.
+/// After that `custom` or `remake`, if it is one: Oxward doesn't save those.
+fn line(game: &Game, me: &Participant, champions: &Champions) -> String {
     let stats = &me.stats;
     let started = game.game_creation_date.get(..16).unwrap_or("no date");
-    format!(
-        "{}, queue {}, {} min, champion {}, {}, {}/{}/{}",
+    let champion = match champions.name(me.champion_id) {
+        Some(name) => name.to_owned(),
+        None => format!("champion {}", me.champion_id),
+    };
+    let mut line = format!(
+        "{}, queue {} {}, {} min, {champion}, {}, {}/{}/{}",
         started.replace('T', " "),
         game.queue_id,
+        game.game_mode,
         game.game_duration / 60,
-        me.champion_id,
         if stats.win { "won" } else { "lost" },
         stats.kills,
         stats.deaths,
         stats.assists
-    )
+    );
+    for (is_one, what) in [
+        (game.is_custom(), ", custom"),
+        (game.is_remake(), ", remake"),
+    ] {
+        if is_one {
+            line.push_str(what);
+        }
+    }
+    line
 }
 
 async fn show(client: &LcuClient, game: &Game, me: &Participant) -> Result<(), Error> {
@@ -121,13 +136,15 @@ async fn show(client: &LcuClient, game: &Game, me: &Participant) -> Result<(), E
 async fn run(number: Option<usize>) -> Result<ExitCode, Error> {
     let client = LcuClient::new(Credentials::discover()?)?;
     let list = match_history::list(&client).await?;
+    // Without the names there are still the numbers.
+    let champions = Champions::fetch(&client).await.unwrap_or_default();
     let games = (1..).zip(&list);
     let mut shown = false;
     for (n, game) in games.filter(|(n, _)| number.is_none_or(|number| number == *n)) {
         let Some(me) = game.participants.first() else {
             continue;
         };
-        println!("{n:>2}: {}", line(game, me));
+        println!("{n:>2}: {}", line(game, me, &champions));
         if number.is_some() {
             show(&client, game, me).await?;
         }
@@ -182,11 +199,16 @@ mod tests {
 
     #[test]
     fn a_line_says_how_a_game_went() {
-        let game: Game = serde_json::from_str(GAME).unwrap();
-        assert_eq!(
-            line(&game, &game.participants[1]),
-            "2023-11-14 22:13, queue 440, 3 min, champion 57, won, 1/3/9"
-        );
+        let shown = |reply: &str, champions: &Champions| {
+            let game: Game = serde_json::from_str(reply).unwrap();
+            line(&game, &game.participants[1], champions)
+        };
+        let names = Champions::from_pairs([(57, "Maokai".to_owned())]);
+        let expected = "2023-11-14 22:13, queue 440 CLASSIC, 3 min, Maokai, won, 1/3/9";
+        assert_eq!(shown(GAME, &names), expected);
+        let custom = GAME.replace("MATCHED_GAME", "CUSTOM_GAME");
+        assert_eq!(shown(&custom, &names), format!("{expected}, custom"));
+        assert!(shown(GAME, &Champions::default()).contains(" champion 57, "));
     }
 
     #[test]

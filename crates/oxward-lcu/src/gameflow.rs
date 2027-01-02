@@ -10,6 +10,15 @@ use crate::GameId;
 
 pub const SESSION_PATH: &str = "/lol-gameflow/v1/session";
 
+/// Clash, on Summoner's Rift and on the Howling Abyss.
+const CLASH: [i64; 2] = [700, 720];
+
+/// Whether this is a queue of Clash. The client calls those games custom, but
+/// the players didn't set them up.
+pub(crate) fn is_clash(queue: i64) -> bool {
+    CLASH.contains(&queue)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Session {
@@ -48,7 +57,7 @@ impl Session {
 
     /// Whether the players set the game up themselves, as in the practice tool.
     pub fn is_custom(&self) -> bool {
-        self.game_data.is_custom_game
+        self.game_data.is_custom_game && !is_clash(self.game_data.queue.id)
     }
 
     /// The queue, such as 420 (ranked solo/duo) or 450 (ARAM). `None` when the
@@ -116,6 +125,8 @@ mod tests {
             r#"{"map": {"gameMode": "CLASSIC"}, "gameData": {"gameId": 0, "isCustomGame": true}}"#,
         );
         assert!(custom.is_custom());
+        let clash = session(r#"{"gameData": {"isCustomGame": true, "queue": {"id": 720}}}"#);
+        assert!(!clash.is_custom());
         assert_eq!(custom.game_id(), None);
         assert_eq!(session("{}").game_id(), None);
     }

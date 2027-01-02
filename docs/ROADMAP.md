@@ -56,8 +56,12 @@ history.
       and CS. Your last game stays on screen until the next champ select
 - [x] The gold lead per minute, with the fights and objectives on it
 - [x] Arrows to older games, to judge the turning points of more than ten
-- [ ] Try it with real games: a ranked one, one with Play Again at once, and an
-      ARAM. Then go through your games and see whether the turning points are right
+- [x] Try it with a real ranked game. On 2027-01-02 the look back was there after a
+      second, with the turning point where the player saw it, but
+      [without the LP](riot-api.md#your-own-games)
+- [ ] See the LP after another ranked game, now that Oxward asks for it
+- [ ] Go through your games with the arrows, and see whether the other turning
+      points are right
 
 The turning point is the biggest gold swing that was never won back, where gold
 counts for less the further a team is ahead

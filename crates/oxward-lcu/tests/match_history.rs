@@ -173,6 +173,10 @@ fn tells_remakes_and_custom_games_apart() {
 
     assert!(with("MATCHED_GAME", "CUSTOM_GAME").is_custom());
     assert!(with(r#""queueId": 440"#, r#""queueId": 0"#).is_custom());
+    // ARAM Clash, as a real client has it.
+    let clash = GAME_JSON.replace("MATCHED_GAME", "CUSTOM_GAME");
+    let clash = clash.replace(r#""queueId": 440"#, r#""queueId": 720"#);
+    assert!(!serde_json::from_str::<Game>(&clash).unwrap().is_custom());
 }
 
 #[tokio::test]

@@ -5,17 +5,23 @@
 //! for a while. Once per client it also reads the client's own list, for the
 //! games that were played while Oxward wasn't there.
 //!
+//! The post-game screens have the rest, and only while they are open. The client
+//! has an event for the lanes but none for the LP, so the task asks for what is
+//! still missing.
+//!
 //! The id of a game leads to all ten players, so the log never has one. The
 //! errors of the client library leave it out as well.
 
 use std::cmp::Reverse;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use oxward_lcu::end_of_game::StatsBlock;
 use oxward_lcu::match_history::{self, Game, Timeline};
+use oxward_lcu::ranked::LpChange;
 use oxward_lcu::{Credentials, Error, GameId, LcuClient};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::game_book::is_known;
 use crate::played::{self, Account, Played};
@@ -39,6 +45,9 @@ pub struct Pace {
     /// How many times to ask for the timeline before passing on a game without
     /// one. It is still asked for after that.
     pub timeline_tries: u32,
+    /// The wait between the first tries for what the post-game screens have:
+    /// shorter, because those can close at any moment.
+    pub screens: Duration,
 }
 
 impl Default for Pace {
@@ -50,6 +59,7 @@ impl Default for Pace {
             later: Duration::from_secs(15),
             tries: 76,
             timeline_tries: 20,
+            screens: Duration::from_secs(2),
         }
     }
 }
@@ -71,6 +81,18 @@ pub struct Ask {
     pub ended: Vec<GameId>,
     /// Those that are in, but without saying which of the ten is you.
     pub unclear: Vec<GameId>,
+    /// What is missing of the post-game screens that are open.
+    pub screens: Option<Screens>,
+}
+
+/// What the post-game screens of this game haven't said yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Screens {
+    pub game: GameId,
+    /// Who played where.
+    pub lanes: bool,
+    /// What the game gave or cost.
+    pub lp: bool,
 }
 
 /// The games that needn't come from the client's list.
@@ -99,6 +121,10 @@ pub enum Arrived {
     /// Your number in a game that wasn't clear. `None` when the client's list
     /// doesn't have that game.
     Number(GameId, Option<i64>),
+    /// Who played where in the game on the post-game screens.
+    Lanes(StatsBlock),
+    /// What that game gave or cost.
+    Lp(LpChange),
     /// A game from the client's list that wasn't saved yet.
     Older(Box<Played>),
 }
@@ -190,6 +216,7 @@ async fn run(mut wanted: watch::Receiver<Wanted>, arrived: mpsc::Sender<Arrived>
             tokio::join!(
                 look_up(client, &now.ask.ended, &arrived, pace),
                 find_numbers(client, &now.ask.unclear, &arrived, pace),
+                read_screens(client, now.ask.screens, &arrived, pace),
                 list
             );
         };
@@ -325,6 +352,52 @@ async fn find_numbers(
     }
 }
 
+/// Asks for what is missing of the post-game screens. Once it is in, or when they
+/// close, something else is wanted and this stops.
+async fn read_screens(
+    client: &LcuClient,
+    missing: Option<Screens>,
+    arrived: &mpsc::Sender<Arrived>,
+    pace: Pace,
+) {
+    let Some(missing) = missing else {
+        return;
+    };
+    let mut told = false;
+    let mut not_read = |what: &str, e: anyhow::Error| {
+        // Then the client changed, and once in the log is enough.
+        if matches!(e.downcast_ref(), Some(Error::Json { .. })) && !told {
+            told = true;
+            warn!("could not read {what} on the post-game screens: {e:#}");
+        } else {
+            debug!("not yet {what}: {e:#}");
+        }
+    };
+    for round in 0..pace.tries {
+        // Either can still be of the game before.
+        if missing.lanes {
+            match in_time(StatsBlock::fetch(client)).await {
+                Ok(Some(lanes)) if lanes.game_id == missing.game => {
+                    let _ = arrived.send(Arrived::Lanes(lanes)).await;
+                }
+                Ok(_) => {}
+                Err(e) => not_read("who played where", e),
+            }
+        }
+        if missing.lp {
+            match in_time(LpChange::fetch(client)).await {
+                Ok(Some(lp)) if lp.game_id == missing.game => {
+                    let _ = arrived.send(Arrived::Lp(lp)).await;
+                }
+                Ok(_) => {}
+                Err(e) => not_read("the LP", e),
+            }
+        }
+        let early = round < pace.first_tries;
+        tokio::time::sleep(if early { pace.screens } else { pace.later }).await;
+    }
+}
+
 /// Passes on the games of the client's list that aren't saved yet. False when
 /// the list didn't come.
 ///
@@ -432,6 +505,7 @@ fn is_not_found(error: &anyhow::Error) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use oxward_lcu::{end_of_game, ranked};
     use serde_json::{Value, json};
     use tokio::time::timeout;
     use wiremock::matchers::path;
@@ -450,6 +524,7 @@ mod tests {
         later: Duration::from_millis(10),
         tries: 12,
         timeline_tries: 3,
+        screens: Duration::from_millis(5),
     };
 
     fn id(number: i64) -> GameId {
@@ -812,6 +887,51 @@ mod tests {
         }
         assert_eq!(found, [(id(3), Some(2)), (id(4), None)]);
         nothing_more(&mut history).await;
+    }
+
+    #[tokio::test]
+    async fn asks_for_what_the_post_game_screens_have_not_said() {
+        let server = server().await;
+        let lp = ranked::LP_CHANGE_PATH;
+        let before = with(samples::LP, &[("/gameId", json!(5))]).to_string();
+        // Nothing yet, and then still that of the game before.
+        for reply in [ok("null"), ok(&before)] {
+            let twice = Mock::given(path(lp)).respond_with(reply).up_to_n_times(2);
+            twice.mount(&server).await;
+        }
+        answer(&server, lp, ok(samples::LP)).await;
+        answer(&server, end_of_game::STATS_PATH, ok(samples::LANES)).await;
+        let client = client_for(&server, "pw");
+        let mut history = History::spawn(PACE);
+        let missing = |lanes, lp| Ask {
+            screens: Some(Screens {
+                game: id(FIRST),
+                lanes,
+                lp,
+            }),
+            ..Ask::default()
+        };
+        let ask = |history: &History, ask| {
+            history.want(Some(&client), Some(&account()), ask, Known::default());
+        };
+        ask(&history, missing(false, true));
+        match next(&mut history).await {
+            Arrived::Lp(lp) => assert_eq!(lp.league_points_delta, 21),
+            other => panic!("{other:?}"),
+        }
+        assert!(asked(&server, lp).await >= 5);
+        assert_eq!(asked(&server, end_of_game::STATS_PATH).await, 0);
+
+        // And the lanes, for when Oxward missed their event.
+        ask(&history, missing(true, false));
+        loop {
+            match next(&mut history).await {
+                Arrived::Lanes(lanes) => break assert_eq!(lanes.players().count(), 10),
+                // One more may have been on its way.
+                Arrived::Lp(_) => {}
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     #[tokio::test]

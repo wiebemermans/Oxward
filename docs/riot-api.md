@@ -84,17 +84,21 @@ works for everyone. Keep the source behind one type, so that the web API can tak
 over. Ask for the game that just ended by its id, which the client's gameflow
 session already has during the game.
 
-Tried on 2027-01-01 with a real client (patch 16.24), right after a ranked flex
-game. `cargo run -p oxward-lcu --example match_history -- 1` shows your latest
-game, also to see whether this still works after a patch.
+Tried with a real client (patch 16.24): on 2027-01-01 right after a ranked flex
+game, and on 2027-01-02 with Oxward open during one. `cargo run -p oxward-lcu
+--example match_history` lists your games, and with `-- 1` shows the latest minute
+by minute, also to see whether this still works after a patch.
 
-- **The list** is always your last 20 games, of all modes, and a game is in it
-  within minutes after it ends. `begIndex` and `endIndex` do nothing, not even for
-  fewer games. So an overview without a key only goes back further with games that
-  Oxward saved. **It can lag behind:** the makers of other tools found that the
-  client keeps the list once somebody asked for it, one of them for as long as the
-  client runs ([mayhem-tracker](https://github.com/Yhprum/mayhem-tracker)). Not
-  tried yet.
+- **A game that just ended** is there a second later, with its timeline. The
+  post-game screens have the lanes and the LP within half a second.
+
+- **The list** is always your last 20 games, of all modes, also those you played on
+  another PC. `begIndex` and `endIndex` do nothing, not even for fewer games. So an
+  overview without a key only goes back further with games that Oxward saved. **It
+  may lag behind:** the makers of other tools found that the client keeps the list
+  once somebody asked for it, one of them for as long as the client runs
+  ([mayhem-tracker](https://github.com/Yhprum/mayhem-tracker)). Not seen yet: after
+  Oxward had asked for it, a new game was in it within two minutes.
 - **Which player you are:** the list has your row alone, with the number you have
   in the whole game (`participantId`). So nobody has to be found by name. The
   whole game holds the names and PUUIDs of all ten, and nothing says who hid
@@ -105,15 +109,21 @@ game, also to see whether this still works after a patch.
   the team is that of the killer). An elder dragon is a `DRAGON` with the subtype
   `ELDER_DRAGON`, and every voidgrub is a `HORDE` of its own. Inhibitors and the
   turrets at the Nexus come back, so the same one can fall twice. 71 KB for 23
-  minutes.
+  minutes. ARAM Mayhem has one too. Its last frame has exactly the gold and CS of
+  your row (15 games, 9 of them in the jungle).
 - **Your row** also has your runes, items, vision score and gold.
 - **The lanes are wrong:** one team had two junglers. The client's post-game
   screen does better, with ten different positions in `detectedTeamPosition`
   (`/lol-end-of-game/v1/eog-stats-block`). That is only there while the post-game
   screens are open, which can be seconds, and there is an event for it.
 - **LP:** `/lol-ranked/v1/current-lp-change-notification` says what a ranked game
-  gave or cost, and your rank after it, just as long as that screen. Neither side
-  seems to have a history of that, so save it after every game.
+  gave or cost, and your rank after it, just as long as that screen, and is `null`
+  the rest of the time. **There is no event for it, so ask:** `/help` lists all 886
+  events of the client without this one, and in the first game with Oxward nothing
+  came. Neither side seems to have a history of the LP, so save it after every game.
+- **Clash** is a `CUSTOM_GAME`, like a game that players set up themselves. Only the
+  queue tells them apart: 720 for ARAM Clash (six real games), and 700 on Summoner's
+  Rift by Riot's own list.
 - **A remake** has `gameEndedInEarlySurrender`, or a result that starts with
   `Abort`, says the code of other tools. Not seen yet.
 
