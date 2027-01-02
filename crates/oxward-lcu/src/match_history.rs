@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer};
 
+use crate::gameflow::is_clash;
 use crate::{Error, GameId, LcuClient, Result};
 
 const LIST_PATH: &str = "/lol-match-history/v1/products/lol/current-summoner/matches";
@@ -103,7 +104,8 @@ impl Game {
 
     /// Whether the players set it up themselves, as in the practice tool.
     pub fn is_custom(&self) -> bool {
-        self.game_type == "CUSTOM_GAME" || self.queue_id <= 0
+        let says_so = self.game_type == "CUSTOM_GAME" && !is_clash(self.queue_id);
+        says_so || self.queue_id <= 0
     }
 
     /// The team of the player with this number. `None` for 0, which the client

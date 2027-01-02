@@ -295,6 +295,7 @@ pub fn queue(id: i64) -> Option<&'static str> {
         480 => "Swiftplay",
         490 => "Quickplay",
         700 => "Clash",
+        720 => "ARAM Clash",
         1700 => "Arena",
         1900 => "URF",
         // Both seen in recordings.
@@ -457,6 +458,7 @@ mod tests {
     #[test]
     fn names_queues_and_steps() {
         assert_eq!(queue(440), Some("Ranked Flex"));
+        assert_eq!(queue(720), Some("ARAM Clash"));
         assert_eq!(queue(123_456), None);
         assert_eq!(timer_step("BAN_PICK"), "Ban & pick");
         assert_eq!(timer_step("SOMETHING_NEW"), "SOMETHING_NEW");

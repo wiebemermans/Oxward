@@ -629,7 +629,10 @@ mod tests {
         for mode in ["CHERRY", "STRAWBERRY", "TFT", "PRACTICETOOL", "NEW", ""] {
             assert!(!count(&[("/gameMode", json!(mode))]), "{mode}");
         }
-        assert!(!count(&[("/gameType", json!("CUSTOM_GAME"))]));
+        let custom = ("/gameType", json!("CUSTOM_GAME"));
+        assert!(!count(std::slice::from_ref(&custom)));
+        // What the client calls a Clash game too.
+        assert!(count(&[custom, ("/queueId", json!(720))]));
         assert!(!count(&[("/endOfGameResult", json!("Abort_Unexpected"))]));
         let remake = "/participants/1/stats/gameEndedInEarlySurrender";
         assert!(!count(&[(remake, json!(true))]));
