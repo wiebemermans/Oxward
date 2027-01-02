@@ -1,0 +1,611 @@
+//! The games that Oxward saw being played, until they are saved.
+//!
+//! What there is to know about a game comes from three sides, in any order: the
+//! post-game screens have the lanes and the LP, but only while they are open,
+//! and the match history has the rest, some time after the game. So they are put
+//! together here, by the id of the game.
+
+use std::time::Instant;
+
+use oxward_lcu::GameId;
+use oxward_lcu::end_of_game::StatsBlock;
+use oxward_lcu::match_history::{Game, Participant, Timeline};
+use oxward_lcu::ranked::LpChange;
+use tracing::info;
+
+use crate::played::{self, Account, Played};
+
+/// The most games to remember. They only pile up while the client doesn't give
+/// them.
+const KEEP: usize = 8;
+
+#[derive(Default)]
+pub struct Following {
+    /// The oldest first.
+    games: Vec<Followed>,
+    /// The game whose post-game screens are open. More can still come for it.
+    on_screen: Option<GameId>,
+}
+
+struct Followed {
+    id: GameId,
+    /// Who played it; `None` until Oxward knows who is signed in.
+    account: Option<Account>,
+    ranked: bool,
+    /// Your team and champion, as the game's scoreboard had them.
+    you: Option<(i64, i64)>,
+    /// Your number in the game, for when your team and champion don't tell.
+    number: Number,
+    lanes: Option<StatsBlock>,
+    lp: Option<LpChange>,
+    /// When Oxward saw that it was over.
+    over: Option<Instant>,
+    reply: Reply,
+}
+
+/// Which of the ten you are, by the client's list of games.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Number {
+    /// Mostly it isn't needed. It is in One for All, and when neither the
+    /// scoreboard nor the post-game screens were there to say who you are.
+    NotAsked,
+    Asked,
+    Is(i64),
+    /// The list doesn't have the game.
+    Unknown,
+}
+
+/// What the match history says about a game.
+enum Reply {
+    /// Nothing yet.
+    Waiting,
+    /// Nothing, after many tries. It is asked again at the next occasion.
+    GaveUp,
+    In {
+        game: Box<Game>,
+        timeline: Option<Timeline>,
+        /// The timeline is there, or won't come any more.
+        complete: bool,
+    },
+    /// Handed over to be saved, or not worth that.
+    Done,
+}
+
+impl Followed {
+    fn new(id: GameId, ranked: bool, account: Option<&Account>) -> Self {
+        Self {
+            id,
+            account: account.cloned(),
+            ranked,
+            you: None,
+            number: Number::NotAsked,
+            lanes: None,
+            lp: None,
+            over: None,
+            reply: Reply::Waiting,
+        }
+    }
+
+    /// Whether the match history is still asked for it.
+    fn is_asked(&self) -> bool {
+        let open = match self.reply {
+            Reply::Waiting => true,
+            Reply::In { complete, .. } => !complete,
+            Reply::GaveUp | Reply::Done => false,
+        };
+        self.over.is_some() && open
+    }
+
+    /// Your row in `game`. `None` when Oxward can't tell which one it is.
+    fn find_you<'a>(&self, game: &'a Game) -> Option<&'a Participant> {
+        if let Number::Is(number) = self.number {
+            let mut players = game.participants.iter();
+            return players.find(|p| p.participant_id == number);
+        }
+        let mut on_screen = self.lanes.iter().flat_map(StatsBlock::players);
+        let you = on_screen.find(|p| p.is_local_player);
+        let (team, champion) = you.map(|p| (p.team_id, p.champion_id)).or(self.you)?;
+        played::find_you(game, team, champion)
+    }
+
+    /// The game as far as it is known. `None` when it isn't worth saving, or
+    /// when Oxward can't tell which of the ten is you.
+    fn played(&self, account: Account) -> Option<Played> {
+        let Reply::In { game, timeline, .. } = &self.reply else {
+            return None;
+        };
+        let you = self.find_you(game).filter(|_| played::counts(game))?;
+        let (lanes, lp) = (self.lanes.as_ref(), self.lp.as_ref());
+        Some(Played::new(
+            account,
+            game,
+            timeline.as_ref(),
+            you,
+            lanes,
+            lp,
+        ))
+    }
+
+    /// Whether the client's list has to say which of the ten is you.
+    fn needs_number(&self) -> bool {
+        let Reply::In { game, .. } = &self.reply else {
+            return false;
+        };
+        self.number != Number::Unknown && played::counts(game) && self.find_you(game).is_none()
+    }
+}
+
+impl Following {
+    /// This game is being played. Repeating it is free.
+    pub fn playing(&mut self, id: GameId, ranked: bool, account: Option<&Account>) {
+        self.on_screen = None;
+        // Also when the client was gone for a moment and the game went on.
+        self.follow(id, ranked, account).over = None;
+        self.end_others(Some(id));
+    }
+
+    /// The post-game screens are open, of this game if it is one to follow.
+    pub fn post_game(&mut self, game: Option<(GameId, bool)>, account: Option<&Account>) {
+        self.on_screen = game.map(|(id, _)| id);
+        if let Some((id, ranked)) = game {
+            // Oxward may have been started just now.
+            self.follow(id, ranked, account);
+        }
+        self.end_others(None);
+    }
+
+    /// No game and no post-game screens.
+    pub fn elsewhere(&mut self) {
+        self.on_screen = None;
+        self.end_others(None);
+    }
+
+    /// The client is gone. What is still missing is asked from the next one.
+    pub fn disconnected(&mut self) {
+        self.elsewhere();
+        self.ask_again();
+    }
+
+    /// Somebody is signed in.
+    pub fn set_account(&mut self, account: &Account) {
+        for game in &mut self.games {
+            game.account.get_or_insert_with(|| account.clone());
+        }
+    }
+
+    /// Your team and champion in the game being played.
+    pub fn set_you(&mut self, team: i64, champion: i64) {
+        if let Some(game) = self.games.iter_mut().find(|game| game.over.is_none()) {
+            game.you = Some((team, champion));
+        }
+    }
+
+    /// Who played where. It may still be that of the game before.
+    pub fn lanes(&mut self, lanes: StatsBlock) {
+        if let Some(game) = self.find(lanes.game_id) {
+            game.lanes = Some(lanes);
+        }
+    }
+
+    /// What the game gave or cost. It may still be that of the game before.
+    pub fn lp(&mut self, lp: LpChange) {
+        if let Some(game) = self.find(lp.game_id) {
+            game.lp = Some(lp);
+        }
+    }
+
+    /// The match history has the game. `complete` when nothing more is coming.
+    pub fn arrived(
+        &mut self,
+        id: GameId,
+        game: Box<Game>,
+        timeline: Option<Timeline>,
+        complete: bool,
+    ) {
+        let Some(followed) = self.find(id).filter(|followed| followed.is_asked()) else {
+            return;
+        };
+        let after = followed.over.map_or(0, |over| over.elapsed().as_secs());
+        let with = if timeline.is_some() {
+            "with"
+        } else {
+            "without"
+        };
+        info!("The client has the game, {with} its timeline, {after} s after it ended.");
+        followed.reply = Reply::In {
+            game,
+            timeline,
+            complete,
+        };
+    }
+
+    /// The match history doesn't have the game after many tries.
+    pub fn gave_up(&mut self, id: GameId) {
+        if let Some(game) = self.find(id)
+            && matches!(game.reply, Reply::Waiting)
+        {
+            game.reply = Reply::GaveUp;
+        }
+    }
+
+    /// Your number in a game. `None` when the client's list doesn't have it.
+    pub fn number(&mut self, id: GameId, number: Option<i64>) {
+        if let Some(game) = self.find(id) {
+            game.number = number.map_or(Number::Unknown, Number::Is);
+        }
+    }
+
+    /// The games of this account of which the client's list has to say which
+    /// player you are.
+    pub fn to_identify(&self, account: &Account) -> Vec<GameId> {
+        let asked = self
+            .games
+            .iter()
+            .filter(|game| game.number == Number::Asked);
+        let mine = asked.filter(|game| game.account.as_ref() == Some(account));
+        mine.map(|game| game.id).collect()
+    }
+
+    /// The games of this account to ask the match history for.
+    pub fn to_ask(&self, account: &Account) -> Vec<GameId> {
+        let mine = self.games.iter();
+        let mine = mine.filter(|game| game.account.as_ref() == Some(account));
+        mine.filter(|game| game.is_asked()).map(|g| g.id).collect()
+    }
+
+    /// The games that still have to be saved from here. Not those that were
+    /// handed over already, or that couldn't be: the client's list may bring
+    /// those after all.
+    pub fn ids(&self) -> Vec<GameId> {
+        let games = self.games.iter();
+        let open = games.filter(|game| !matches!(game.reply, Reply::Done));
+        open.map(|game| game.id).collect()
+    }
+
+    /// The games that are ready to be saved, each of them once: nothing more is
+    /// coming, or everything is in. What the post-game screens didn't say while
+    /// they were open won't come any more.
+    pub fn take_finished(&mut self) -> Vec<Played> {
+        let on_screen = self.on_screen;
+        let mut finished = Vec::new();
+        for game in &mut self.games {
+            let all_in = game.lanes.is_some() && (game.lp.is_some() || !game.ranked);
+            let ready = all_in || on_screen != Some(game.id);
+            if !ready || !matches!(game.reply, Reply::In { complete: true, .. }) {
+                continue;
+            }
+            // Without an account there is nobody to save it for, yet.
+            let Some(account) = game.account.clone() else {
+                continue;
+            };
+            if game.needs_number() {
+                game.number = Number::Asked;
+                continue;
+            }
+            finished.extend(game.played(account));
+            game.reply = Reply::Done;
+        }
+        finished
+    }
+
+    fn find(&mut self, id: GameId) -> Option<&mut Followed> {
+        self.games.iter_mut().find(|game| game.id == id)
+    }
+
+    fn follow(&mut self, id: GameId, ranked: bool, account: Option<&Account>) -> &mut Followed {
+        let place = match self.games.iter().position(|game| game.id == id) {
+            Some(place) => place,
+            None => {
+                self.games.retain(|g| !matches!(g.reply, Reply::Done));
+                if self.games.len() >= KEEP {
+                    self.games.remove(0);
+                }
+                self.games.push(Followed::new(id, ranked, account));
+                self.games.len() - 1
+            }
+        };
+        &mut self.games[place]
+    }
+
+    /// Every game is over, except this one. When one just ended, those that
+    /// didn't come before get another go.
+    fn end_others(&mut self, playing: Option<GameId>) {
+        let mut one_ended = false;
+        for game in &mut self.games {
+            if Some(game.id) != playing && game.over.is_none() {
+                game.over = Some(Instant::now());
+                one_ended = true;
+            }
+        }
+        if one_ended {
+            self.ask_again();
+        }
+    }
+
+    fn ask_again(&mut self) {
+        for game in &mut self.games {
+            if matches!(game.reply, Reply::GaveUp) {
+                game.reply = Reply::Waiting;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::played::samples::{self, account, game, lanes, lp, timeline, with};
+
+    /// The game of the samples.
+    fn id() -> GameId {
+        GameId::new(7_000_000_001)
+    }
+
+    fn other() -> GameId {
+        GameId::new(7_000_000_002)
+    }
+
+    /// A ranked game that just ended, with the post-game screens open.
+    fn after_a_game() -> Following {
+        let mut following = Following::default();
+        following.playing(id(), true, Some(&account()));
+        following.set_you(100, 57);
+        following.post_game(Some((id(), true)), Some(&account()));
+        following
+    }
+
+    fn arrive(following: &mut Following) {
+        following.arrived(id(), Box::new(game()), Some(timeline()), true);
+    }
+
+    #[test]
+    fn a_game_is_asked_for_once_it_is_over() {
+        let mut following = Following::default();
+        following.playing(id(), true, Some(&account()));
+        assert!(following.to_ask(&account()).is_empty());
+        following.post_game(Some((id(), true)), Some(&account()));
+        assert_eq!(following.to_ask(&account()), [id()]);
+        following.elsewhere();
+        assert_eq!(following.to_ask(&account()), [id()]);
+        arrive(&mut following);
+        assert!(following.to_ask(&account()).is_empty());
+        // Something else going on doesn't bring it back.
+        following.post_game(Some((id(), true)), Some(&account()));
+        assert!(following.to_ask(&account()).is_empty());
+    }
+
+    #[test]
+    fn is_ready_once_when_all_is_in_whatever_came_first() {
+        let steps: [fn(&mut Following); 3] = [arrive, |f| f.lanes(lanes()), |f| f.lp(lp())];
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let mut following = after_a_game();
+            for (n, step) in order.into_iter().enumerate() {
+                assert!(following.take_finished().is_empty(), "{order:?}, step {n}");
+                steps[step](&mut following);
+            }
+            let finished = following.take_finished();
+            assert_eq!(finished.len(), 1, "{order:?}");
+            assert_eq!(finished[0].opponent, Some(28));
+            assert_eq!(finished[0].rank.as_ref().unwrap().lp, 84);
+            assert_eq!(finished[0].minutes.len(), 5);
+            following.elsewhere();
+            assert!(following.take_finished().is_empty(), "once");
+        }
+    }
+
+    #[test]
+    fn nothing_more_comes_once_the_post_game_screens_are_gone() {
+        // Play Again, before there were any lanes or LP.
+        let mut following = after_a_game();
+        following.elsewhere();
+        arrive(&mut following);
+        let finished = following.take_finished();
+        assert_eq!((finished.len(), finished[0].rank.clone()), (1, None));
+        // By what the scoreboard said, and Smite.
+        assert_eq!((finished[0].champion, finished[0].opponent), (57, Some(28)));
+
+        // The other way round: the game was there first.
+        let mut following = after_a_game();
+        arrive(&mut following);
+        following.lanes(lanes());
+        assert!(
+            following.take_finished().is_empty(),
+            "the LP may still come"
+        );
+        following.playing(other(), true, Some(&account()));
+        assert_eq!(following.take_finished().len(), 1);
+    }
+
+    #[test]
+    fn a_game_without_ranks_does_not_wait_for_lp() {
+        let mut following = Following::default();
+        following.playing(id(), false, Some(&account()));
+        following.post_game(Some((id(), false)), Some(&account()));
+        arrive(&mut following);
+        following.lanes(lanes());
+        assert_eq!(following.take_finished().len(), 1);
+    }
+
+    #[test]
+    fn what_belongs_to_another_game_is_ignored() {
+        // The screens can still hold the game before.
+        let mut following = Following::default();
+        following.playing(other(), true, Some(&account()));
+        following.post_game(Some((other(), true)), Some(&account()));
+        following.lanes(lanes());
+        following.lp(lp());
+        arrive(&mut following);
+        following.elsewhere();
+        assert!(following.take_finished().is_empty());
+        assert_eq!(following.to_ask(&account()), [other()]);
+    }
+
+    #[test]
+    fn a_game_without_its_timeline_is_still_asked_for() {
+        let mut following = after_a_game();
+        following.lanes(lanes());
+        following.lp(lp());
+        following.arrived(id(), Box::new(game()), None, false);
+        assert_eq!(following.to_ask(&account()), [id()]);
+        assert!(
+            following.take_finished().is_empty(),
+            "the timeline may come"
+        );
+        // It never came.
+        following.arrived(id(), Box::new(game()), None, true);
+        assert!(following.to_ask(&account()).is_empty());
+        let finished = following.take_finished();
+        assert_eq!((finished.len(), finished[0].minutes.len()), (1, 0));
+    }
+
+    #[test]
+    fn a_game_that_did_not_come_gets_another_go() {
+        let given_up = || {
+            let mut following = after_a_game();
+            following.lp(lp());
+            following.elsewhere();
+            following.gave_up(id());
+            assert!(following.to_ask(&account()).is_empty());
+            following
+        };
+        // When the next game ends, and not during it.
+        let mut following = given_up();
+        following.playing(other(), true, Some(&account()));
+        assert!(following.to_ask(&account()).is_empty());
+        following.post_game(Some((other(), true)), Some(&account()));
+        assert_eq!(following.to_ask(&account()), [id(), other()]);
+        arrive(&mut following);
+        // It didn't lose what the screens said at the time.
+        let finished = following.take_finished();
+        assert_eq!(finished[0].rank.as_ref().unwrap().change, 21);
+        assert_eq!(following.to_ask(&account()), [other()]);
+
+        // And with the next client.
+        let mut following = given_up();
+        following.disconnected();
+        assert_eq!(following.to_ask(&account()), [id()]);
+    }
+
+    #[test]
+    fn closing_the_client_saves_what_is_there() {
+        let mut following = after_a_game();
+        following.lanes(lanes());
+        arrive(&mut following);
+        assert!(following.take_finished().is_empty());
+        following.disconnected();
+        assert_eq!(following.take_finished()[0].opponent, Some(28));
+    }
+
+    #[test]
+    fn a_client_that_was_gone_for_a_moment_plays_on() {
+        let mut following = Following::default();
+        following.playing(id(), true, Some(&account()));
+        following.disconnected();
+        following.playing(id(), true, Some(&account()));
+        assert!(following.to_ask(&account()).is_empty());
+        assert_eq!(following.ids(), [id()]);
+    }
+
+    #[test]
+    fn a_game_stays_with_the_account_that_played_it() {
+        let mut following = after_a_game();
+        following.disconnected();
+        let somebody = Account::of("puuid-9").unwrap();
+        following.set_account(&somebody);
+        assert!(following.to_ask(&somebody).is_empty());
+        assert_eq!(following.to_ask(&account()), [id()]);
+
+        // Oxward didn't know yet who was signed in.
+        let mut following = Following::default();
+        following.post_game(Some((id(), true)), None);
+        following.lanes(lanes());
+        following.elsewhere();
+        assert!(following.to_ask(&account()).is_empty());
+        following.set_account(&account());
+        assert_eq!(following.to_ask(&account()), [id()]);
+        arrive(&mut following);
+        assert_eq!(following.take_finished()[0].account, account());
+    }
+
+    #[test]
+    fn starting_on_the_post_game_screens_is_in_time() {
+        let mut following = Following::default();
+        following.post_game(Some((id(), true)), Some(&account()));
+        assert_eq!(following.to_ask(&account()), [id()]);
+        // Who you are comes from that screen.
+        following.lanes(lanes());
+        following.lp(lp());
+        arrive(&mut following);
+        assert_eq!(following.take_finished()[0].champion, 57);
+    }
+
+    #[test]
+    fn leaves_out_remakes_and_games_without_you() {
+        let mut following = after_a_game();
+        let remake = with(
+            samples::GAME,
+            &[("/endOfGameResult", json!("Abort_Unexpected"))],
+        );
+        let remake = serde_json::from_value(remake).unwrap();
+        following.arrived(id(), Box::new(remake), Some(timeline()), true);
+        following.elsewhere();
+        assert!(following.take_finished().is_empty());
+        assert!(following.to_ask(&account()).is_empty(), "and that was it");
+
+        // Nothing said who you are, and the client's list doesn't have it.
+        let mut following = Following::default();
+        following.post_game(Some((id(), true)), Some(&account()));
+        following.elsewhere();
+        arrive(&mut following);
+        assert!(following.take_finished().is_empty());
+        assert_eq!(following.to_identify(&account()), [id()]);
+        assert_eq!(following.ids(), [id()]);
+        following.number(id(), None);
+        assert!(following.take_finished().is_empty());
+        assert!(following.to_identify(&account()).is_empty());
+        // The list of the next client may bring it, so don't hold that back.
+        assert!(following.ids().is_empty());
+    }
+
+    #[test]
+    fn the_list_says_who_you_are_in_one_for_all() {
+        let mut game: serde_json::Value = serde_json::from_str(samples::GAME).unwrap();
+        for player in game["participants"].as_array_mut().unwrap() {
+            player["championId"] = json!(57);
+        }
+        let game = serde_json::from_value(game).unwrap();
+        let mut following = after_a_game();
+        following.lanes(lanes());
+        following.lp(lp());
+        following.arrived(id(), Box::new(game), Some(timeline()), true);
+        assert!(following.to_identify(&account()).is_empty());
+        for _ in 0..2 {
+            assert!(following.take_finished().is_empty());
+            assert_eq!(following.to_identify(&account()), [id()]);
+        }
+        following.number(id(), Some(2));
+        let finished = following.take_finished();
+        assert_eq!((finished.len(), finished[0].kills), (1, 1));
+        assert_eq!(finished[0].rank.as_ref().unwrap().change, 21);
+        assert!(following.to_identify(&account()).is_empty());
+    }
+
+    #[test]
+    fn remembers_only_so_many_games() {
+        let mut following = Following::default();
+        for n in 1..=20 {
+            following.playing(GameId::new(n), true, Some(&account()));
+        }
+        assert_eq!(following.ids().len(), KEEP);
+        assert_eq!(following.ids().last(), Some(&GameId::new(20)));
+    }
+}

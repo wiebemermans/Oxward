@@ -19,6 +19,7 @@ use oxward_riot::mastery::ChampionMastery;
 use oxward_riot::players::{FORM_GAMES, GameResult, PlayerInfo, RECENT_GAMES, RiotId};
 use oxward_ui::model::{Icon, Picture};
 
+use crate::hash::fnv1a;
 use crate::icons::{CHAMPION_ICON_SIZE, ITEM_ICON_SIZE, Shop};
 use crate::state::State;
 
@@ -286,17 +287,9 @@ fn recent_games(id: &RiotId, champion: i64) -> Vec<GameResult> {
         .collect()
 }
 
-/// The same hash on every Rust version, unlike `DefaultHasher`. Riot IDs
-/// ignore case, so this does too.
+/// Riot IDs ignore case, so this does too.
 fn seed(id: &RiotId) -> u64 {
     fnv1a(id.to_string().to_lowercase().as_bytes())
-}
-
-/// FNV-1a, 64 bit.
-fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
-    })
 }
 
 /// SplitMix64: a tiny generator, plenty for fake data.
