@@ -190,6 +190,10 @@ async fn run_with(
                         runes.import(client, champion, page);
                     }
                 }
+                Command::OlderGame | Command::NewerGame => {
+                    let older = command == Command::OlderGame;
+                    state.go_to_game(older, |account, start| games.game(account, start));
+                }
             },
         }
         for played in state.following().take_finished() {
@@ -199,10 +203,13 @@ async fn run_with(
             let last = games.last(&account);
             state.set_last_game(account, last);
         }
+        let account = state.account();
+        let saved = account.map_or_else(Vec::new, |account| games.starts(account));
+        state.set_saved(saved.clone());
         // Repeating a request is free, so these don't need to know what
         // changed.
         game.want(state.wants_game());
-        want_games(&history, lcu.as_ref(), &mut state, &games);
+        want_games(&history, lcu.as_ref(), &mut state, saved);
         riot.want(state.wanted());
         icons.want(lcu.as_ref(), state.wanted_icons());
         state.set_riot(riot.status());
@@ -217,15 +224,15 @@ async fn run_with(
 }
 
 /// Asks for the games that ended, and for those that were played while Oxward
-/// wasn't there.
-fn want_games(history: &History, client: Option<&LcuClient>, state: &mut State, games: &GameBook) {
+/// wasn't there: that are not in `saved`, which says when the saved ones started.
+fn want_games(history: &History, client: Option<&LcuClient>, state: &mut State, saved: Vec<i64>) {
     let account = state.account().cloned();
     let following = state.following();
     let (mut ask, mut known) = (Ask::default(), Known::default());
     if let Some(account) = &account {
         ask.ended = following.to_ask(account);
         ask.unclear = following.to_identify(account);
-        known.starts = games.starts(account);
+        known.starts = saved;
         known.followed = following.ids();
     }
     history.want(client, account.as_ref(), ask, known);
@@ -885,10 +892,11 @@ mod tests {
 
     /// From the events of a fake client to the file with the games.
     mod saving_games {
+        use std::cell::RefCell;
         use std::future::Future;
 
         use oxward_lcu::{end_of_game, ranked};
-        use tokio::sync::mpsc::Sender;
+        use tokio::sync::mpsc::{Sender, UnboundedSender};
 
         use super::*;
         use crate::history::Pace;
@@ -900,10 +908,11 @@ mod tests {
         const SIGNED_IN: &str = "/lol-summoner/v1/current-summoner";
         const ME: &str = r#"{"gameName": "Player2", "tagLine": "TAG2", "puuid": "puuid-2"}"#;
 
-        /// A fake client, and the folder with Oxward's file.
+        /// A fake client, the folder with Oxward's file, and what is on screen.
         struct Client {
             server: MockServer,
             dir: tempfile::TempDir,
+            screen: RefCell<Snapshot>,
         }
 
         impl Client {
@@ -920,6 +929,7 @@ mod tests {
                 let client = Self {
                     server: MockServer::start().await,
                     dir: tempfile::tempdir().unwrap(),
+                    screen: RefCell::default(),
                 };
                 let names = "/lol-game-data/assets/v1/champion-summary.json";
                 client.answers(names, "[]").await;
@@ -986,25 +996,47 @@ mod tests {
                     games: GameBook::load(Some(self.file())),
                     ..parts()
                 };
-                let (_sender, commands) = unbounded_channel();
-                let (events, received) = tokio::sync::mpsc::channel(8);
+                let (clicks, commands) = unbounded_channel();
+                let (client, received) = tokio::sync::mpsc::channel(8);
                 let config = Config::parse("");
                 let dir = self.dir.path();
-                let backend = run_with(&config, commands, dir, received, parts, |_| {});
+                let publish = |snapshot| *self.screen.borrow_mut() = snapshot;
+                let backend = run_with(&config, commands, dir, received, parts, publish);
+                let session = session(Events { client, clicks });
                 tokio::select! {
                     () = backend => panic!("the backend ended"),
-                    done = tokio::time::timeout(Duration::from_secs(20), session(Events(events))) => {
+                    done = tokio::time::timeout(Duration::from_secs(20), session) => {
                         done.expect("the session took too long");
                     }
                 }
             }
+
+            /// Waits for a look back at the game of so many games ago, and says
+            /// how long that one took.
+            async fn looks_back(&self, games_ago: usize) -> u64 {
+                let shown = async {
+                    loop {
+                        if let Some(review) = &self.screen.borrow().review
+                            && review.games_ago == games_ago
+                        {
+                            return review.length.as_secs();
+                        }
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                };
+                let waited = tokio::time::timeout(Duration::from_secs(5), shown).await;
+                waited.expect("no such look back on screen")
+            }
         }
 
-        struct Events(Sender<ConnectionEvent>);
+        struct Events {
+            client: Sender<ConnectionEvent>,
+            clicks: UnboundedSender<Command>,
+        }
 
         impl Events {
             async fn send(&self, event: ConnectionEvent) {
-                self.0.send(event).await.unwrap();
+                self.client.send(event).await.unwrap();
             }
 
             async fn push(&self, uri: &str, data: &str) {
@@ -1101,7 +1133,12 @@ mod tests {
         async fn the_list_says_which_player_you_are_when_nothing_else_does() {
             let client = Client::new().await;
             client.has_the_game().await;
-            client.answers(LIST, r#"{"games": {"games": []}}"#).await;
+            // The list lags behind at first.
+            let empty = ResponseTemplate::new(200);
+            let empty = empty.set_body_raw(r#"{"games": {"games": []}}"#, "application/json");
+            let at_first = Mock::given(path(LIST)).respond_with(empty).up_to_n_times(3);
+            at_first.mount(&client.server).await;
+            client.answers(LIST, &with_one_game()).await;
             client
                 .plays(async |events: Events| {
                     events.send(client.connection("pw")).await;
@@ -1109,12 +1146,6 @@ mod tests {
                     events.phase("WaitingForStats").await;
                     events.push(ranked::LP_CHANGE_PATH, samples::LP).await;
                     events.phase("Lobby").await;
-                    tokio::time::sleep(Duration::from_millis(60)).await;
-                    assert!(client.games().is_empty());
-                    // The list lagged behind.
-                    client.server.reset().await;
-                    client.has_the_game().await;
-                    client.answers(LIST, &with_one_game()).await;
                     let games = client.saves(1).await;
                     assert_eq!(games[0].champion, 57);
                     assert_eq!(games[0].rank.as_ref().unwrap().change, 21);
@@ -1163,7 +1194,7 @@ mod tests {
                     events.game_starts().await;
                     events.phase("PreEndOfGame").await;
                     events.push(end_of_game::STATS_PATH, samples::LANES).await;
-                    tokio::time::sleep(Duration::from_millis(80)).await;
+                    client.looks_back(0).await;
                     assert!(client.games().is_empty(), "the LP may still come");
                     events.send(ConnectionEvent::Disconnected).await;
                     let games = client.saves(1).await;
@@ -1222,6 +1253,77 @@ mod tests {
                         (1_700_000_000_000, "JUNGLE")
                     );
                     assert!(games[0].rank.is_none());
+                })
+                .await;
+        }
+
+        #[tokio::test]
+        async fn two_games_can_end_before_the_first_one_is_there() {
+            let client = Client::new().await;
+            client
+                .plays(async |events: Events| {
+                    events.send(client.connection("pw")).await;
+                    events.game_starts().await;
+                    events.phase("EndOfGame").await;
+                    events.push(end_of_game::STATS_PATH, samples::LANES).await;
+                    // Straight into the next one.
+                    let second = |text: &str| text.replace("7000000001", "7000000002");
+                    let session = flow(7_000_000_002);
+                    events.push(gameflow::SESSION_PATH, &session).await;
+                    events.phase("InProgress").await;
+                    events.phase("EndOfGame").await;
+                    let lanes = second(samples::LANES);
+                    events.push(end_of_game::STATS_PATH, &lanes).await;
+                    events.phase("Lobby").await;
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    assert!(client.games().is_empty());
+
+                    let changes = [
+                        ("/gameId", json!(7_000_000_002_i64)),
+                        ("/gameCreation", json!(1_700_003_600_000_i64)),
+                        ("/gameDuration", json!(1_234)),
+                    ];
+                    let game = samples::with(samples::GAME, &changes).to_string();
+                    client.answers(&second(GAME), &game).await;
+                    client.answers(&second(TIMELINE), samples::TIMELINE).await;
+                    assert_eq!(client.looks_back(0).await, 1_234);
+                    client.saves(1).await;
+                    // The first one is saved as well, and doesn't take its place.
+                    client.has_the_game().await;
+                    let games = client.saves(2).await;
+                    assert!(games.iter().all(|game| game.opponent == Some(28)));
+                    assert_eq!(client.looks_back(0).await, 1_234);
+                })
+                .await;
+        }
+
+        #[tokio::test]
+        async fn the_arrows_go_through_the_games_in_the_file() {
+            let client = Client::new().await;
+            let mut book = GameBook::load(Some(client.file()));
+            for (start, seconds) in [(1, 100), (3, 300), (2, 200)] {
+                let game = Played {
+                    account: samples::account(),
+                    start: start * 3_600_000,
+                    seconds,
+                    champion: 57,
+                    ..Played::default()
+                };
+                book.add(&game).unwrap();
+            }
+            client
+                .plays(async |events: Events| {
+                    events.send(client.connection("pw")).await;
+                    events.phase("Lobby").await;
+                    assert_eq!(client.looks_back(0).await, 300);
+                    events.clicks.send(Command::OlderGame).unwrap();
+                    assert_eq!(client.looks_back(1).await, 200);
+                    events.clicks.send(Command::OlderGame).unwrap();
+                    assert_eq!(client.looks_back(2).await, 100);
+                    for games_ago in [1, 0] {
+                        events.clicks.send(Command::NewerGame).unwrap();
+                        client.looks_back(games_ago).await;
+                    }
                 })
                 .await;
         }

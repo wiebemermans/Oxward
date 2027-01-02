@@ -311,10 +311,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use crate::model::{Ally, ChampSelect, RuneTree, Snapshot, Timer};
-    use crate::settings::Theme;
     use crate::testing;
-    use crate::textures::Textures;
-    use crate::window;
 
     use super::*;
 
@@ -397,87 +394,17 @@ mod tests {
         texts.iter().filter(|t| *t == text).count()
     }
 
+    /// Small enough to have everything close together.
+    const WINDOW: [f32; 2] = [380.0, 640.0];
+
     /// What clicking on the text `on` asks the app shell to do.
     fn click(snapshot: &Snapshot, on: &str) -> Option<Command> {
-        click_nth(snapshot, on, 0)
-    }
-
-    /// [`click`] on one of several texts that are the same, from the top.
-    fn click_nth(snapshot: &Snapshot, on: &str, nth: usize) -> Option<Command> {
-        let press = |pressed| {
-            move |pos| egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::default(),
-            }
-        };
-        point_at(snapshot, on, nth, &[&press(true), &press(false)]).0
+        testing::click(snapshot, WINDOW, on)
     }
 
     /// The texts on screen while the pointer is on the text `on`.
     fn hover(snapshot: &Snapshot, on: &str) -> Vec<String> {
-        // The tooltip takes a few frames.
-        let stay: &dyn Fn(egui::Pos2) -> egui::Event = &|pos| egui::Event::PointerMoved(pos);
-        point_at(snapshot, on, 0, &[stay; 3]).1
-    }
-
-    /// Moves the pointer to the `nth` text that says `on`, and then does
-    /// `events` there, one per frame. Returns what that asks the app shell to
-    /// do, and the texts on screen at the end.
-    fn point_at(
-        snapshot: &Snapshot,
-        on: &str,
-        nth: usize,
-        events: &[&dyn Fn(egui::Pos2) -> egui::Event],
-    ) -> (Option<Command>, Vec<String>) {
-        let size = [380.0, 640.0];
-        let mut places: Vec<_> = testing::draw(snapshot, size, 1.0)
-            .texts
-            .into_iter()
-            .filter(|t| t.text == on)
-            .map(|t| t.place)
-            .collect();
-        places.sort_by(|a, b| a.top.total_cmp(&b.top));
-        let place = *places.get(nth).unwrap_or_else(|| panic!("{on} {nth}"));
-        let pos = egui::pos2(
-            f32::midpoint(place.left, place.right),
-            f32::midpoint(place.top, place.bottom),
-        );
-        let ctx = egui::Context::default();
-        style::apply(&ctx, Theme::Dark);
-        ctx.all_styles_mut(|style| {
-            style.interaction.tooltip_delay = 0.0;
-            style.interaction.show_tooltips_only_when_still = false;
-        });
-        let mut textures = Textures::default();
-        let mut asked = None;
-        let mut drawn = testing::Drawn::default();
-        // The first frames lay everything out.
-        let frames = [vec![], vec![], vec![egui::Event::PointerMoved(pos)]]
-            .into_iter()
-            .chain(events.iter().map(|event| vec![event(pos)]));
-        for (time, events) in (0..).zip(frames) {
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size.into())),
-                // A button held for most of a second isn't clicked.
-                time: Some(f64::from(time) * 0.1),
-                events,
-                ..egui::RawInput::default()
-            };
-            let output = ctx.run_ui(input, |ui| {
-                let no_settings = None::<fn(&mut Ui)>;
-                let clicks =
-                    window::contents(ui, snapshot, &mut textures, Instant::now(), no_settings);
-                asked = asked.or(clicks.command);
-            });
-            drawn.texts.clear();
-            for clipped in &output.shapes {
-                testing::collect(&clipped.shape, clipped.clip_rect, &mut drawn);
-            }
-            output.drop_without_applying_deltas();
-        }
-        (asked, drawn.texts.into_iter().map(|t| t.text).collect())
+        testing::hover(snapshot, WINDOW, on)
     }
 
     #[test]
@@ -541,7 +468,7 @@ mod tests {
     fn every_page_has_a_button_of_its_own() {
         let pages = vec![page(7, "Electrocute"), page(8, "Dark Harvest")];
         let snapshot = with(own("Hail of Blades"), Some(pages));
-        let on = |nth| click_nth(&snapshot, "Import", nth);
+        let on = |nth| testing::click_nth(&snapshot, WINDOW, "Import", nth);
         assert_eq!(on(0), Some(Command::ImportRecommended(7)));
         assert_eq!(on(1), Some(Command::ImportRecommended(8)));
         // Yours comes last.
@@ -558,7 +485,7 @@ mod tests {
         // One at a time.
         let busy = with_status(snapshot, RuneStatus::Busy);
         for nth in 0..3 {
-            assert_eq!(click_nth(&busy, "Import", nth), None);
+            assert_eq!(testing::click_nth(&busy, WINDOW, "Import", nth), None);
         }
         assert_eq!(click(&busy, "Replace"), None);
     }

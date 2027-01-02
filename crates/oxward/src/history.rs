@@ -504,6 +504,18 @@ mod tests {
         requests.iter().filter(|r| r.url.path() == at).count()
     }
 
+    /// Waits until a path was asked for this many times: how long that takes
+    /// depends on how busy the PC is.
+    async fn until_asked(server: &MockServer, at: &str, times: usize) {
+        let enough = async {
+            while asked(server, at).await < times {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let waited = timeout(Duration::from_secs(5), enough).await;
+        waited.expect("not asked often enough");
+    }
+
     fn ended(games: &[i64]) -> Ask {
         Ask {
             ended: games.iter().copied().map(id).collect(),
@@ -729,7 +741,7 @@ mod tests {
         let client = client_for(&server, "pw");
         let mut history = History::spawn(PACE);
         want(&history, &client, &[]);
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        until_asked(&server, LIST, 12).await;
         nothing_more(&mut history).await;
         assert_eq!(asked(&server, LIST).await, 12);
         // The next time something changes, such as when a game ends.
@@ -812,6 +824,7 @@ mod tests {
         };
         let mut history = History::spawn(slow);
         want(&history, &client, &[5]);
+        until_asked(&server, &game_path(5), 1).await;
         nothing_more(&mut history).await;
         answer(&server, &game_path(FIRST), ok(samples::GAME)).await;
         answer(&server, &timeline_path(FIRST), ok(samples::TIMELINE)).await;

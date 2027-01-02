@@ -55,7 +55,9 @@ history.
 - [x] The view: the turning point, and you next to your lane opponent in gold, XP
       and CS. Your last game stays on screen until the next champ select
 - [x] The gold lead per minute, with the fights and objectives on it
-- [ ] Arrows to older games, to judge the turning points of more than ten
+- [x] Arrows to older games, to judge the turning points of more than ten
+- [ ] Try it with real games: a ranked one, one with Play Again at once, and an
+      ARAM. Then go through your games and see whether the turning points are right
 
 The turning point is the biggest gold swing that was never won back, where gold
 counts for less the further a team is ahead

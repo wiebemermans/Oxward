@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use eframe::egui::{self, Color32, Shape, Ui};
 
-use crate::model::Snapshot;
+use crate::model::{Command, Snapshot};
 use crate::settings::Theme;
 use crate::textures::Textures;
 use crate::{style, window};
@@ -168,7 +168,7 @@ pub fn draw_with_mouse(
 }
 
 /// Adds what there is to see in `shape` to `drawn`.
-pub(crate) fn collect(shape: &Shape, clip: egui::Rect, drawn: &mut Drawn) {
+fn collect(shape: &Shape, clip: egui::Rect, drawn: &mut Drawn) {
     match shape {
         Shape::Vec(shapes) => {
             for shape in shapes {
@@ -233,4 +233,87 @@ pub(crate) fn collect(shape: &Shape, clip: egui::Rect, drawn: &mut Drawn) {
         }
         _ => {}
     }
+}
+
+/// What clicking on the text `on` asks the app shell to do, in a window of
+/// `size` points.
+pub fn click(snapshot: &Snapshot, size: [f32; 2], on: &str) -> Option<Command> {
+    click_nth(snapshot, size, on, 0)
+}
+
+/// [`click`] on one of several texts that are the same, from the top.
+pub fn click_nth(snapshot: &Snapshot, size: [f32; 2], on: &str, nth: usize) -> Option<Command> {
+    let press = |pressed| {
+        move |pos| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        }
+    };
+    point_at(snapshot, size, on, nth, &[&press(true), &press(false)]).0
+}
+
+/// The texts on screen while the pointer is on the text `on`.
+pub fn hover(snapshot: &Snapshot, size: [f32; 2], on: &str) -> Vec<String> {
+    // The tooltip takes a few frames.
+    let stay: &dyn Fn(egui::Pos2) -> egui::Event = &|pos| egui::Event::PointerMoved(pos);
+    point_at(snapshot, size, on, 0, &[stay; 3]).1
+}
+
+/// Moves the pointer to the `nth` text that says `on`, and then does `events`
+/// there, one per frame. Returns what that asks the app shell to do, and the
+/// texts on screen at the end.
+fn point_at(
+    snapshot: &Snapshot,
+    size: [f32; 2],
+    on: &str,
+    nth: usize,
+    events: &[&dyn Fn(egui::Pos2) -> egui::Event],
+) -> (Option<Command>, Vec<String>) {
+    let mut places: Vec<_> = draw(snapshot, size, 1.0)
+        .texts
+        .into_iter()
+        .filter(|t| t.text == on)
+        .map(|t| t.place)
+        .collect();
+    places.sort_by(|a, b| a.top.total_cmp(&b.top));
+    let place = *places.get(nth).unwrap_or_else(|| panic!("{on} {nth}"));
+    let pos = egui::pos2(
+        f32::midpoint(place.left, place.right),
+        f32::midpoint(place.top, place.bottom),
+    );
+    let ctx = egui::Context::default();
+    style::apply(&ctx, Theme::Dark);
+    ctx.all_styles_mut(|style| {
+        style.interaction.tooltip_delay = 0.0;
+        style.interaction.show_tooltips_only_when_still = false;
+    });
+    let mut textures = Textures::default();
+    let mut asked = None;
+    let mut drawn = Drawn::default();
+    // The first frames lay everything out.
+    let frames = [vec![], vec![], vec![egui::Event::PointerMoved(pos)]]
+        .into_iter()
+        .chain(events.iter().map(|event| vec![event(pos)]));
+    for (time, events) in (0..).zip(frames) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size.into())),
+            // A button held for most of a second isn't clicked.
+            time: Some(f64::from(time) * 0.1),
+            events,
+            ..egui::RawInput::default()
+        };
+        let output = ctx.run_ui(input, |ui| {
+            let no_settings = None::<fn(&mut Ui)>;
+            let clicks = window::contents(ui, snapshot, &mut textures, Instant::now(), no_settings);
+            asked = asked.or(clicks.command);
+        });
+        drawn.texts.clear();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, clipped.clip_rect, &mut drawn);
+        }
+        output.drop_without_applying_deltas();
+    }
+    (asked, drawn.texts.into_iter().map(|t| t.text).collect())
 }

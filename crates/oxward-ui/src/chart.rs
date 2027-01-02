@@ -468,6 +468,9 @@ mod tests {
         Snapshot {
             client: Client::Connected(Some(Phase::Lobby)),
             review: Some(Review {
+                games_ago: 0,
+                has_older: false,
+                has_newer: false,
                 champion,
                 won: true,
                 length: seconds(600),

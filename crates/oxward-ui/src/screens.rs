@@ -55,8 +55,7 @@ pub fn main(
     }
     let missing = snapshot.missing;
     if let Some(review) = &snapshot.review {
-        review::show(ui, review, missing, pictures);
-        return None;
+        return review::show(ui, review, missing, pictures);
     }
     let about_the_last = missing.map(|missing| format::missing(missing, false));
     if let Some(game) = &snapshot.game {

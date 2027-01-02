@@ -16,8 +16,8 @@ use oxward_riot::league::{FLEX_QUEUE_ID, LeagueEntry, RANKED_FLEX};
 use oxward_riot::players::{FORM_GAMES, PlayerInfo, RiotId};
 use oxward_ui::model::{
     Ally, ChampSelect, Champion, ChampionStats, Client, Enemy, Game, GamePlayer, Icon, Item,
-    Lookup, Mastery, Missing, Phase, Picture, PlayerStats, Position, Rank, RankedQueue, RiotStatus,
-    RuneList, Side, Snapshot, Source, Team, Timer,
+    Lookup, Mastery, Missing, Phase, Picture, PlayerStats, Position, Rank, RankedQueue, Review,
+    RiotStatus, RuneList, Side, Snapshot, Source, Team, Timer,
 };
 use serde_json::Value;
 use tracing::debug;
@@ -74,6 +74,14 @@ impl RunningGame {
     }
 }
 
+/// An older game that the player went back to.
+struct Older {
+    game: Played,
+    /// When the last game at that moment started. With another last game, the
+    /// look back is about that one again.
+    last: i64,
+}
+
 pub struct State {
     champions: Champions,
     connected: bool,
@@ -93,6 +101,11 @@ pub struct State {
     /// The last game that was saved, of the account beside it.
     last_game: Option<Played>,
     last_game_of: Option<Account>,
+    /// When the saved games of who is signed in started.
+    saved: Vec<i64>,
+    /// The game to look back at instead of the last one, if the player went to
+    /// an older one.
+    older: Option<Older>,
     /// Riot API data for the players on screen; `None` when the lookup
     /// failed.
     players: HashMap<RiotId, Option<PlayerInfo>>,
@@ -125,6 +138,8 @@ impl State {
             following: Following::default(),
             last_game: None,
             last_game_of: None,
+            saved: Vec::new(),
+            older: None,
             players: HashMap::new(),
             riot: RiotStatus::default(),
             icons: Arc::default(),
@@ -186,6 +201,8 @@ impl State {
         self.following.disconnected();
         self.last_game = None;
         self.last_game_of = None;
+        self.saved.clear();
+        self.older = None;
         self.flow = gameflow::Session::default();
         self.game = None;
         self.end_champ_select();
@@ -238,19 +255,85 @@ impl State {
         }
     }
 
-    /// The game to look back at, and why it isn't the one that just ended.
-    ///
-    /// After a game only that one: its screens are on. Later, until the next
-    /// champ select, the last one there is.
-    fn look_back(&self) -> (Option<Cow<'_, Played>>, Option<Missing>) {
-        let after_a_game = self.stage == Stage::PostGame;
+    /// When the saved games of who is signed in started.
+    pub fn set_saved(&mut self, starts: Vec<i64>) {
+        self.saved = starts;
+    }
+
+    /// Looks back at the game before the one on screen, or with `older` false at
+    /// the one after it. `read` gets a saved game by its account and start.
+    pub fn go_to_game(&mut self, older: bool, read: impl Fn(&Account, i64) -> Option<Played>) {
+        let (Some(last), Some(account)) = (self.last_to_show().0, &self.account) else {
+            return;
+        };
+        let last = last.start;
+        let shown = self.older_than(last).map_or(last, |game| game.start);
+        let there = |start: &i64| {
+            if older {
+                *start < shown
+            } else {
+                *start > shown && *start < last
+            }
+        };
+        let mut starts: Vec<i64> = self.saved.iter().copied().filter(there).collect();
+        // The nearest first. One that can't be read or shown is passed over.
+        starts.sort_unstable_by_key(|start| start.abs_diff(shown));
+        let mut games = starts.iter().filter_map(|start| read(account, *start));
+        match games.find(|game| game.champion > 0) {
+            Some(game) => self.older = Some(Older { game, last }),
+            None if older => {}
+            None => self.older = None,
+        }
+    }
+
+    /// The game that the player went back to from the last one, which started
+    /// then.
+    fn older_than(&self, last: i64) -> Option<&Played> {
+        let older = self.older.as_ref().filter(|older| older.last == last);
+        older.map(|older| &older.game)
+    }
+
+    /// What the look back shows: the last game, or the older one that the player
+    /// went to.
+    fn look_back(&self) -> (Option<Review>, Option<Missing>) {
+        let (last, missing) = self.last_to_show();
+        let Some(last) = last else {
+            return (None, missing);
+        };
+        let shown = self.older_than(last.start).unwrap_or(&last);
+        let newer = self.saved.iter().filter(|start| **start > shown.start);
+        // The last game counts as well when it isn't saved yet, and so does the
+        // one that is still missing.
+        let unsaved = last.start > shown.start && !self.saved.contains(&last.start);
+        let games_ago = newer.count() + usize::from(unsaved) + usize::from(missing.is_some());
+        let review = review(shown, |id| self.champion(id)).map(|review| Review {
+            games_ago,
+            has_older: self.saved.iter().any(|start| *start < shown.start),
+            has_newer: last.start > shown.start,
+            ..review
+        });
+        (review, missing)
+    }
+
+    /// Whether the client is somewhere with room for a look back: on the screens
+    /// after a game, or before the next champ select.
+    fn has_look_back(&self) -> bool {
         let waiting = matches!(
             self.phase,
             Some(Phase::Idle | Phase::Lobby | Phase::Matchmaking | Phase::ReadyCheck)
         );
-        if !self.connected || self.session.is_some() || !(after_a_game || waiting) {
+        waiting || self.stage == Stage::PostGame
+    }
+
+    /// The last game to look back at, and why it isn't the one that just ended.
+    ///
+    /// After a game only that one: its screens are on. Later, until the next
+    /// champ select, the last one there is.
+    fn last_to_show(&self) -> (Option<Cow<'_, Played>>, Option<Missing>) {
+        if !self.connected || self.session.is_some() || !self.has_look_back() {
             return (None, None);
         }
+        let after_a_game = self.stage == Stage::PostGame;
         let last = self.last_game.as_ref().map(Cow::Borrowed);
         let account = self.account.as_ref();
         match self.following.latest(account, after_a_game) {
@@ -315,6 +398,10 @@ impl State {
         let phase = phase_from_client(phase);
         let shows = shows_game(&phase);
         self.phase = Some(phase);
+        // The next time it is about the last game again.
+        if !self.has_look_back() {
+            self.older = None;
+        }
         if !shows {
             self.game = None;
             self.forget_unwanted();
@@ -550,8 +637,8 @@ impl State {
             for id in allies.chain(enemies).chain(bans.copied()) {
                 add(id, Picture::Champion);
             }
-        } else if let Some(played) = self.look_back().0 {
-            add(played.champion, Picture::Champion);
+        } else if let Some(review) = self.look_back().0 {
+            add(review.champion.id, Picture::Champion);
         } else if let Some(game) = &self.game {
             for player in self.in_screen_order(game) {
                 add(self.champion_id(player), Picture::Champion);
@@ -618,8 +705,7 @@ impl State {
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        let (played, missing) = self.look_back();
-        let review = played.and_then(|played| review(&played, |id| self.champion(id)));
+        let (review, missing) = self.look_back();
         Snapshot {
             client: if self.connected {
                 Client::Connected(self.phase.clone())
@@ -2574,6 +2660,151 @@ mod tests {
                 state.game_saved(saved(start));
                 assert_eq!(state.last_game.as_ref().unwrap().start, shown);
             }
+        }
+
+        /// How many games ago the one on screen was, when it started, and which
+        /// arrows there are.
+        fn place(state: &State) -> (usize, i64, &'static str) {
+            let last = state.last_to_show().0.expect("nothing to look back at");
+            let shown = state.older_than(last.start).unwrap_or(&last).start;
+            let review = state.snapshot().review.unwrap();
+            let arrows = match (review.has_older, review.has_newer) {
+                (true, true) => "both",
+                (true, false) => "older",
+                (false, true) => "newer",
+                (false, false) => "none",
+            };
+            (review.games_ago, shown, arrows)
+        }
+
+        /// Reads games that are all there.
+        fn read(_: &Account, start: i64) -> Option<Played> {
+            Some(saved(start))
+        }
+
+        /// In the lobby, with three saved games.
+        fn with_games() -> State {
+            let mut state = state();
+            state.set_phase("Lobby");
+            state.set_last_game(account(), Some(saved(9)));
+            // In the order of the file, which isn't always that of the games.
+            state.set_saved(vec![5, 9, 3]);
+            state
+        }
+
+        #[test]
+        fn goes_back_through_the_saved_games_and_returns() {
+            let mut state = with_games();
+            assert_eq!(place(&state), (0, 9, "older"));
+            // Nothing after the last one.
+            state.go_to_game(false, read);
+            assert_eq!(place(&state), (0, 9, "older"));
+            for expected in [(1, 5, "both"), (2, 3, "newer"), (2, 3, "newer")] {
+                state.go_to_game(true, read);
+                assert_eq!(place(&state), expected);
+            }
+            for expected in [(1, 5, "both"), (0, 9, "older")] {
+                state.go_to_game(false, read);
+                assert_eq!(place(&state), expected);
+            }
+
+            // Only this game, and none at all.
+            state.set_saved(vec![9]);
+            assert_eq!(place(&state), (0, 9, "none"));
+            let mut state = super::looking_back::state();
+            state.set_phase("Lobby");
+            state.go_to_game(true, read);
+            assert_eq!(on_screen(&state), "nothing");
+        }
+
+        #[test]
+        fn an_older_game_has_its_own_icon() {
+            let mut state = with_games();
+            state.go_to_game(true, |_, start| {
+                Some(Played {
+                    champion: 64,
+                    ..saved(start)
+                })
+            });
+            assert_eq!(state.wanted_icons(), [Picture::Champion(64)]);
+            assert_eq!(state.snapshot().review.unwrap().champion.id, 64);
+        }
+
+        #[test]
+        fn a_game_that_cannot_be_read_is_passed_over() {
+            // One that is gone, and one without a champion.
+            for broken in [None, Some(Played::default())] {
+                let read = |account: &Account, start: i64| match start {
+                    5 => broken.clone(),
+                    _ => read(account, start),
+                };
+                let mut state = with_games();
+                state.go_to_game(true, read);
+                assert_eq!(place(&state).1, 3);
+                state.go_to_game(false, read);
+                assert_eq!(place(&state).1, 9);
+            }
+            let mut state = with_games();
+            state.go_to_game(true, |_, _| None);
+            assert_eq!(place(&state).1, 9, "it stays where it is");
+        }
+
+        #[test]
+        fn a_new_game_brings_the_look_back_to_the_last_one() {
+            let mut state = with_games();
+            state.go_to_game(true, read);
+            state.game_saved(saved(4));
+            assert_eq!(place(&state).1, 5, "that one is older than the last");
+            state.game_saved(saved(12));
+            state.set_saved(vec![5, 9, 3, 4, 12]);
+            assert_eq!(place(&state), (0, 12, "older"));
+        }
+
+        #[test]
+        fn after_something_else_it_is_about_the_last_game_again() {
+            for phase in ["ChampSelect", "InProgress"] {
+                let mut state = with_games();
+                state.go_to_game(true, read);
+                state.set_phase("Matchmaking");
+                assert_eq!(place(&state).1, 5, "still looking at it");
+                state.set_phase(phase);
+                state.set_phase("Lobby");
+                assert_eq!(place(&state).1, 9, "{phase}");
+            }
+        }
+
+        #[test]
+        fn counts_a_game_that_is_not_there_yet() {
+            let mut state = just_ended();
+            state.set_saved(vec![3, 5]);
+            state.set_phase("Lobby");
+            assert_eq!(on_screen(&state), "review, Waiting");
+            assert_eq!(place(&state), (1, 5, "older"));
+            state.go_to_game(true, read);
+            assert_eq!(place(&state), (2, 3, "newer"));
+
+            // It is in, but not in the file yet.
+            arrive(&mut state);
+            let last = samples::game().game_creation;
+            assert_eq!(place(&state), (0, last, "older"));
+            state.go_to_game(true, read);
+            assert_eq!(place(&state), (1, 5, "both"));
+            state.set_saved(vec![3, 5, last]);
+            assert_eq!(place(&state), (1, 5, "both"));
+        }
+
+        #[test]
+        fn another_account_starts_at_its_own_last_game() {
+            let mut state = with_games();
+            state.go_to_game(true, read);
+            state.disconnected();
+            state.connected();
+            let other = Account::of("puuid-9").unwrap();
+            state.signed_in(RiotId::new("Player9", "TAG9"), Some(other.clone()));
+            state.set_phase("Lobby");
+            // Even one that started at the same moment.
+            state.set_last_game(other, Some(saved(9)));
+            assert_eq!(place(&state), (0, 9, "none"));
         }
 
         /// The ids that a recording makes Oxward follow, and whether they are

@@ -274,6 +274,15 @@ pub fn missing(missing: Missing, instead: bool) -> &'static str {
     }
 }
 
+/// Which of your games a look back is about.
+pub fn games_ago(games: usize) -> String {
+    match games {
+        0 => "Your last game".to_owned(),
+        1 => "1 game ago".to_owned(),
+        _ => format!("{games} games ago"),
+    }
+}
+
 /// `Ranked Flex`, `ARAM`, ... for the queues Oxward knows; `None` for the
 /// rest, which then go without a name.
 pub fn queue(id: i64) -> Option<&'static str> {

@@ -75,6 +75,10 @@ pub enum Command {
     ImportRunes(i64),
     /// Put the [`RecommendedPage`] with this id into the client.
     ImportRecommended(u64),
+    /// Look back at the game before the one on screen.
+    OlderGame,
+    /// Look back at the game after the one on screen.
+    NewerGame,
 }
 
 /// The rune pages for the champion you show in champ select.
@@ -496,6 +500,11 @@ impl fmt::Debug for GamePlayer {
 /// match history doesn't say who hid theirs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Review {
+    /// How many games ago it was: 0 for the last one.
+    pub games_ago: usize,
+    /// Whether there is one before it and one after it to go to.
+    pub has_older: bool,
+    pub has_newer: bool,
     /// Yours.
     pub champion: Champion,
     pub won: bool,
