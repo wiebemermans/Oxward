@@ -22,9 +22,9 @@ use crate::style;
 const LEFT: f32 = 40.0;
 /// Right of it: the lead at the end.
 const RIGHT: f32 = 44.0;
-/// Two rows of marks for each team: monsters and fights, and buildings.
+/// Three rows of marks for each team: fights, monsters and buildings.
 const ROW: f32 = 12.0;
-const ROWS: f32 = 2.0 * ROW;
+const ROWS: f32 = 3.0 * ROW;
 /// Under everything: the minutes.
 const AXIS: f32 = 14.0;
 /// The lowest and the highest the plot gets.
@@ -270,7 +270,7 @@ fn axes(ui: &Ui, painter: &Painter, scale: &Scale, frames: &[Frame]) {
     }
 }
 
-/// The marks of one team, in the two rows above or below the plot.
+/// The marks of one team, in the three rows above or below the plot.
 fn marks(ui: &Ui, painter: &Painter, scale: &Scale, marks: &[Mark], ours: bool) {
     let colors = style::colors(ui);
     let plot = scale.plot;
@@ -284,7 +284,7 @@ fn marks(ui: &Ui, painter: &Painter, scale: &Scale, marks: &[Mark], ours: bool) 
     let weak = ui.visuals().weak_text_color();
     let at = egui::pos2(plot.left() - 4.0, middle(0));
     painter.text(at, Align2::RIGHT_CENTER, whose, font.clone(), weak);
-    for row in 0..2 {
+    for row in 0..3 {
         let in_row = |mark: &&Mark| mark.ours == ours && row_of(mark.what) == row;
         let marks: Vec<&Mark> = marks.iter().filter(in_row).collect();
         for (x, mark) in that_fit(&marks, |at| scale.x(at)) {
@@ -308,11 +308,13 @@ fn marks(ui: &Ui, painter: &Painter, scale: &Scale, marks: &[Mark], ours: bool) 
     }
 }
 
-/// Buildings have a row of their own: late in a game many of them fall at once.
+/// Most fights are about a monster, and would hide behind its letter in the same
+/// row. Late in a game many buildings fall at once.
 fn row_of(what: Marked) -> usize {
     match what {
-        Marked::Took(Objective::Tower | Objective::Inhibitor) => 1,
-        Marked::Took(_) | Marked::Fight(_) => 0,
+        Marked::Fight(_) => 0,
+        Marked::Took(Objective::Tower | Objective::Inhibitor) => 2,
+        Marked::Took(_) => 1,
     }
 }
 
@@ -324,9 +326,10 @@ fn radius(kills: u32) -> f32 {
 /// The marks of a row that fit next to each other, and where. Of two that don't,
 /// the more important one stays: the lines under the chart name them all.
 fn that_fit<'a>(marks: &[&'a Mark], x: impl Fn(Duration) -> f32) -> Vec<(f32, &'a Mark)> {
+    // The most important first. A row never has both kinds.
     let importance = |mark: &&&Mark| match mark.what {
-        Marked::Took(objective) => (0, objective as u32),
-        Marked::Fight(kills) => (1, u32::MAX - kills),
+        Marked::Took(objective) => objective as u32,
+        Marked::Fight(kills) => u32::MAX - kills,
     };
     let half = |mark: &Mark| match mark.what {
         Marked::Took(_) => LETTER / 2.0,
@@ -550,22 +553,36 @@ mod tests {
             placed.iter().map(|(_, mark)| mark.what).collect()
         };
         use Objective::{Baron, Dragon, Grub, Inhibitor, Tower};
-        let close = [
-            took(100, true, Dragon),
-            fight(104, true, 9),
-            took(106, true, Baron),
-        ];
+        let close = [took(100, true, Dragon), took(106, true, Baron)];
         assert_eq!(fitting(&close), [Marked::Took(Baron)]);
-        let apart = [
-            took(100, true, Dragon),
-            took(109, true, Grub),
-            fight(118, true, 3),
-        ];
-        assert_eq!(fitting(&apart).len(), 3);
+        let apart = [took(100, true, Dragon), took(109, true, Grub)];
+        assert_eq!(fitting(&apart).len(), 2);
         let fights = [fight(100, true, 3), fight(103, true, 5)];
         assert_eq!(fitting(&fights), [Marked::Fight(5)]);
         let buildings = [took(100, true, Tower), took(101, true, Inhibitor)];
         assert_eq!(fitting(&buildings), [Marked::Took(Inhibitor)]);
+    }
+
+    #[test]
+    fn a_fight_does_not_hide_behind_what_it_was_about() {
+        use Objective::{Baron, Grub, Tower};
+        let marks = vec![
+            fight(300, true, 5),
+            took(300, true, Baron),
+            took(300, true, Tower),
+            fight(480, false, 3),
+            took(480, false, Grub),
+        ];
+        let frames = frames(&LEAD);
+        let snapshot = snapshot(Chart { frames, marks });
+        for width in [320.0, 560.0] {
+            let drawn = draw(&snapshot, [width, 720.0], 1.0);
+            assert_eq!(drawn.misplaced(), [""; 0], "{width}");
+            assert_eq!(dots(&drawn).len(), 2, "{width}");
+            for letter in ["B", "T", "G"] {
+                assert!(texts(&drawn).contains(&letter), "{letter}, {width}");
+            }
+        }
     }
 
     #[test]
