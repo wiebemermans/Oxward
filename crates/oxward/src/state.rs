@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 
 use oxward_lcu::champ_select::{self, Champions, Player, Session};
 use oxward_lcu::end_of_game::{self, StatsBlock};
-use oxward_lcu::ranked::{self, LpChange};
 use oxward_lcu::{LcuEvent, gameflow, live, perks};
 use oxward_riot::league::{FLEX_QUEUE_ID, LeagueEntry, RANKED_FLEX};
 use oxward_riot::players::{FORM_GAMES, PlayerInfo, RiotId};
@@ -374,12 +373,6 @@ impl State {
                 let parse = serde_json::from_value::<Option<StatsBlock>>;
                 if let Some(Some(lanes)) = read(event, parse) {
                     self.following.lanes(lanes);
-                }
-            }
-            ranked::LP_CHANGE_PATH => {
-                let parse = serde_json::from_value::<Option<LpChange>>;
-                if let Some(Some(lp)) = read(event, parse) {
-                    self.following.lp(lp);
                 }
             }
             // Only in a recording: live, the lists come from the game itself.
@@ -2379,7 +2372,7 @@ mod tests {
                 state.handle(&event(end_of_game::STATS_PATH, samples::LANES));
                 let ready = state.following().take_finished().len() == 1;
                 assert_eq!(ready, !ranked, "{queue}");
-                state.handle(&event(ranked::LP_CHANGE_PATH, samples::LP));
+                state.following().lp(samples::lp());
                 let ready = state.following().take_finished().len() == 1;
                 assert_eq!(ready, ranked, "{queue}");
             }
@@ -2391,13 +2384,9 @@ mod tests {
             state.gameflow(flow(440, "CLASSIC", false));
             state.set_phase("InProgress");
             state.set_phase("PreEndOfGame");
-            for (path, reply) in [
-                (end_of_game::STATS_PATH, samples::LANES),
-                (ranked::LP_CHANGE_PATH, samples::LP),
-            ] {
-                state.handle(&event(path, reply));
-                state.handle(&event(path, "null"));
-                state.handle(&event(path, "{}"));
+            state.following().lp(samples::lp());
+            for reply in [samples::LANES, "null", "{}"] {
+                state.handle(&event(end_of_game::STATS_PATH, reply));
             }
             arrive(&mut state);
             let finished = state.following().take_finished();
@@ -2576,7 +2565,7 @@ mod tests {
             arrive(&mut state);
             assert_eq!(on_screen(&state), "review");
             assert_eq!(state.snapshot().review.unwrap().rank, None);
-            state.handle(&event(ranked::LP_CHANGE_PATH, samples::LP));
+            state.following().lp(samples::lp());
             assert!(state.snapshot().review.unwrap().rank.is_some());
             state.handle(&event(end_of_game::STATS_PATH, samples::LANES));
             for played in state.following().take_finished() {

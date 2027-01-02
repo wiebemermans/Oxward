@@ -1,5 +1,8 @@
 //! What a ranked game gave or cost. Neither the client nor Riot's web API seems
 //! to keep a history of that.
+//!
+//! The client has no event for it, so ask for it while the post-game screens are
+//! open. All events there are stand in the client's own `/help`.
 
 use serde::Deserialize;
 

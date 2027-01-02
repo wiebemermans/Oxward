@@ -34,8 +34,6 @@ pub const GAMEFLOW_SESSION: &str = "OnJsonApiEvent_lol-gameflow_v1_session";
 pub const CURRENT_SUMMONER: &str = "OnJsonApiEvent_lol-summoner_v1_current-summoner";
 /// The post-game screen opens, changes or closes.
 pub const END_OF_GAME_STATS: &str = "OnJsonApiEvent_lol-end-of-game_v1_eog-stats-block";
-/// What a ranked game gave or cost, while the post-game screens are open.
-pub const LP_CHANGE: &str = "OnJsonApiEvent_lol-ranked_v1_current-lp-change-notification";
 
 /// One update from the client.
 #[derive(Clone, PartialEq, Deserialize)]
