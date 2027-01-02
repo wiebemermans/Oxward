@@ -5,7 +5,7 @@ Phase 3 keeps the 16-point resize steps and the resize log, which make it
 smaller and easier to measure.
 
 **What happens.** Resizing the window with the mouse on a 200 % screen makes
-private bytes jump to hundreds of MB, far over phase 3's 40 MB budget, and
+private bytes jump to hundreds of MB, far over the 40 MB Oxward aims for, and
 they come back to about 46 MB roughly 20 s after the drag ends. Moving the
 window costs nothing, and nothing else in Oxward does this. CPU is about
 0.8 s per second while dragging, then idle.

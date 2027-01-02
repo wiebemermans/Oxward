@@ -1,7 +1,7 @@
 # Backlog
 
-Ideas that might be built later. When one is picked up, it moves into a phase
-of the [roadmap](ROADMAP.md), and its RAM budget, first.
+Ideas that might be built later. When one is picked up, it first moves into a
+phase of the [roadmap](ROADMAP.md), with a look at what it costs in memory.
 
 ## Player info
 
