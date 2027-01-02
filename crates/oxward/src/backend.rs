@@ -1133,7 +1133,12 @@ mod tests {
         async fn the_list_says_which_player_you_are_when_nothing_else_does() {
             let client = Client::new().await;
             client.has_the_game().await;
-            client.answers(LIST, r#"{"games": {"games": []}}"#).await;
+            // The list lags behind at first.
+            let empty = ResponseTemplate::new(200);
+            let empty = empty.set_body_raw(r#"{"games": {"games": []}}"#, "application/json");
+            let at_first = Mock::given(path(LIST)).respond_with(empty).up_to_n_times(3);
+            at_first.mount(&client.server).await;
+            client.answers(LIST, &with_one_game()).await;
             client
                 .plays(async |events: Events| {
                     events.send(client.connection("pw")).await;
@@ -1141,12 +1146,6 @@ mod tests {
                     events.phase("WaitingForStats").await;
                     events.push(ranked::LP_CHANGE_PATH, samples::LP).await;
                     events.phase("Lobby").await;
-                    tokio::time::sleep(Duration::from_millis(60)).await;
-                    assert!(client.games().is_empty());
-                    // The list lagged behind.
-                    client.server.reset().await;
-                    client.has_the_game().await;
-                    client.answers(LIST, &with_one_game()).await;
                     let games = client.saves(1).await;
                     assert_eq!(games[0].champion, 57);
                     assert_eq!(games[0].rank.as_ref().unwrap().change, 21);
@@ -1195,7 +1194,7 @@ mod tests {
                     events.game_starts().await;
                     events.phase("PreEndOfGame").await;
                     events.push(end_of_game::STATS_PATH, samples::LANES).await;
-                    tokio::time::sleep(Duration::from_millis(80)).await;
+                    client.looks_back(0).await;
                     assert!(client.games().is_empty(), "the LP may still come");
                     events.send(ConnectionEvent::Disconnected).await;
                     let games = client.saves(1).await;
