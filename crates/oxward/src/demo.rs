@@ -1,6 +1,6 @@
 //! Made-up data, so the views can be worked on without a real champ select,
-//! an API key or League: what the Riot API says about players, and the icons
-//! and item prices the client would give. Only a replay
+//! an API key or League: what the Riot API says about players, and what the
+//! client would give: the icons, the item prices and the game once it is over. Only a replay
 //! (`--replay <file> --demo`) may use it: made-up ranks must never sit next
 //! to real players' names.
 //!
@@ -14,10 +14,13 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use oxward_lcu::end_of_game::StatsBlock;
+use oxward_lcu::match_history::{Game, Timeline};
 use oxward_riot::league::{LeagueEntry, RANKED_FLEX, RANKED_SOLO};
 use oxward_riot::mastery::ChampionMastery;
 use oxward_riot::players::{FORM_GAMES, GameResult, PlayerInfo, RECENT_GAMES, RiotId};
-use oxward_ui::model::{Icon, Picture};
+use oxward_ui::model::{self, Icon, Picture, Position, Side};
+use serde_json::{Value, json};
 
 use crate::hash::fnv1a;
 use crate::icons::{CHAMPION_ICON_SIZE, ITEM_ICON_SIZE, Shop};
@@ -63,6 +66,62 @@ const RECENT: u64 = 4;
 const CHAMPION_ICON: u64 = 5;
 const ITEM_ICON: u64 = 6;
 const PRICE: u64 = 7;
+const FINISHED_GAME: u64 = 8;
+
+/// How long a made-up game takes, in seconds.
+const GAME_LENGTH: u32 = 28 * 60 + 24;
+
+/// What happens in it: when, in seconds, what, and whether your team did it. It
+/// turns between minute 12 and 15, and has every kind of objective.
+const HAPPENED: [(u32, &str, bool); 47] = [
+    (190, "kill", false),
+    (312, "kill", true),
+    (370, "dragon", false),
+    (395, "kill", false),
+    (490, "grub", false),
+    (500, "grub", false),
+    (508, "grub", true),
+    (560, "kill", false),
+    (566, "kill", false),
+    (571, "kill", true),
+    (580, "kill", false),
+    (762, "kill", true),
+    (768, "kill", true),
+    (771, "kill", false),
+    (779, "kill", true),
+    (785, "kill", true),
+    (815, "dragon", true),
+    (862, "tower", true),
+    (965, "herald", true),
+    (1010, "tower", true),
+    (1130, "kill", false),
+    (1138, "kill", false),
+    (1149, "kill", true),
+    (1190, "tower", false),
+    (1202, "dragon", true),
+    (1335, "kill", true),
+    (1341, "kill", true),
+    (1350, "kill", true),
+    (1380, "baron", true),
+    (1450, "tower", true),
+    (1490, "tower", true),
+    (1505, "inhibitor", true),
+    (1560, "kill", false),
+    (1566, "kill", false),
+    (1572, "kill", false),
+    (1575, "kill", true),
+    (1590, "elder", false),
+    (1610, "tower", false),
+    (1640, "kill", true),
+    (1646, "kill", true),
+    (1651, "kill", true),
+    (1655, "kill", true),
+    (1658, "kill", true),
+    (1663, "tower", true),
+    (1668, "tower", true),
+    (1672, "tower", true),
+    (1676, "inhibitor", true),
+];
 
 /// Feeds a [`State`] made-up player data in stages, like the real lookups
 /// that run behind it, and made-up icons and item prices.
@@ -75,6 +134,8 @@ pub struct Demo {
     drawn: HashSet<Picture>,
     /// Every price so far, and the boots; the state takes them all at once.
     shop: Shop,
+    /// The last scoreboard, which a finished game goes by.
+    scoreboard: Option<model::Game>,
 }
 
 impl Demo {
@@ -84,6 +145,7 @@ impl Demo {
     /// player in six fails instead. Only the players the game shows by name are filled in. Icons
     /// and item prices for what is on screen are there at once.
     pub fn apply(&mut self, state: &mut State) {
+        self.finished_game(state);
         self.pictures(state);
         let players = state.wanted_champions();
         let with_games = state.wanted().games;
@@ -113,6 +175,29 @@ impl Demo {
                 }
             }
         }
+    }
+
+    /// Gives a game that ended what the client would say about it. A recording
+    /// has the scoreboard, but not what happened when.
+    fn finished_game(&mut self, state: &mut State) {
+        let snapshot = state.snapshot();
+        if let Some(game) = snapshot.game {
+            self.scoreboard = Some(game);
+        }
+        if !state.on_post_game_screens() || snapshot.review.is_some() {
+            return;
+        }
+        let (Some(scoreboard), Some(&id)) = (&self.scoreboard, state.following().ids().last())
+        else {
+            return;
+        };
+        let Ok((game, timeline, mut lanes)) = finished(scoreboard) else {
+            return;
+        };
+        lanes.game_id = id;
+        let following = state.following();
+        following.lanes(lanes);
+        following.arrived(id, Box::new(game), Some(timeline), true);
     }
 
     /// Gives every picture on screen its icon, and every item its price.
@@ -170,6 +255,206 @@ fn icon(picture: Picture) -> Icon {
     Icon {
         size,
         rgba: Arc::from(rgba),
+    }
+}
+
+/// What the client would say about a game that ended with this scoreboard, in
+/// its own shape, so that it goes the same way as a real one.
+fn finished(game: &model::Game) -> serde_json::Result<(Game, Timeline, StatsBlock)> {
+    let id = |side: Side| match side {
+        Side::Blue => 100,
+        Side::Red => 200,
+    };
+    // Your team comes first on the scoreboard.
+    let [ours, theirs] = [&game.teams[0], &game.teams[1]].map(|team| id(team.side));
+    let players: Vec<(i64, &model::GamePlayer)> = game
+        .teams
+        .iter()
+        .flat_map(|team| team.players.iter().map(|player| (id(team.side), player)))
+        .collect();
+    let champion = |player: &model::GamePlayer| player.champion.as_ref().map_or(0, |c| c.id);
+    let rift = players.iter().any(|(_, p)| p.position != Position::None);
+
+    let participants: Vec<Value> = (1..)
+        .zip(&players)
+        .map(|(number, (team, player))| {
+            json!({
+                "participantId": number, "teamId": team, "championId": champion(player),
+                "stats": {
+                    "win": *team == ours, "kills": player.kills, "deaths": player.deaths,
+                    "assists": player.assists, "champLevel": player.level,
+                    "goldEarned": 12_000, "totalMinionsKilled": player.creep_score,
+                    "visionScore": 25,
+                },
+            })
+        })
+        .collect();
+    let (mode, map) = if rift { ("CLASSIC", 11) } else { ("ARAM", 12) };
+    let finished = json!({
+        "gameCreation": 1_700_000_000_000_i64, "gameDuration": GAME_LENGTH,
+        "gameVersion": "16.24.1.1", "gameMode": mode, "mapId": map,
+        "queueId": game.queue.unwrap_or(400), "participants": participants,
+    });
+    let lanes: Vec<Value> = players
+        .iter()
+        .map(|(team, player)| {
+            json!({
+                "teamId": team, "championId": champion(player), "isLocalPlayer": player.me,
+                "detectedTeamPosition": lane(&player.position),
+            })
+        })
+        .collect();
+
+    let seed = players.iter().map(|(_, player)| champion(player));
+    let seed: Vec<u8> = seed.flat_map(i64::to_le_bytes).collect();
+    let mut rng = Rng::new(fnv1a(&seed), FINISHED_GAME);
+    let mut has = vec![[500, 0, 0, 0]; players.len()];
+    let mut frames = Vec::new();
+    let mut before = 0;
+    for at in (0..GAME_LENGTH).step_by(60).chain([GAME_LENGTH]) {
+        if at > 0 {
+            for ((team, player), has) in players.iter().zip(&mut has) {
+                grow(has, at, *team == ours, &player.position, &mut rng);
+            }
+        }
+        let frame: serde_json::Map<String, Value> = (1..)
+            .zip(&has)
+            .map(|(number, [gold, xp, minions, monsters])| {
+                let has = json!({
+                    "participantId": number, "totalGold": gold, "xp": xp,
+                    "level": 1 + xp / 900, "minionsKilled": minions,
+                    "jungleMinionsKilled": monsters,
+                });
+                (number.to_string(), has)
+            })
+            .collect();
+        let events: Vec<Value> = HAPPENED
+            .iter()
+            .filter(|(when, ..)| *when > before && *when <= at)
+            .map(|&(when, what, mine)| {
+                let (by, other) = if mine { (ours, theirs) } else { (theirs, ours) };
+                event(when, what, by, other, &players, &mut rng)
+            })
+            .collect();
+        frames.push(json!({
+            "timestamp": at * 1_000, "participantFrames": frame, "events": events,
+        }));
+        before = at;
+    }
+    Ok((
+        serde_json::from_value(finished)?,
+        serde_json::from_value(json!({"frames": frames}))?,
+        serde_json::from_value(json!({"teams": [{"players": lanes}]}))?,
+    ))
+}
+
+/// What a player gets in the minute before `at`: gold, XP, minions and monsters.
+/// The other team is a little ahead at first.
+fn grow(has: &mut [u32; 4], at: u32, ours: bool, position: &Position, rng: &mut Rng) {
+    let ahead = match at / 60 {
+        ..=12 => {
+            if ours {
+                0
+            } else {
+                22
+            }
+        }
+        13..=15 => {
+            if ours {
+                250
+            } else {
+                0
+            }
+        }
+        _ => {
+            if ours {
+                35
+            } else {
+                0
+            }
+        }
+    };
+    let (minions, monsters) = match position {
+        Position::Jungle => (1, 5),
+        Position::Support => (1, 0),
+        _ => (6, 0),
+    };
+    let more = [
+        330 + rng.below(90) + ahead,
+        400 + rng.below(120) + ahead,
+        minions + rng.below(2),
+        monsters + if monsters > 0 { rng.below(3) } else { 0 },
+    ];
+    for (has, more) in has.iter_mut().zip(more) {
+        *has += more;
+    }
+}
+
+/// One thing that the team `by` did, in the client's words.
+fn event(
+    at: u32,
+    what: &str,
+    by: i64,
+    other: i64,
+    players: &[(i64, &model::GamePlayer)],
+    rng: &mut Rng,
+) -> Value {
+    let numbers = |team: i64| -> Vec<usize> {
+        let numbers = (1..).zip(players);
+        numbers
+            .filter(|(_, (of, _))| *of == team)
+            .map(|(n, _)| n)
+            .collect()
+    };
+    let mut one_of = |team: i64| match numbers(team) {
+        numbers if numbers.is_empty() => 0,
+        numbers => rng.pick(&numbers),
+    };
+    let mut event = json!({"timestamp": at * 1_000, "killerId": one_of(by)});
+    let mut set = |values: &[(&str, &str)]| {
+        for (name, value) in values {
+            event[name] = json!(value);
+        }
+    };
+    match what {
+        "kill" => {
+            set(&[("type", "CHAMPION_KILL")]);
+            event["victimId"] = json!(one_of(other));
+        }
+        // The client names the team that lost it.
+        "tower" | "inhibitor" => {
+            let building = format!("{}_BUILDING", what.to_uppercase());
+            set(&[("type", "BUILDING_KILL"), ("buildingType", &building)]);
+            event["teamId"] = json!(other);
+        }
+        _ => {
+            let (monster, kind) = match what {
+                "baron" => ("BARON_NASHOR", ""),
+                "herald" => ("RIFTHERALD", ""),
+                "grub" => ("HORDE", ""),
+                "elder" => ("DRAGON", "ELDER_DRAGON"),
+                _ => ("DRAGON", "FIRE_DRAGON"),
+            };
+            set(&[
+                ("type", "ELITE_MONSTER_KILL"),
+                ("monsterType", monster),
+                ("monsterSubType", kind),
+            ]);
+        }
+    }
+    event
+}
+
+/// A position in the words of the client's post-game screen.
+fn lane(position: &Position) -> &str {
+    match position {
+        Position::None => "",
+        Position::Top => "TOP",
+        Position::Jungle => "JUNGLE",
+        Position::Middle => "MIDDLE",
+        Position::Bottom => "BOTTOM",
+        Position::Support => "UTILITY",
+        Position::Other(name) => name,
     }
 }
 

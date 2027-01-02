@@ -14,7 +14,7 @@ Options:
                        builds have no console)
       --replay <FILE>  Play a recording instead of following the client
       --speed <N>      Replay speed in events per second (default 1)
-      --demo           Show made-up ranks, icons and prices in the replay
+      --demo           Show made-up ranks, icons, prices and look backs
   -h, --help           Print this help";
 
 #[derive(Clone, Debug, PartialEq)]

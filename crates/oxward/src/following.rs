@@ -11,6 +11,7 @@ use oxward_lcu::GameId;
 use oxward_lcu::end_of_game::StatsBlock;
 use oxward_lcu::match_history::{Game, Participant, Timeline};
 use oxward_lcu::ranked::LpChange;
+use oxward_ui::model::Missing;
 use tracing::info;
 
 use crate::played::{self, Account, Played};
@@ -67,8 +68,21 @@ enum Reply {
         /// The timeline is there, or won't come any more.
         complete: bool,
     },
-    /// Handed over to be saved, or not worth that.
-    Done,
+    /// Handed over to be saved. It started then, in milliseconds since 1970.
+    Saved(i64),
+    /// Not worth saving, or Oxward can't tell which of the ten is you.
+    Skipped,
+}
+
+/// What there is of the game that ended last.
+pub enum Latest {
+    /// There was none to look back at.
+    Nothing,
+    Missing(Missing),
+    /// It is in. More may still come, such as your rank.
+    In(Box<Played>),
+    /// It was handed over to be saved, and started then.
+    Saved(i64),
 }
 
 impl Followed {
@@ -86,12 +100,17 @@ impl Followed {
         }
     }
 
+    /// Whether there is nothing left to do for it.
+    fn is_done(&self) -> bool {
+        matches!(self.reply, Reply::Saved(_) | Reply::Skipped)
+    }
+
     /// Whether the match history is still asked for it.
     fn is_asked(&self) -> bool {
         let open = match self.reply {
             Reply::Waiting => true,
             Reply::In { complete, .. } => !complete,
-            Reply::GaveUp | Reply::Done => false,
+            Reply::GaveUp | Reply::Saved(_) | Reply::Skipped => false,
         };
         self.over.is_some() && open
     }
@@ -162,6 +181,9 @@ impl Following {
 
     /// The client is gone. What is still missing is asked from the next one.
     pub fn disconnected(&mut self) {
+        // Of a game without an account nobody knows any more who played it, and
+        // the next to sign in can be somebody else. Their list has it if not.
+        self.games.retain(|game| game.account.is_some());
         self.elsewhere();
         self.ask_again();
     }
@@ -258,8 +280,34 @@ impl Following {
     /// those after all.
     pub fn ids(&self) -> Vec<GameId> {
         let games = self.games.iter();
-        let open = games.filter(|game| !matches!(game.reply, Reply::Done));
-        open.map(|game| game.id).collect()
+        games.filter(|g| !g.is_done()).map(|g| g.id).collect()
+    }
+
+    /// The game of this account that ended last. While the post-game screens
+    /// are open that is the one they are about, if it is one to look back at.
+    pub fn latest(&self, account: Option<&Account>, on_post_game_screens: bool) -> Latest {
+        let mine = self.games.iter();
+        let mine = mine.filter(|game| game.account.as_ref() == account);
+        let mut over = mine.filter(|game| game.over.is_some());
+        let game = if on_post_game_screens {
+            over.find(|game| Some(game.id) == self.on_screen)
+        } else {
+            over.next_back()
+        };
+        let Some(game) = game else {
+            return Latest::Nothing;
+        };
+        match &game.reply {
+            Reply::Waiting => Latest::Missing(Missing::Waiting),
+            Reply::GaveUp => Latest::Missing(Missing::NotGiven),
+            Reply::In { .. } if game.needs_number() => Latest::Missing(Missing::Waiting),
+            Reply::In { .. } => {
+                let played = game.played(game.account.clone().unwrap_or_default());
+                played.map_or(Latest::Nothing, |played| Latest::In(Box::new(played)))
+            }
+            Reply::Saved(start) => Latest::Saved(*start),
+            Reply::Skipped => Latest::Nothing,
+        }
     }
 
     /// The games that are ready to be saved, each of them once: nothing more is
@@ -282,8 +330,10 @@ impl Following {
                 game.number = Number::Asked;
                 continue;
             }
-            finished.extend(game.played(account));
-            game.reply = Reply::Done;
+            let played = game.played(account);
+            let start = played.as_ref().map(|played| played.start);
+            game.reply = start.map_or(Reply::Skipped, Reply::Saved);
+            finished.extend(played);
         }
         finished
     }
@@ -296,7 +346,7 @@ impl Following {
         let place = match self.games.iter().position(|game| game.id == id) {
             Some(place) => place,
             None => {
-                self.games.retain(|g| !matches!(g.reply, Reply::Done));
+                self.games.retain(|game| !game.is_done());
                 if self.games.len() >= KEEP {
                     self.games.remove(0);
                 }
@@ -534,6 +584,14 @@ mod tests {
         assert_eq!(following.to_ask(&account()), [id()]);
         arrive(&mut following);
         assert_eq!(following.take_finished()[0].account, account());
+
+        // And never found out: it isn't of whoever comes next.
+        let mut following = Following::default();
+        following.post_game(Some((id(), true)), None);
+        following.disconnected();
+        following.set_account(&somebody);
+        assert!(following.to_ask(&somebody).is_empty());
+        assert!(following.ids().is_empty());
     }
 
     #[test]
@@ -597,6 +655,47 @@ mod tests {
         assert_eq!((finished.len(), finished[0].kills), (1, 1));
         assert_eq!(finished[0].rank.as_ref().unwrap().change, 21);
         assert!(following.to_identify(&account()).is_empty());
+    }
+
+    /// What [`Following::latest`] says, in short.
+    fn latest(following: &Following, on_post_game_screens: bool) -> String {
+        match following.latest(Some(&account()), on_post_game_screens) {
+            Latest::Nothing => "nothing".to_owned(),
+            Latest::Missing(missing) => format!("{missing:?}"),
+            Latest::In(played) => format!("in, {} LP", played.rank.map_or(0, |r| r.lp)),
+            Latest::Saved(start) => format!("saved {start}"),
+        }
+    }
+
+    #[test]
+    fn says_what_there_is_of_the_last_game() {
+        let mut following = Following::default();
+        assert_eq!(latest(&following, false), "nothing");
+        following.playing(id(), true, Some(&account()));
+        following.set_you(100, 57);
+        assert_eq!(latest(&following, false), "nothing", "it isn't over");
+        following.post_game(Some((id(), true)), Some(&account()));
+        assert_eq!(latest(&following, true), "Waiting");
+        following.gave_up(id());
+        assert_eq!(latest(&following, true), "NotGiven");
+        following.ask_again();
+        // As soon as it is in, and again when there is more.
+        arrive(&mut following);
+        assert_eq!(latest(&following, true), "in, 0 LP");
+        following.lp(lp());
+        assert_eq!(latest(&following, true), "in, 84 LP");
+        following.lanes(lanes());
+        assert_eq!(following.take_finished().len(), 1);
+        assert_eq!(latest(&following, true), "saved 1700000000000");
+
+        // A game that doesn't count, such as a custom one.
+        following.post_game(None, Some(&account()));
+        assert_eq!(latest(&following, true), "nothing");
+        following.elsewhere();
+        assert_eq!(latest(&following, false), "saved 1700000000000");
+        following.playing(other(), true, Some(&account()));
+        following.elsewhere();
+        assert_eq!(latest(&following, false), "Waiting");
     }
 
     #[test]

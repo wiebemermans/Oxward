@@ -8,6 +8,7 @@
 //! The id of a game leads to all ten players, so the log never has one. The
 //! errors of the client library leave it out as well.
 
+use std::cmp::Reverse;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use oxward_lcu::match_history::{self, Game, Timeline};
@@ -324,8 +325,12 @@ async fn find_numbers(
     }
 }
 
-/// Passes on the games of the client's list that aren't saved yet, the oldest
-/// first. False when the list didn't come.
+/// Passes on the games of the client's list that aren't saved yet. False when
+/// the list didn't come.
+///
+/// The newest first, because that is the one to look back at: the other way
+/// round the view would go through all of them. A game that just ended comes
+/// last, as it may have to wait for its timeline.
 async fn fill_in(
     client: &LcuClient,
     account: &Account,
@@ -344,14 +349,14 @@ async fn fill_in(
     let Some(mut list) = list else {
         return false;
     };
-    list.sort_by_key(|game| game.game_creation);
-    let is_new = |game: &&Game| {
+    list.retain(|game| {
         played::counts(game)
             && !is_known(&known.starts, game.game_creation)
             && !known.followed.contains(&game.game_id)
-    };
+    });
+    list.sort_by_key(|game| (just_ended(game), Reverse(game.game_creation)));
     let mut found = 0;
-    for row in list.iter().filter(is_new) {
+    for row in &list {
         let Some(game) = older(client, account, row, pace).await else {
             continue;
         };
@@ -689,12 +694,12 @@ mod tests {
             }
         }
         nothing_more(&mut history).await;
-        // The oldest first, as they were played.
+        // The newest first: that is the one to look back at.
         let starts: Vec<i64> = found.iter().map(|p| p.start / 60_000).collect();
-        assert_eq!(starts, [30, 50]);
-        assert_eq!((found[0].minutes.len(), found[1].minutes.len()), (0, 5));
-        assert_eq!((found[1].champion, found[1].opponent), (57, Some(28)));
-        assert_eq!(found[1].account, account());
+        assert_eq!(starts, [50, 30]);
+        assert_eq!((found[0].minutes.len(), found[1].minutes.len()), (5, 0));
+        assert_eq!((found[0].champion, found[0].opponent), (57, Some(28)));
+        assert_eq!(found[0].account, account());
         for skipped in [9, 8, 7, 6, 2] {
             assert_eq!(asked(&server, &game_path(skipped)).await, 0, "{skipped}");
         }
@@ -737,8 +742,10 @@ mod tests {
         let server = MockServer::start().await;
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         let minutes = i64::try_from(now.as_secs() / 60).unwrap() - 5;
-        answer(&server, LIST, ok(&list(&[(3, minutes, &[])]))).await;
+        let rows = list(&[(3, minutes, &[]), (2, 30, &[])]);
+        answer(&server, LIST, ok(&rows)).await;
         answer_game(&server, 3, minutes).await;
+        answer_game(&server, 2, 30).await;
         Mock::given(path(timeline_path(3)))
             .respond_with(ResponseTemplate::new(404))
             .up_to_n_times(4)
@@ -748,9 +755,17 @@ mod tests {
         let client = client_for(&server, "pw");
         let mut history = History::spawn(PACE);
         want(&history, &client, &[]);
-        match next(&mut history).await {
-            Arrived::Older(played) => assert_eq!(played.minutes.len(), 5),
-            other => panic!("{other:?}"),
+        // And doesn't keep the others waiting.
+        for (start, frames) in [(30, 0), (minutes, 5)] {
+            match next(&mut history).await {
+                Arrived::Older(played) => {
+                    assert_eq!(
+                        (played.start / 60_000, played.minutes.len()),
+                        (start, frames)
+                    );
+                }
+                other => panic!("{other:?}"),
+            }
         }
     }
 

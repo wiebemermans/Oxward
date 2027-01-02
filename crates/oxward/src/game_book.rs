@@ -7,7 +7,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use tracing::warn;
 
@@ -33,6 +33,9 @@ pub struct GameBook {
 struct Saved {
     account: Account,
     start: i64,
+    /// Where the line starts in the file.
+    #[serde(skip)]
+    at: u64,
 }
 
 impl GameBook {
@@ -58,6 +61,15 @@ impl GameBook {
         mine.map(|game| game.start).collect()
     }
 
+    /// The game of this account that was played last.
+    pub fn last(&self, account: &Account) -> Option<Played> {
+        let mine = self.saved.iter().filter(|game| game.account == *account);
+        let last = mine.max_by_key(|game| game.start)?;
+        let game = read_line(self.path.as_deref()?, last.at);
+        game.inspect_err(|e| warn!("could not read the last game: {e:#}"))
+            .ok()
+    }
+
     /// Adds a game. False when it is in there already.
     ///
     /// Reads the file again first: another Oxward may be writing in it, such as
@@ -71,10 +83,11 @@ impl GameBook {
             return Ok(false);
         }
         let line = serde_json::to_string(played).context("could not write the game")?;
-        append(path, &line).context("could not save the game")?;
+        let at = append(path, &line).context("could not save the game")?;
         self.saved.push(Saved {
             account: played.account.clone(),
             start: played.start,
+            at,
         });
         Ok(true)
     }
@@ -103,14 +116,17 @@ fn read(path: &Path) -> std::io::Result<(Vec<Saved>, usize)> {
     let mut reader = BufReader::new(file);
     // Bytes: a line may be cut off in the middle of a letter.
     let mut line = Vec::new();
+    let mut next = 0;
     while reader.read_until(b'\n', &mut line)? > 0 {
+        let at = next;
+        next += line.len() as u64;
         let text = String::from_utf8_lossy(&line);
         let text = files::without_bom(&text).trim();
         if !text.is_empty() {
             match serde_json::from_str::<Saved>(text) {
                 // Two Oxwards at once may both have written a game.
                 Ok(game) if is_in(&saved, &game.account, game.start) => {}
-                Ok(game) => saved.push(game),
+                Ok(game) => saved.push(Saved { at, ..game }),
                 Err(_) => broken += 1,
             }
         }
@@ -119,8 +135,20 @@ fn read(path: &Path) -> std::io::Result<(Vec<Saved>, usize)> {
     Ok((saved, broken))
 }
 
-/// Writes `line` at the end of the file, on a line of its own.
-fn append(path: &Path, line: &str) -> std::io::Result<()> {
+/// The game on the line that starts there.
+fn read_line(path: &Path, at: u64) -> Result<Played> {
+    let mut file = BufReader::new(File::open(path)?);
+    file.seek(SeekFrom::Start(at))?;
+    let mut line = String::new();
+    file.read_line(&mut line)?;
+    // The error would quote the file.
+    let game = serde_json::from_str(files::without_bom(&line));
+    game.map_err(|_| anyhow!("that line is no game"))
+}
+
+/// Writes `line` at the end of the file, on a line of its own, and says where
+/// that line starts.
+fn append(path: &Path, line: &str) -> std::io::Result<u64> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -128,12 +156,14 @@ fn append(path: &Path, line: &str) -> std::io::Result<()> {
     let mut file = options.read(true).append(true).create(true).open(path)?;
     // A crash or a full disk may have left half a line.
     let mut last = *b"\n";
-    if file.metadata()?.len() > 0 {
+    let length = file.metadata()?.len();
+    if length > 0 {
         file.seek(SeekFrom::End(-1))?;
         file.read_exact(&mut last)?;
     }
     let before = if last == *b"\n" { "" } else { "\n" };
-    file.write_all(format!("{before}{line}\n").as_bytes())
+    file.write_all(format!("{before}{line}\n").as_bytes())?;
+    Ok(length + before.len() as u64)
 }
 
 #[cfg(test)]
@@ -189,6 +219,37 @@ mod tests {
         }
         assert_eq!(games(&path), [played(10 * MINUTE), played(5 * MINUTE)]);
         assert!(std::fs::read_to_string(&path).unwrap().ends_with("}\n"));
+    }
+
+    #[test]
+    fn finds_the_game_that_was_played_last() {
+        let (_dir, path) = in_temp_dir();
+        // Half a line to start with, and a byte order mark before it.
+        write(&path, "\u{feff}{\"account".as_bytes());
+        let mut book = GameBook::load(Some(path.clone()));
+        assert_eq!(book.last(&account()), None);
+        let other = Played {
+            account: Account::of("puuid-9").unwrap(),
+            ..played(90 * MINUTE)
+        };
+        // Older games can be added after newer ones.
+        for game in [played(50 * MINUTE), played(20 * MINUTE), other.clone()] {
+            book.add(&game).unwrap();
+        }
+        for book in [book, GameBook::load(Some(path.clone()))] {
+            assert_eq!(book.last(&account()), Some(played(50 * MINUTE)));
+            assert_eq!(book.last(&other.account), Some(other.clone()));
+            assert_eq!(book.last(&Account::of("puuid-1").unwrap()), None);
+        }
+
+        // The first line of a file, after a byte order mark.
+        let line = serde_json::to_string(&played(5 * MINUTE)).unwrap();
+        write(&path, format!("\u{feff}{line}\n").as_bytes());
+        let book = GameBook::load(Some(path.clone()));
+        assert_eq!(book.last(&account()), Some(played(5 * MINUTE)));
+        // Somebody changed the file in the meantime.
+        write(&path, b"something else");
+        assert_eq!(book.last(&account()), None);
     }
 
     #[test]

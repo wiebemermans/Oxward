@@ -29,8 +29,9 @@ Early prototype. Oxward is a small window that:
 - lists rune pages in champ select: those League recommends for your champion and
   role, with a suggestion when most of them agree, and the one you saved
   yourself. Each goes into the client with one click
-- saves every game you play in a file on your own PC, without names, for a look
-  back at them that is being built
+- looks back at your last game: when it turned, and you next to your lane opponent
+  in gold, XP and CS. It saves every game for that in a file on your own PC, without
+  names
 - only looks up players the game shows by name; hidden players stay
   `(hidden)`
 - sits in the tray: closing the window hides it, and it pops up (without
@@ -65,7 +66,7 @@ cargo run -- --terminal       # the old terminal view instead of the window
 cargo run -- --replay crates/oxward-lcu/tests/fixtures/aram_mayhem.jsonl --demo
                               # a recorded champ select with made-up ranks; no League needed
 cargo run -- --replay crates/oxward-lcu/tests/fixtures/normal.jsonl --demo --speed 5
-                              # a recorded game, up to the live panel
+                              # a recorded game, up to a made-up look back
 cargo run -- --help
 ```
 

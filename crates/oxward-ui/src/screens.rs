@@ -1,6 +1,6 @@
 //! What the window shows for each state: waiting for the client, the
-//! client's phase, champ select in one narrow column, or the running game (see
-//! [`game`]).
+//! client's phase, champ select in one narrow column, the running game (see
+//! [`game`]), or the last one that is over (see [`review`]).
 
 use std::time::{Duration, Instant};
 
@@ -13,6 +13,7 @@ use crate::model::{
     RiotStatus, RuneList, Snapshot, Source,
 };
 use crate::player::{self, champion_icon, dot, weak_line};
+use crate::review;
 use crate::runes;
 use crate::settings::{Settings, Theme};
 use crate::style;
@@ -43,25 +44,37 @@ pub fn main(
 ) -> Option<Command> {
     if snapshot.demo {
         ui.label(
-            RichText::new("Demo data: ranks, icons and prices are made up")
+            RichText::new("Demo data: ranks, icons, prices and look backs are made up")
                 .color(style::colors(ui).demo)
                 .small(),
         );
         ui.add_space(4.0);
     }
-    match (&snapshot.client, &snapshot.champ_select, &snapshot.game) {
-        (_, Some(select), _) => {
-            return champ_select(ui, select, snapshot.runes.as_ref(), pictures, now);
+    if let Some(select) = &snapshot.champ_select {
+        return champ_select(ui, select, snapshot.runes.as_ref(), pictures, now);
+    }
+    let missing = snapshot.missing;
+    if let Some(review) = &snapshot.review {
+        review::show(ui, review, missing, pictures);
+        return None;
+    }
+    let about_the_last = missing.map(|missing| format::missing(missing, false));
+    if let Some(game) = &snapshot.game {
+        if let Some(text) = about_the_last {
+            review::note(ui, text);
         }
-        (_, None, Some(game)) => game::show(ui, game, pictures),
-        (Client::Waiting, None, None) => message(
+        game::show(ui, game, pictures);
+        return None;
+    }
+    match &snapshot.client {
+        Client::Waiting => message(
             ui,
             "Waiting for League of Legends",
             "Oxward connects as soon as the client is running.",
         ),
-        (Client::Connected(phase), None, None) => {
+        Client::Connected(phase) => {
             let (title, detail) = phase_message(phase.as_ref());
-            message(ui, title, detail);
+            message(ui, title, about_the_last.unwrap_or(detail));
         }
     }
     None
